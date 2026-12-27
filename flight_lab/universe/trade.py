@@ -424,7 +424,27 @@ class StationProject:
     commodity_id: str
     quantity_minor: int
     full_reward_minor: int
-    cargo_rate_multiplier: float
+    cargo_rate_multiplier: float = 1.0
+    extra_materials_minor: tuple[tuple[str, int], ...] = ()
+    commissioning_duration_ns: int = 0
+    prerequisite_project_id: str | None = None
+    refuel_rate_multiplier: float = 1.0
+    propellant_price_discount_pct: float = 0.0
+    market_discount_commodity_id: str = ""
+    market_discount_pct: float = 0.0
+    storage_cap_bonus_minor: tuple[tuple[str, int], ...] = ()
+    recipe_efficiency_bonus: tuple[str, str, int] | None = None
+    unlock_standing_series: tuple[tuple[str, str, str, str, str, float, int, float, int, str], ...] = ()
+    supply_note: str = ""
+    commissioning_note: str = ""
+    outcome_note: str = ""
+
+    def all_materials_minor(self) -> tuple[tuple[str, int], ...]:
+        items: list[tuple[str, int]] = [(self.commodity_id, int(self.quantity_minor))]
+        for cid, qty_m in self.extra_materials_minor:
+            if cid != self.commodity_id and int(qty_m) > 0:
+                items.append((str(cid), int(qty_m)))
+        return tuple(items)
 
 
 STATION_PROJECTS = (
@@ -439,6 +459,74 @@ STATION_PROJECTS = (
         quantity_minor=300 * MINOR_PER_UNIT,
         full_reward_minor=310_000,
         cargo_rate_multiplier=2.0,
+    ),
+    StationProject(
+        project_id="ceres_low_cryo_pump",
+        title="Ceres Low Cryo-Pump Upgrade",
+        source_station_id="ceres_high_depot",
+        source_body_id="ceres",
+        station_id="ceres_low_depot",
+        station_body_id="ceres",
+        commodity_id="volatiles_kg",
+        quantity_minor=240 * MINOR_PER_UNIT,
+        full_reward_minor=260_000,
+        extra_materials_minor=(("filtration_spares_kg", 80 * MINOR_PER_UNIT),),
+        commissioning_duration_ns=6 * 3_600 * NS_PER_SECOND,
+        prerequisite_project_id="ceres_high_cargo_gantry",
+        refuel_rate_multiplier=2.0,
+        propellant_price_discount_pct=10.0,
+        storage_cap_bonus_minor=(("main_fuel_kg", 4_000 * MINOR_PER_UNIT),),
+        unlock_standing_series=(
+            (
+                "std_ceres_cryo_shuttle",
+                "Ceres Cryo-Pump Propellant Shuttle (3 Runs)",
+                "ceres_low_depot",
+                "ceres_high_depot",
+                "main_fuel_kg",
+                350.0,
+                175_000,
+                10.0,
+                3,
+                "PRO_RATA",
+            ),
+        ),
+        supply_note="The cryo yard needs volatiles and pump spares to install high-flow manifolds.",
+        commissioning_note="Yard crews are pressure-testing the high-flow cryo manifolds (6 h commissioning).",
+        outcome_note="Online. Propellant pumping doubled, local propellant quotes cut 10%, and a Ceres Cryo-Pump shuttle contract is open.",
+    ),
+    StationProject(
+        project_id="hygiea_spares_foundry",
+        title="Hygiea Precision Spares Foundry",
+        source_station_id="ceres_high_depot",
+        source_body_id="ceres",
+        station_id="hygiea_shipyard",
+        station_body_id="hygiea",
+        commodity_id="volatiles_kg",
+        quantity_minor=360 * MINOR_PER_UNIT,
+        full_reward_minor=580_000,
+        extra_materials_minor=(("refined_ore_kg", 360 * MINOR_PER_UNIT),),
+        commissioning_duration_ns=12 * 3_600 * NS_PER_SECOND,
+        market_discount_commodity_id="machine_parts_kg",
+        market_discount_pct=8.0,
+        storage_cap_bonus_minor=(("machine_parts_kg", 2_000 * MINOR_PER_UNIT),),
+        recipe_efficiency_bonus=("tycho_assembly", "machine_parts_kg", 15 * MINOR_PER_UNIT),
+        unlock_standing_series=(
+            (
+                "std_hygiea_ceres_spares",
+                "Hygiea Foundry → Ceres Spares Express (3 Runs)",
+                "hygiea_shipyard",
+                "ceres_low_depot",
+                "machine_parts_kg",
+                220.0,
+                680_000,
+                45.0,
+                3,
+                "PRO_RATA",
+            ),
+        ),
+        supply_note="Hygiea Shipyard needs quench volatiles and refined alloy to expand its precision spares foundry.",
+        commissioning_note="Foundry crews are calibrating zero-tailings precision mills (12 h commissioning).",
+        outcome_note="Online. Precision spares yield rose +20%, local spares quotes fell 8%, and a Hygiea → Ceres spares route opened.",
     ),
 )
 PROJECT_REVIEW_NS = 2 * 3_600 * NS_PER_SECOND
@@ -624,6 +712,7 @@ class PhysicalTradeEngine:
         self.transfer_jobs: dict[str, TransferJob] = {}
         self.contracts: dict[str, FreightContract] = {}
         self.commissioned_station_projects: dict[str, int] = {}
+        self.station_project_states: dict[str, dict[str, Any]] = {}
         self._next_project_review_ns = 0
         self._configure_station_projects()
         self.escrows: dict[str, EscrowHold] = {}
@@ -631,9 +720,16 @@ class PhysicalTradeEngine:
         self.recent_arrivals: dict[tuple[str, str], list[tuple[int, int]]] = {}
         self.custody_receipts: dict[str, dict[str, Any]] = {}
         self._blocked_recipe_inputs: dict[str, set[str]] = {}
+        self._station_recipe_runtime: dict[str, list[dict[str, Any]]] = {}
+        self._on_arrival_unblock_cb: Callable[[str, str], None] | None = None
         self._station_profile_cache_hash: str = ""
         self._station_profile_cache: dict[str, Any] = {}
         self._last_clock_ns: int = 0
+
+        # Finite station extraction reserves (strictly depleted, audited in reconcile_ledger)
+        self.station_reserves: dict[tuple[str, str], int] = {}
+        self.baseline_station_reserves_minor: dict[tuple[str, str], int] = {}
+        self.reserve_extracted_minor: dict[tuple[str, str], int] = {}
 
         # Double-entry financial ledger & wallets
         self.wallets: dict[str, dict[str, Any]] = {}
@@ -690,10 +786,16 @@ class PhysicalTradeEngine:
         return self._event_seq
 
     def _bootstrap_defaults(self, *, initial_stocks: dict[str, dict[str, float]] | None = None) -> None:
-        from .supply_network import default_station_stocks_for_catalogue
+        from .supply_network import default_station_reserves_for_catalogue, default_station_stocks_for_catalogue
 
         self.ensure_wallet("wallet_escrow", owner_account_id=None, owner_entity_id=None, initial_minor=0)
         self.ensure_wallet("wallet_mint_sink", owner_account_id=None, owner_entity_id=None, initial_minor=10_000_000_000)
+
+        seeded_reserves = default_station_reserves_for_catalogue(self.catalogue, minor_per_unit=MINOR_PER_UNIT)
+        for rkey, rqty in seeded_reserves.items():
+            self.station_reserves[rkey] = int(rqty)
+            self.baseline_station_reserves_minor[rkey] = int(rqty)
+            self.reserve_extracted_minor[rkey] = 0
 
         seeded = default_station_stocks_for_catalogue(self.catalogue)
         if initial_stocks:
@@ -939,15 +1041,52 @@ class PhysicalTradeEngine:
             val = float(st.service_rates[key])
             if math.isfinite(val) and val > 0.0:
                 units_s = val
-        project = self._station_projects.get(station_id)
-        if key == "cargo_kg_s" and project and project.project_id in self.commissioned_station_projects:
-            units_s *= project.cargo_rate_multiplier
+        for project in self._station_projects.values():
+            if project.station_id != station_id or project.project_id not in self.commissioned_station_projects:
+                continue
+            if key == "cargo_kg_s" and project.cargo_rate_multiplier > 1.0:
+                units_s *= project.cargo_rate_multiplier
+            elif key in ("refuel_main", "refuel_rcs") and project.refuel_rate_multiplier > 1.0:
+                units_s *= project.refuel_rate_multiplier
         return units_s * MINOR_PER_UNIT
+
+    def _station_propellant_discount_pct(self, station_id: str) -> float:
+        pct = 0.0
+        for project in self._station_projects.values():
+            if project.station_id == station_id and project.project_id in self.commissioned_station_projects:
+                pct = max(pct, float(project.propellant_price_discount_pct or 0.0))
+        return min(30.0, max(0.0, pct))
+
+    def _station_project_market_discount(self, station_id: str, commodity_id: str) -> tuple[float, str | None]:
+        sid = str(station_id)
+        cid = str(commodity_id)
+        for project in self._station_projects.values():
+            if project.station_id != sid or project.project_id not in self.commissioned_station_projects:
+                continue
+            if project.propellant_price_discount_pct > 0.0 and cid in ("main_fuel_kg", "rcs_fuel_kg"):
+                return float(project.propellant_price_discount_pct), project.title
+            if project.market_discount_pct > 0.0 and project.market_discount_commodity_id == cid:
+                return float(project.market_discount_pct), project.title
+        return 0.0, None
+
+    def recipe_efficiency_bonus_minor(self, station_id: str, recipe_id: str) -> dict[str, int]:
+        """Return commissioned zero-tailings output bonuses (minor units) for `(station_id, recipe_id)`."""
+        bonuses: dict[str, int] = {}
+        sid = str(station_id)
+        rid = str(recipe_id)
+        for project in self._station_projects.values():
+            if project.station_id != sid or project.project_id not in self.commissioned_station_projects:
+                continue
+            if project.recipe_efficiency_bonus is not None:
+                b_rid, b_cid, b_minor = project.recipe_efficiency_bonus
+                if b_rid == rid and int(b_minor) > 0:
+                    bonuses[str(b_cid)] = bonuses.get(str(b_cid), 0) + int(b_minor)
+        return bonuses
 
     def _configure_station_projects(self) -> None:
         stations = self.catalogue.stations
         self._station_projects = {
-            project.station_id: project for project in STATION_PROJECTS
+            project.project_id: project for project in STATION_PROJECTS
             if all(
                 sid in stations and stations[sid].public_visible and stations[sid].parent_body_id == body_id
                 for sid, body_id in (
@@ -957,117 +1096,326 @@ class PhysicalTradeEngine:
             )
         }
 
+    def _project_is_unlocked(self, project: StationProject) -> bool:
+        prereq = project.prerequisite_project_id
+        if not prereq:
+            return True
+        return prereq in self.commissioned_station_projects
+
     def _project_for_freight(self, ctr: FreightContract) -> StationProject | None:
-        project = self._station_projects.get(ctr.dest_station_id)
-        if project and project.commodity_id == ctr.commodity_id:
-            return project
+        for project in self._station_projects.values():
+            if not self._project_is_unlocked(project):
+                continue
+            if project.station_id != ctr.dest_station_id:
+                continue
+            if project.project_id in self.commissioned_station_projects:
+                continue
+            if any(cid == ctr.commodity_id for cid, _ in project.all_materials_minor()):
+                return project
         return None
+
+    def _apply_project_commissioned_outcomes(self, project: StationProject, *, apply_storage_bonus: bool = True) -> None:
+        sid = project.station_id
+        if apply_storage_bonus:
+            for cid, bonus_m in project.storage_cap_bonus_minor:
+                slot = self.inventory.get((sid, cid))
+                if slot is not None and int(bonus_m) > 0:
+                    slot.capacity_minor = int(slot.capacity_minor) + int(bonus_m)
+        for s_spec in project.unlock_standing_series:
+            sid_s, title, src, dst, comm, qty_u, base_rew, days, runs, ppol = s_spec
+            if sid_s in self.standing_series:
+                continue
+            if src not in self.catalogue.stations or dst not in self.catalogue.stations:
+                continue
+            self.standing_series[sid_s] = StandingContractSeries(
+                series_id=sid_s,
+                title=title,
+                source_station_id=src,
+                dest_station_id=dst,
+                commodity_id=comm,
+                quantity_minor=int(round(qty_u * MINOR_PER_UNIT)),
+                base_reward_minor=int(base_rew),
+                run_deadline_days=float(days),
+                total_runs=int(runs),
+                partial_policy=ppol,
+            )
+
+    def credit_station_project_labour(self, station_id: str, bonus_work_ns: int, *, epoch_ns: int = 0) -> list[dict[str, Any]]:
+        """Accelerate active commissioning work at `station_id` (e.g., from arriving crew rotations)."""
+        add_ns = max(0, int(bonus_work_ns))
+        if add_ns <= 0:
+            return []
+        sid = str(station_id)
+        events: list[dict[str, Any]] = []
+        for project in self._station_projects.values():
+            if project.station_id != sid or project.project_id in self.commissioned_station_projects:
+                continue
+            pstate = self.station_project_states.get(project.project_id)
+            if not isinstance(pstate, dict) or pstate.get("status") != "COMMISSIONING":
+                continue
+            pstate["commissioning_work_ns"] = int(pstate.get("commissioning_work_ns", 0)) + add_ns
+            self._dirty_sql = True
+            if pstate["commissioning_work_ns"] >= int(project.commissioning_duration_ns):
+                events.extend(self._advance_station_projects(int(epoch_ns or self._current_epoch_ns())))
+        return events
 
     def _advance_station_projects(self, epoch_ns: int) -> list[dict[str, Any]]:
         review_due = epoch_ns >= self._next_project_review_ns
-        events = []
+        if review_due:
+            self._next_project_review_ns = (epoch_ns // PROJECT_REVIEW_NS + 1) * PROJECT_REVIEW_NS
+        events: list[dict[str, Any]] = []
         for project in self._station_projects.values():
             sid = project.station_id
-            if project.project_id in self.commissioned_station_projects:
+            pid = project.project_id
+            if pid in self.commissioned_station_projects:
                 continue
-            if review_due:
-                self._next_project_review_ns = (epoch_ns // PROJECT_REVIEW_NS + 1) * PROJECT_REVIEW_NS
-            cid = project.commodity_id
-            stock = self.available_stock_minor(sid, cid)
-            if not review_due and stock < project.quantity_minor:
+            if not self._project_is_unlocked(project):
+                continue
+
+            pstate = self.station_project_states.get(pid)
+            if isinstance(pstate, dict) and pstate.get("status") in ("COMMISSIONING", "DEFERRED_COMMISSIONING"):
+                last_ns = int(pstate.get("last_commissioning_ns", epoch_ns))
+                dt_ns = max(0, int(epoch_ns) - last_ns)
+                pstate["last_commissioning_ns"] = int(epoch_ns)
+                stalled, _ = self.station_has_survival_deficit(sid)
+                if stalled:
+                    pstate["status"] = "DEFERRED_COMMISSIONING"
+                    self._dirty_sql = True
+                    continue
+                pstate["status"] = "COMMISSIONING"
+                work_ns = int(pstate.get("commissioning_work_ns", 0)) + dt_ns
+                pstate["commissioning_work_ns"] = work_ns
+                self._dirty_sql = True
+                if work_ns >= int(project.commissioning_duration_ns):
+                    self.commissioned_station_projects[pid] = int(epoch_ns)
+                    pstate["status"] = "COMMISSIONED"
+                    pstate["commissioning_work_ns"] = int(project.commissioning_duration_ns)
+                    self._apply_project_commissioned_outcomes(project, apply_storage_bonus=True)
+                    events.append({
+                        "kind": "station_project_commissioned",
+                        "station_id": sid,
+                        "project_id": pid,
+                        "epoch_ns": int(epoch_ns),
+                    })
+                continue
+
+            mats = project.all_materials_minor()
+            all_on_hand = all(self.available_stock_minor(sid, cid) >= req_m for cid, req_m in mats)
+            if not review_due and not all_on_hand:
                 continue
             stalled, _ = self.station_has_survival_deficit(sid)
             if stalled and not review_due:
                 continue
-            offers = []
-            incoming = 0
+
+            offers_by_comm: dict[str, list[FreightContract]] = {cid: [] for cid, _ in mats}
+            incoming_by_comm: dict[str, int] = {cid: 0 for cid, _ in mats}
+            all_offers: list[FreightContract] = []
             for ctr in self.contracts.values():
-                if ctr.dest_station_id != sid or ctr.commodity_id != cid:
+                if ctr.dest_station_id != sid or ctr.commodity_id not in offers_by_comm:
                     continue
+                cid_c = ctr.commodity_id
                 if ctr.status == "OFFERED" and ctr.source == "STATION_PROJECT":
                     if epoch_ns >= ctr.deadline_ns:
                         ctr.status = "EXPIRED"
                         ctr.revision += 1
                         self._dirty_sql = True
                     else:
-                        offers.append(ctr)
+                        offers_by_comm[cid_c].append(ctr)
+                        all_offers.append(ctr)
                 if ctr.deadline_ns <= epoch_ns:
                     continue
                 if ctr.status in ("RESERVED", "ACCEPTED", "IN_PROGRESS"):
-                    incoming += max(0, ctr.quantity_minor - ctr.delivered_minor)
+                    incoming_by_comm[cid_c] += max(0, ctr.quantity_minor - ctr.delivered_minor)
                 elif (
                     ctr.status == "OFFERED"
-                    and self.available_stock_minor(ctr.source_station_id, cid) >= ctr.quantity_minor
-                    and self.available_capacity_minor(sid, cid) >= ctr.quantity_minor
+                    and self.available_stock_minor(ctr.source_station_id, cid_c) >= ctr.quantity_minor
+                    and self.available_capacity_minor(sid, cid_c) >= ctr.quantity_minor
                     and self.wallets.get(ctr.issuer_wallet_id, {}).get("balance_minor", 0) >= ctr.reward_minor
                 ):
-                    incoming += ctr.quantity_minor
+                    incoming_by_comm[cid_c] += ctr.quantity_minor
+
             if stalled:
-                for offer in offers:
+                for offer in all_offers:
                     offer.status = "CANCELLED"
                     offer.revision += 1
                     self._dirty_sql = True
                 continue
-            if stock >= project.quantity_minor:
-                self.consume_station_upkeep(
-                    station_id=sid, commodity_id=cid, quantity_minor=project.quantity_minor,
-                    epoch_ns=epoch_ns, reason=f"station_construction:{project.project_id}",
-                )
-                self.commissioned_station_projects[project.project_id] = epoch_ns
-                for offer in offers:
+
+            if all_on_hand:
+                consumed: dict[str, int] = {}
+                for cid_m, req_m in mats:
+                    taken = self.consume_station_upkeep(
+                        station_id=sid,
+                        commodity_id=cid_m,
+                        quantity_minor=req_m,
+                        epoch_ns=epoch_ns,
+                        reason=f"station_construction:{pid}",
+                    )
+                    consumed[cid_m] = int(taken)
+                for offer in all_offers:
                     offer.status = "CANCELLED"
                     offer.revision += 1
-                events.append({
-                    "kind": "station_project_commissioned", "station_id": sid,
-                    "project_id": project.project_id, "epoch_ns": epoch_ns,
-                })
+                if int(project.commissioning_duration_ns) <= 0:
+                    self.commissioned_station_projects[pid] = int(epoch_ns)
+                    self.station_project_states[pid] = {
+                        "status": "COMMISSIONED",
+                        "commissioning_work_ns": 0,
+                        "last_commissioning_ns": int(epoch_ns),
+                        "materials_consumed_minor": consumed,
+                    }
+                    self._apply_project_commissioned_outcomes(project, apply_storage_bonus=True)
+                    events.append({
+                        "kind": "station_project_commissioned",
+                        "station_id": sid,
+                        "project_id": pid,
+                        "epoch_ns": int(epoch_ns),
+                    })
+                else:
+                    self.station_project_states[pid] = {
+                        "status": "COMMISSIONING",
+                        "commissioning_work_ns": 0,
+                        "last_commissioning_ns": int(epoch_ns),
+                        "materials_consumed_minor": consumed,
+                    }
+                    events.append({
+                        "kind": "station_project_commissioning_started",
+                        "station_id": sid,
+                        "project_id": pid,
+                        "commissioning_duration_s": round(project.commissioning_duration_ns / float(NS_PER_SECOND), 1),
+                        "epoch_ns": int(epoch_ns),
+                    })
+                self._dirty_sql = True
                 continue
-            missing = project.quantity_minor - stock - incoming
-            if missing <= 0 or offers:
+
+            if not review_due:
                 continue
-            src = project.source_station_id
-            quantity = min(missing, self.available_stock_minor(src, cid), self.available_capacity_minor(sid, cid))
-            reward = max(1, (project.full_reward_minor * quantity) // project.quantity_minor)
-            budget = self.wallets.get(f"wallet_station_{sid}", {}).get("balance_minor", 0)
-            if quantity > 0 and budget >= reward:
-                self.create_dynamic_contract(
-                    title=f"{project.title} · Construction Spares",
-                    source_station_id=src, dest_station_id=sid, commodity_id=cid,
-                    quantity_minor=quantity,
-                    reward_minor=reward,
-                    deadline_ns=epoch_ns + PROJECT_FREIGHT_TERM_NS, epoch_ns=epoch_ns,
-                    source="STATION_PROJECT", mission_kind="MAINTENANCE",
-                )
+            for cid_m, req_m in mats:
+                stock_m = self.available_stock_minor(sid, cid_m)
+                missing = req_m - stock_m - incoming_by_comm.get(cid_m, 0)
+                if missing <= 0 or offers_by_comm.get(cid_m):
+                    continue
+                src = project.source_station_id
+                if self.available_stock_minor(src, cid_m) <= 0:
+                    # Fallback to any stocked public station on same body/region for extra materials
+                    src_cands = [
+                        cand_sid for cand_sid, st_obj in sorted(self.catalogue.stations.items())
+                        if cand_sid != sid and st_obj.public_visible and self.available_stock_minor(cand_sid, cid_m) > 0
+                    ]
+                    if src_cands:
+                        src_cands.sort(key=lambda s: (0 if self.catalogue.stations[s].parent_body_id == project.station_body_id else 1, -self.available_stock_minor(s, cid_m), s))
+                        src = src_cands[0]
+                quantity = min(missing, self.available_stock_minor(src, cid_m), self.available_capacity_minor(sid, cid_m))
+                total_req_all = max(1, sum(q for _, q in mats))
+                reward = max(1, (project.full_reward_minor * quantity) // (req_m if len(mats) == 1 else total_req_all))
+                budget = self.wallets.get(f"wallet_station_{sid}", {}).get("balance_minor", 0)
+                if quantity > 0 and budget >= reward:
+                    spec_m = self.commodity_specs.get(cid_m)
+                    suffix = "Construction Spares" if cid_m == "machine_parts_kg" else f"{spec_m.name if spec_m else cid_m}"
+                    self.create_dynamic_contract(
+                        title=f"{project.title} · {suffix}",
+                        source_station_id=src,
+                        dest_station_id=sid,
+                        commodity_id=cid_m,
+                        quantity_minor=quantity,
+                        reward_minor=reward,
+                        deadline_ns=epoch_ns + PROJECT_FREIGHT_TERM_NS,
+                        epoch_ns=epoch_ns,
+                        source="STATION_PROJECT",
+                        mission_kind="MAINTENANCE",
+                    )
         return events
 
     def _station_project_notice(self, station_id: str) -> list[dict[str, Any]]:
-        out = []
+        out: list[dict[str, Any]] = []
         for project in self._station_projects.values():
             if station_id not in (project.source_station_id, project.station_id):
                 continue
+            if not self._project_is_unlocked(project):
+                continue
             sid = project.station_id
+            pid = project.project_id
+            mats = project.all_materials_minor()
             stock = min(project.quantity_minor, self.available_stock_minor(sid, project.commodity_id))
-            done_ns = self.commissioned_station_projects.get(project.project_id)
+            done_ns = self.commissioned_station_projects.get(pid)
+            pstate = self.station_project_states.get(pid) if isinstance(self.station_project_states.get(pid), dict) else {}
             rate = self._station_rate_minor_s(sid, "cargo_kg_s", 25.0) / MINOR_PER_UNIT
+            refuel_rate = self._station_rate_minor_s(sid, "refuel_main", 20.0) / MINOR_PER_UNIT
             station_name = self.catalogue.stations[sid].name
             commodity = self.commodity_specs[project.commodity_id].name.lower()
+            materials_rows = []
+            for cid_m, req_m in mats:
+                spec_m = self.commodity_specs[cid_m]
+                avail_m = min(req_m, self.available_stock_minor(sid, cid_m)) if done_ns is None and pstate.get("status") not in ("COMMISSIONING", "DEFERRED_COMMISSIONING") else req_m
+                materials_rows.append({
+                    "commodity_id": cid_m,
+                    "name": spec_m.name,
+                    "available_minor": int(avail_m) if done_ns is None else int(req_m),
+                    "required_minor": int(req_m),
+                    "available_kg": round((avail_m if done_ns is None else req_m) * spec_m.kg_per_minor_unit, 1),
+                    "required_kg": round(req_m * spec_m.kg_per_minor_unit, 1),
+                })
+
+            comm_dur_ns = int(project.commissioning_duration_ns)
+            comm_work_ns = int(pstate.get("commissioning_work_ns", 0))
+            comm_pct = 100.0 if done_ns is not None else (
+                round(min(100.0, 100.0 * comm_work_ns / float(max(1, comm_dur_ns))), 1)
+                if comm_dur_ns > 0 and pstate.get("status") in ("COMMISSIONING", "DEFERRED_COMMISSIONING")
+                else 0.0
+            )
+            comm_rem_s = 0.0 if done_ns is not None else (
+                max(0.0, (comm_dur_ns - comm_work_ns) / float(NS_PER_SECOND))
+                if comm_dur_ns > 0 and pstate.get("status") in ("COMMISSIONING", "DEFERRED_COMMISSIONING")
+                else round(comm_dur_ns / float(NS_PER_SECOND), 1)
+            )
+
             if done_ns is not None:
                 status = "COMMISSIONED"
-                summary = f"Online. New cargo transfers at {station_name} run at {rate:g} kg/s (was {rate / project.cargo_rate_multiplier:g} kg/s)."
+                if project.outcome_note:
+                    summary = project.outcome_note
+                else:
+                    summary = f"Online. New cargo transfers at {station_name} run at {rate:g} kg/s (was {rate / project.cargo_rate_multiplier:g} kg/s)."
+            elif pstate.get("status") in ("COMMISSIONING", "DEFERRED_COMMISSIONING"):
+                stalled = pstate.get("status") == "DEFERRED_COMMISSIONING"
+                status = "DEFERRED" if stalled else "COMMISSIONING"
+                rem_h = comm_rem_s / 3_600.0
+                if stalled:
+                    summary = f"Commissioning paused at {comm_pct:.0f}% ({rem_h:.1f} h remaining) — {station_name} needs life-support reserves before crews can resume installation."
+                else:
+                    note = project.commissioning_note or f"Yard crews are installing {project.title}."
+                    summary = f"Commissioning {comm_pct:.0f}% ({rem_h:.1f} h remaining). {note}"
             else:
                 stalled, _ = self.station_has_survival_deficit(sid)
                 status = "DEFERRED" if stalled else "SUPPLYING"
-                progress = f"{stock / MINOR_PER_UNIT:g} of {project.quantity_minor / MINOR_PER_UNIT:g} kg of {commodity} on hand."
+                if len(mats) == 1:
+                    progress = f"{stock / MINOR_PER_UNIT:g} of {project.quantity_minor / MINOR_PER_UNIT:g} kg of {commodity} on hand."
+                else:
+                    prog_parts = [f"{m['available_kg']:g}/{m['required_kg']:g} kg {m['name'].lower()}" for m in materials_rows]
+                    progress = f"Materials on hand: {', '.join(prog_parts)}."
                 if stalled:
-                    summary = f"{progress} The yard is waiting for life-support reserves before it can install the gantry."
+                    summary = (
+                        f"{progress} The yard is waiting for life-support reserves before it can install "
+                        f"{'the gantry' if pid == 'ceres_high_cargo_gantry' else project.title.lower()}."
+                    )
+                elif project.supply_note:
+                    summary = f"{progress} {project.supply_note}"
                 else:
                     summary = (f"{progress} The yard needs spares for a second cargo drive bank. "
                                f"Take spares freight or sell parts at {station_name}.")
             out.append({
-                "project_id": project.project_id, "title": project.title, "status": status, "summary": summary,
-                "station_id": sid, "commodity_id": project.commodity_id,
-                "available_minor": stock if done_ns is None else 0, "required_minor": project.quantity_minor,
-                "cargo_kg_s": rate, "commissioned_ns": str(done_ns) if done_ns is not None else None,
+                "project_id": pid,
+                "title": project.title,
+                "status": status,
+                "summary": summary,
+                "station_id": sid,
+                "commodity_id": project.commodity_id,
+                "available_minor": stock if done_ns is None else 0,
+                "required_minor": project.quantity_minor,
+                "materials": materials_rows,
+                "cargo_kg_s": rate,
+                "refuel_kg_s": refuel_rate,
+                "commissioning_pct": comm_pct,
+                "commissioning_remaining_s": round(comm_rem_s, 1),
+                "commissioned_ns": str(done_ns) if done_ns is not None else None,
             })
         return out
 
@@ -1200,6 +1548,8 @@ class PhysicalTradeEngine:
         blocked_set = self._blocked_recipe_inputs.get(str(station_id))
         if blocked_set is not None and str(commodity_id) in blocked_set:
             blocked_set.discard(str(commodity_id))
+        if self._on_arrival_unblock_cb is not None:
+            self._on_arrival_unblock_cb(str(station_id), str(commodity_id))
         self._dirty_sql = True
 
     def station_has_survival_deficit(self, station_id: str, *, threshold_ratio: float = 0.40) -> tuple[bool, list[str]]:
@@ -1280,6 +1630,10 @@ class PhysicalTradeEngine:
                 cool_frac = min(0.18, (eff_arr / denom) * 0.14)
                 if cool_frac >= 0.01:
                     mult *= (1.0 - cool_frac)
+
+        proj_disc_pct, _ = self._station_project_market_discount(sid, cid)
+        if proj_disc_pct > 0.0:
+            mult *= max(0.70, 1.0 - (proj_disc_pct / 100.0))
 
         raw = int(round(spec.base_price_minor * mult))
         snapped = (raw // 10) * 10
@@ -1381,6 +1735,11 @@ class PhysicalTradeEngine:
                     mult *= (1.0 - cool_frac)
                     cool_pct = cool_frac * 100.0
                     drivers.append(f"Recent deliveries cooling scarcity premium (-{cool_pct:.0f}%)")
+
+        proj_disc_pct, proj_title = self._station_project_market_discount(sid, cid)
+        if proj_disc_pct > 0.0 and proj_title:
+            mult *= max(0.70, 1.0 - (proj_disc_pct / 100.0))
+            drivers.append(f"{proj_title} commissioned efficiency (-{proj_disc_pct:.0f}%)")
 
         raw = int(round(spec.base_price_minor * mult))
         snapped = max(spec.min_price_minor, min(spec.max_price_minor, (raw // 10) * 10))
@@ -1972,9 +2331,12 @@ class PhysicalTradeEngine:
         dst_pct = round(100.0 * (dst_slot.quantity_minor / max(1, spec.target_stock_minor))) if dst_slot is not None else 50
         project = self._project_for_freight(ctr)
         if project and project.project_id not in self.commissioned_station_projects:
-            rate = self._station_rate_minor_s(project.station_id, "cargo_kg_s", 25.0) / MINOR_PER_UNIT
-            upgraded_rate = rate * project.cargo_rate_multiplier
-            job_reason = f"{project.title} needs these materials. Its second drive bank raises cargo transfer speed to {upgraded_rate:g} kg/s at {dst_name}."
+            if project.project_id == "ceres_high_cargo_gantry":
+                rate = self._station_rate_minor_s(project.station_id, "cargo_kg_s", 25.0) / MINOR_PER_UNIT
+                upgraded_rate = rate * project.cargo_rate_multiplier
+                job_reason = f"{project.title} needs these materials. Its second drive bank raises cargo transfer speed to {upgraded_rate:g} kg/s at {dst_name}."
+            else:
+                job_reason = f"{project.title} needs these materials at {dst_name}. {project.supply_note or project.outcome_note}"
         elif "titan" in ctr.dest_station_id and ctr.commodity_id == "water_ice_kg":
             job_reason = f"Feedstock for 6h Titan Synth processing cycle ({dst_name} ice bin low)"
         elif "return" in ctr.contract_id or (ctr.commodity_id == "rations_kg" and "ceres_low" in ctr.dest_station_id):
@@ -4675,6 +5037,132 @@ class PhysicalTradeEngine:
         self._store_command_result(src, cid_k, dig, out)
         return out
 
+    def set_station_reserve_minor(self, station_id: str, extraction_source: str, quantity_minor: int) -> None:
+        """Adjust finite local extraction reserve cleanly while keeping baseline reserve conservation exact."""
+        key = (str(station_id), str(extraction_source))
+        new_q = max(0, int(quantity_minor))
+        old_q = int(self.station_reserves.get(key, 0))
+        self.station_reserves[key] = new_q
+        self.baseline_station_reserves_minor[key] = max(
+            0, int(self.baseline_station_reserves_minor.get(key, old_q)) + (new_q - old_q)
+        )
+        self.reserve_extracted_minor.setdefault(key, 0)
+        self._dirty_sql = True
+
+    def station_industry_status(self, station_id: str) -> dict[str, Any]:
+        """Return authoritative living-industry status, service availability, and finite reserves for `station_id`."""
+        sid = str(station_id)
+        prof = self._station_supply_profile(sid)
+        blocked_inputs = sorted(self._blocked_recipe_inputs.get(sid, set()))
+        runtime_by_rid = {
+            str(r.get("recipe_id", "")): r
+            for r in self._station_recipe_runtime.get(sid, ())
+            if isinstance(r, dict)
+        }
+        recipes_out: list[dict[str, Any]] = []
+        reserves_out: list[dict[str, Any]] = []
+        seen_res: set[str] = set()
+        if prof is not None:
+            for r in prof.recipes:
+                rt = runtime_by_rid.get(r.recipe_id, {})
+                missing_now = [
+                    cid for cid, req_u in sorted(r.inputs.items())
+                    if self.available_stock_minor(sid, cid) < int(round(float(req_u) * MINOR_PER_UNIT))
+                ]
+                ext_src = str(r.extraction_source or "").strip()
+                res_rem_m = int(self.station_reserves.get((sid, ext_src), 0)) if ext_src else 0
+                res_base_m = int(self.baseline_station_reserves_minor.get((sid, ext_src), res_rem_m)) if ext_src else 0
+                ext_req_m = int(round(float(r.extraction_mass_kg or 0.0) * MINOR_PER_UNIT))
+                status = str(rt.get("last_status", "")).upper()
+                if ext_src and ext_req_m > 0 and res_rem_m < ext_req_m:
+                    status = "BLOCKED_RESERVE"
+                elif missing_now:
+                    status = "BLOCKED_INPUT"
+                elif not status or status == "READY":
+                    status = "RUNNING" if int(rt.get("runs_completed", 0)) > 0 else "READY"
+                bonuses = self.recipe_efficiency_bonus_minor(sid, r.recipe_id)
+                eff_outputs = {
+                    cid: round(float(val) + bonuses.get(cid, 0) / float(MINOR_PER_UNIT), 3)
+                    for cid, val in sorted(r.outputs.items())
+                }
+                recipes_out.append({
+                    "recipe_id": r.recipe_id,
+                    "status": status,
+                    "cycle_hours": float(r.cycle_hours),
+                    "inputs": {k: float(v) for k, v in sorted(r.inputs.items())},
+                    "outputs": eff_outputs,
+                    "missing_inputs": missing_now,
+                    "runs_completed": int(rt.get("runs_completed", 0)),
+                    "runs_blocked_input": int(rt.get("runs_blocked_input", 0)),
+                    "runs_blocked_cap": int(rt.get("runs_blocked_cap", 0)),
+                    "runs_blocked_reserve": int(rt.get("runs_blocked_reserve", 0)),
+                    "extraction_source": ext_src,
+                    "reserve_remaining_kg": round(res_rem_m / float(MINOR_PER_UNIT), 1) if ext_src else None,
+                })
+                if ext_src and ext_src not in seen_res:
+                    seen_res.add(ext_src)
+                    reserves_out.append({
+                        "source": ext_src,
+                        "remaining_kg": round(res_rem_m / float(MINOR_PER_UNIT), 1),
+                        "baseline_kg": round(res_base_m / float(MINOR_PER_UNIT), 1),
+                        "pct_remaining": round(100.0 * res_rem_m / float(max(1, res_base_m)), 1),
+                    })
+        # Also report any manually added/depleted reserve keys at this station
+        for (r_sid, r_src), r_rem_m in sorted(self.station_reserves.items()):
+            if r_sid == sid and r_src not in seen_res:
+                seen_res.add(r_src)
+                r_base_m = int(self.baseline_station_reserves_minor.get((r_sid, r_src), r_rem_m))
+                reserves_out.append({
+                    "source": r_src,
+                    "remaining_kg": round(r_rem_m / float(MINOR_PER_UNIT), 1),
+                    "baseline_kg": round(r_base_m / float(MINOR_PER_UNIT), 1),
+                    "pct_remaining": round(100.0 * r_rem_m / float(max(1, r_base_m)), 1),
+                })
+
+        def _svc_entry(comm: str, min_m: int, halted_reason: str) -> dict[str, Any]:
+            avail_m = self.available_stock_minor(sid, comm)
+            ok_s = avail_m >= min_m
+            return {
+                "status": "ONLINE" if ok_s else "HALTED",
+                "available_units": round(avail_m / float(MINOR_PER_UNIT), 2),
+                "reason": "" if ok_s else halted_reason,
+            }
+
+        service_availability = {
+            "refuel_main": _svc_entry("main_fuel_kg", 1_000, "No reaction propellant in depot tanks"),
+            "refuel_rcs": _svc_entry("rcs_fuel_kg", 1_000, "No RCS monopropellant in depot tanks"),
+            "resupply_o2": _svc_entry("o2_kg", 1_000, "No breathable oxygen reserve available"),
+            "repair_hull": _svc_entry("repair_units", 500, "No structural repair modules in stock"),
+            "drydock_refit": _svc_entry("machine_parts_kg", 10_000, "Insufficient drive & reactor spares for drydock work"),
+        }
+        halted_services = [k for k, v in service_availability.items() if v["status"] != "ONLINE"]
+        halted_recipes = [r["recipe_id"] for r in recipes_out if r["status"].startswith("BLOCKED")]
+        upcoming = [
+            {
+                "project_id": p.project_id,
+                "title": p.title,
+                "status": "PLANNED",
+                "prerequisite_project_id": p.prerequisite_project_id,
+            }
+            for p in self._station_projects.values()
+            if p.station_id == sid and not self._project_is_unlocked(p)
+        ]
+        return {
+            "station_id": sid,
+            "region_id": str(prof.region_id) if prof is not None else "",
+            "region_role": str(prof.region_role) if prof is not None else "",
+            "economic_role": str(prof.economic_role) if prof is not None else "",
+            "produces": list(prof.produces) if prof is not None else [],
+            "consumes": list(prof.consumes) if prof is not None else [],
+            "blocked_inputs": blocked_inputs,
+            "halted_recipes": halted_recipes,
+            "halted_services": halted_services,
+            "service_availability": service_availability,
+            "recipes": recipes_out,
+            "reserves": reserves_out,
+            "upcoming_projects": upcoming,
+        }
+
     # --- Backward-Compatible StationServiceLedger API (PU-07/PU-08) ---
     def station_services(self, station_id: str) -> dict[str, Any]:
         sid = str(station_id)
@@ -4696,12 +5184,23 @@ class PhysicalTradeEngine:
                 out["archetype"] = st.archetype
             if st.service_rates is not None:
                 out["service_rates"] = dict(st.service_rates)
+            ind = self.station_industry_status(sid)
+            out["region_role"] = ind["region_role"]
+            out["economic_role"] = ind["economic_role"]
+            out["service_availability"] = ind["service_availability"]
+            out["industry_status"] = ind
             projects = self._station_project_notice(sid)
             if projects:
                 out["station_projects"] = projects
-                out.setdefault("service_rates", {})["cargo_kg_s"] = (
-                    self._station_rate_minor_s(sid, "cargo_kg_s", 25.0) / MINOR_PER_UNIT
-                )
+            out.setdefault("service_rates", {})["cargo_kg_s"] = (
+                self._station_rate_minor_s(sid, "cargo_kg_s", 25.0) / MINOR_PER_UNIT
+            )
+            out["service_rates"]["refuel_main"] = (
+                self._station_rate_minor_s(sid, "refuel_main", 20.0) / MINOR_PER_UNIT
+            )
+            disc_pct = self._station_propellant_discount_pct(sid)
+            if disc_pct > 0.0:
+                out["propellant_service_discount_pct"] = disc_pct
         return out
 
     def station_market(self, station_id: str, *, now_ns: int | None = None) -> dict[str, Any]:
@@ -4745,16 +5244,21 @@ class PhysicalTradeEngine:
                 "price_drivers": list(p_info["price_drivers"]),
                 "trade_mode": "MERCHANT_SPECULATION",
             })
+        ind = self.station_industry_status(sid)
         return {
             "ok": True,
             "station_id": sid,
             "name": st.name,
             "parent_body_id": st.parent_body_id,
+            "region_role": ind["region_role"],
+            "economic_role": ind["economic_role"],
             "station_wallet_minor": int(self.wallets.get(f"wallet_station_{sid}", {}).get("balance_minor", 0)),
             "survival_deficit_active": bool(has_surv_def),
             "survival_deficit_commodities": surv_def_comms,
             "deferred_optional_demand": bool(has_surv_def),
             "berth_queue": berth_q,
+            "station_projects": self._station_project_notice(sid),
+            "industry_status": ind,
             "trade_mode_note": MERCHANT_SPECULATION_NOTE,
             "commodities": rows,
         }
@@ -6498,9 +7002,17 @@ class PhysicalTradeEngine:
         inputs_minor: dict[str, int],
         outputs_minor: dict[str, int],
         epoch_ns: int,
+        extraction_source: str = "",
+        extraction_mass_minor: int = 0,
     ) -> tuple[bool, str]:
-        """Atomically execute a station production recipe using finite unreserved stock and bounded storage."""
+        """Atomically execute a station production recipe using finite unreserved stock, finite reserves & bounded storage."""
         sid = str(station_id)
+        ext_src = str(extraction_source or "").strip()
+        ext_m = max(0, int(extraction_mass_minor or 0))
+        if ext_src and ext_m > 0:
+            rkey = (sid, ext_src)
+            if rkey in self.station_reserves and self.station_reserves[rkey] < ext_m:
+                return False, "BLOCKED_RESERVE"
         for cid, req in inputs_minor.items():
             if cid not in COMMODITY_SPECS or req <= 0:
                 continue
@@ -6511,6 +7023,16 @@ class PhysicalTradeEngine:
                 continue
             if self.available_capacity_minor(sid, cid) < out_m:
                 return False, "BLOCKED_CAP"
+        if ext_src and ext_m > 0:
+            rkey = (sid, ext_src)
+            if rkey not in self.station_reserves:
+                # Lazy finite reserve initialization for custom/dynamic recipes
+                init_r = max(ext_m * 1_000, 40_000 * MINOR_PER_UNIT)
+                self.station_reserves[rkey] = init_r
+                self.baseline_station_reserves_minor[rkey] = init_r
+                self.reserve_extracted_minor[rkey] = 0
+            self.station_reserves[rkey] -= ext_m
+            self.reserve_extracted_minor[rkey] = self.reserve_extracted_minor.get(rkey, 0) + ext_m
         for cid, req in inputs_minor.items():
             if cid not in COMMODITY_SPECS or req <= 0:
                 continue
@@ -6673,8 +7195,19 @@ class PhysicalTradeEngine:
                 comm_deltas[cid] = diff
         neg_hangar = [k for k, v in self.hangar_storage.items() if int(v) < 0]
         comm_ok = (len(comm_deltas) == 0) and (len(neg_hangar) == 0) and (self.phantom_replenishments == 0)
+        reserve_deltas: dict[str, int] = {}
+        neg_reserves: list[str] = []
+        for rkey, base_m in self.baseline_station_reserves_minor.items():
+            rem_m = int(self.station_reserves.get(rkey, 0))
+            ext_m = int(self.reserve_extracted_minor.get(rkey, 0))
+            label = f"{rkey[0]}::{rkey[1]}"
+            if rem_m < 0 or ext_m < 0:
+                neg_reserves.append(label)
+            if (rem_m + ext_m) != int(base_m):
+                reserve_deltas[label] = (rem_m + ext_m) - int(base_m)
+        reserve_ok = (len(reserve_deltas) == 0) and (len(neg_reserves) == 0)
         return {
-            "ok": (not neg_inv and not neg_wallets and locked_escrow == escrow_bal and seed_bal_ok and comm_ok),
+            "ok": (not neg_inv and not neg_wallets and locked_escrow == escrow_bal and seed_bal_ok and comm_ok and reserve_ok),
             "total_wallet_minor": total_wallet_minor,
             "seed_capital_minor": int(self.seed_capital_minor),
             "escrow_balance_minor": escrow_bal,
@@ -6685,6 +7218,8 @@ class PhysicalTradeEngine:
             "negative_wallets": neg_wallets,
             "commodity_conservation_ok": comm_ok,
             "commodity_discrepancies_minor": comm_deltas,
+            "reserve_conservation_ok": reserve_ok,
+            "reserve_discrepancies_minor": reserve_deltas,
             "phantom_replenishments": int(self.phantom_replenishments),
         }
 
@@ -7220,7 +7755,19 @@ class PhysicalTradeEngine:
                 for aid, fmap in sorted(self.faction_heat.items())
             },
             "commissioned_station_projects": dict(self.commissioned_station_projects),
+            "station_project_states": {
+                str(k): dict(v) for k, v in sorted(self.station_project_states.items())
+            },
             "next_station_project_review_ns": str(self._next_project_review_ns),
+            "station_reserves": {
+                f"{sid}::{src}": int(qty) for (sid, src), qty in sorted(self.station_reserves.items())
+            },
+            "baseline_station_reserves_minor": {
+                f"{sid}::{src}": int(qty) for (sid, src), qty in sorted(self.baseline_station_reserves_minor.items())
+            },
+            "reserve_extracted_minor": {
+                f"{sid}::{src}": int(qty) for (sid, src), qty in sorted(self.reserve_extracted_minor.items())
+            },
             "drydock_revision": int(self.drydock_revision),
             "hangar_revision": int(self.hangar_revision),
             "hangar_storage": [
@@ -7266,7 +7813,36 @@ class PhysicalTradeEngine:
         self.commissioned_station_projects = {
             str(key): int(value) for key, value in saved.get("commissioned_station_projects", {}).items()
         }
+        raw_pstates = saved.get("station_project_states") or {}
+        self.station_project_states = {
+            str(k): dict(v) for k, v in raw_pstates.items() if isinstance(v, dict)
+        }
         self._next_project_review_ns = int(saved.get("next_station_project_review_ns", 0))
+        if isinstance(saved.get("station_reserves"), dict):
+            self.station_reserves = {}
+            self.baseline_station_reserves_minor = {}
+            self.reserve_extracted_minor = {}
+            for raw_k, val in saved["station_reserves"].items():
+                if "::" in str(raw_k):
+                    rsid, rsrc = str(raw_k).split("::", 1)
+                    self.station_reserves[(rsid, rsrc)] = int(val)
+            for raw_k, val in (saved.get("baseline_station_reserves_minor") or {}).items():
+                if "::" in str(raw_k):
+                    rsid, rsrc = str(raw_k).split("::", 1)
+                    self.baseline_station_reserves_minor[(rsid, rsrc)] = int(val)
+            for raw_k, val in (saved.get("reserve_extracted_minor") or {}).items():
+                if "::" in str(raw_k):
+                    rsid, rsrc = str(raw_k).split("::", 1)
+                    self.reserve_extracted_minor[(rsid, rsrc)] = int(val)
+            for rkey, rem_m in self.station_reserves.items():
+                self.reserve_extracted_minor.setdefault(rkey, 0)
+                self.baseline_station_reserves_minor.setdefault(rkey, rem_m + self.reserve_extracted_minor[rkey])
+        else:
+            from .supply_network import default_station_reserves_for_catalogue
+            seeded_res = default_station_reserves_for_catalogue(self.catalogue, minor_per_unit=MINOR_PER_UNIT)
+            self.station_reserves = dict(seeded_res)
+            self.baseline_station_reserves_minor = dict(seeded_res)
+            self.reserve_extracted_minor = {k: 0 for k in seeded_res}
         self.inventory = {
             (str(s["entity_id"]), str(s["commodity_id"])): InventorySlot(
                 str(s["entity_id"]), str(s["commodity_id"]), int(s["quantity_minor"]), int(s["capacity_minor"])
@@ -7352,6 +7928,10 @@ class PhysicalTradeEngine:
         }
         if not self.standing_series:
             self.ensure_default_standing_contracts()
+        for pid_c in self.commissioned_station_projects:
+            proj_c = self._station_projects.get(pid_c)
+            if proj_c is not None:
+                self._apply_project_commissioned_outcomes(proj_c, apply_storage_bonus=False)
         self.bounties = {
             str(b["bounty_id"]): dict(b)
             for b in saved.get("bounties", ())
@@ -7447,6 +8027,7 @@ class PhysicalTradeEngine:
     def restore_legacy_stocks(self, legacy: dict[str, dict[str, float]]) -> None:
         """Overlay legacy float station stocks onto inventory integer minor units."""
         self.commissioned_station_projects.clear()
+        self.station_project_states.clear()
         self._next_project_review_ns = 0
         for sid, vals in legacy.items():
             if not isinstance(vals, dict):
@@ -7469,10 +8050,16 @@ class PhysicalTradeEngine:
 
     def merge_catalogue_stations(self, target_cat: CelestialCatalogue, *, epoch_ns: int = 0) -> None:
         """Seed inventory, wallets & contracts for newly added stations during catalogue migration."""
-        from .supply_network import default_station_stocks_for_catalogue
+        from .supply_network import default_station_reserves_for_catalogue, default_station_stocks_for_catalogue
 
         self.catalogue = target_cat
         self._configure_station_projects()
+        merged_reserves = default_station_reserves_for_catalogue(target_cat, minor_per_unit=MINOR_PER_UNIT)
+        for rkey, rqty in merged_reserves.items():
+            if rkey not in self.station_reserves:
+                self.station_reserves[rkey] = int(rqty)
+                self.baseline_station_reserves_minor[rkey] = int(rqty)
+                self.reserve_extracted_minor[rkey] = 0
         merged_defaults = default_station_stocks_for_catalogue(target_cat)
         for sid, st in sorted(target_cat.stations.items()):
             self.ensure_wallet(f"wallet_station_{sid}", owner_entity_id=sid, initial_minor=50_000_000)

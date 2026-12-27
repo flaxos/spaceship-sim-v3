@@ -232,6 +232,7 @@ class StationRecipeState:
     runs_completed: int = 0
     runs_blocked_input: int = 0
     runs_blocked_cap: int = 0
+    runs_blocked_reserve: int = 0
     last_status: str = "READY"
 
     def to_dict(self) -> dict[str, Any]:
@@ -243,6 +244,7 @@ class StationRecipeState:
             "runs_completed": int(self.runs_completed),
             "runs_blocked_input": int(self.runs_blocked_input),
             "runs_blocked_cap": int(self.runs_blocked_cap),
+            "runs_blocked_reserve": int(self.runs_blocked_reserve),
             "last_status": self.last_status,
         }
 
@@ -256,6 +258,7 @@ class StationRecipeState:
             runs_completed=int(d.get("runs_completed", 0)),
             runs_blocked_input=int(d.get("runs_blocked_input", 0)),
             runs_blocked_cap=int(d.get("runs_blocked_cap", 0)),
+            runs_blocked_reserve=int(d.get("runs_blocked_reserve", 0)),
             last_status=str(d.get("last_status", "READY")),
         )
 
@@ -393,9 +396,12 @@ class NpcLogisticsDirector:
         self.npc_ships: dict[str, NpcShipRecord] = {}
         self.recipe_states: dict[tuple[str, str], StationRecipeState] = {}
         self._leg_cache: OrderedDict[tuple[str, str, str, int], CachedLeg] = OrderedDict()
+        self._missing_inputs_by_recipe: dict[tuple[str, str], set[str]] = {}
         self._missing_inputs_by_station: dict[str, set[str]] = {}
         if hasattr(self.trade, "_blocked_recipe_inputs"):
             self.trade._blocked_recipe_inputs = self._missing_inputs_by_station
+        if hasattr(self.trade, "_on_arrival_unblock_cb"):
+            self.trade._on_arrival_unblock_cb = self._on_commodity_arrival
         self._unmatched_ctr_until: dict[str, int] = {}
         self._busy_ports_cache: set[tuple[str, str]] = set()
         self._region_by_station: dict[str, str] = {}
@@ -447,6 +453,41 @@ class NpcLogisticsDirector:
                     )
         for rid in sorted({p.region_id for p in self.network.stations.values()}):
             self._ensure_region_metric(rid)
+        self._publish_station_industry_runtime()
+
+    def _sync_missing_inputs_for_station(self, station_id: str) -> None:
+        sid = str(station_id)
+        merged: set[str] = set()
+        for (r_sid, _r_id), comms in self._missing_inputs_by_recipe.items():
+            if r_sid == sid and comms:
+                merged.update(comms)
+        if merged:
+            self._missing_inputs_by_station[sid] = merged
+        else:
+            self._missing_inputs_by_station.pop(sid, None)
+
+    def _on_commodity_arrival(self, station_id: str, commodity_id: str) -> None:
+        sid = str(station_id)
+        cid = str(commodity_id)
+        for (r_sid, r_id), comms in list(self._missing_inputs_by_recipe.items()):
+            if r_sid == sid and cid in comms:
+                comms.discard(cid)
+                if not comms:
+                    self._missing_inputs_by_recipe.pop((r_sid, r_id), None)
+        self._sync_missing_inputs_for_station(sid)
+
+    def _publish_station_industry_runtime(self, station_id: str | None = None) -> None:
+        if not hasattr(self.trade, "_station_recipe_runtime"):
+            return
+        by_st: dict[str, list[dict[str, Any]]] = {}
+        for (sid, _rid), st_rec in sorted(self.recipe_states.items()):
+            if station_id is not None and sid != station_id:
+                continue
+            by_st.setdefault(sid, []).append(st_rec.to_dict())
+        if station_id is not None:
+            self.trade._station_recipe_runtime[station_id] = by_st.get(station_id, [])
+        else:
+            self.trade._station_recipe_runtime = by_st
 
     def _ensure_region_metric(self, region_id: str) -> dict[str, Any]:
         rid = str(region_id or "belt")
@@ -1041,6 +1082,15 @@ class NpcLogisticsDirector:
                     continue
                 inputs_m = {k: int(round(float(v) * MINOR_PER_UNIT)) for k, v in recipe.inputs.items()}
                 outputs_m = {k: int(round(float(v) * MINOR_PER_UNIT)) for k, v in recipe.outputs.items()}
+                bonuses_m = (
+                    self.trade.recipe_efficiency_bonus_minor(st_rec.station_id, st_rec.recipe_id)
+                    if hasattr(self.trade, "recipe_efficiency_bonus_minor")
+                    else {}
+                )
+                for b_cid, b_add in bonuses_m.items():
+                    outputs_m[b_cid] = outputs_m.get(b_cid, 0) + int(b_add)
+                ext_src = str(getattr(recipe, "extraction_source", "") or "").strip()
+                ext_m = int(round(float(getattr(recipe, "extraction_mass_kg", 0.0) or 0.0) * MINOR_PER_UNIT))
                 while st_rec.next_run_ns <= target_ns:
                     ok, reason = self.trade.apply_recipe_exchange(
                         station_id=st_rec.station_id,
@@ -1048,11 +1098,14 @@ class NpcLogisticsDirector:
                         inputs_minor=inputs_m,
                         outputs_minor=outputs_m,
                         epoch_ns=st_rec.next_run_ns,
+                        extraction_source=ext_src,
+                        extraction_mass_minor=ext_m,
                     )
                     if ok:
                         st_rec.runs_completed += 1
                         st_rec.last_status = "COMPLETED"
-                        self._missing_inputs_by_station.pop(st_rec.station_id, None)
+                        self._missing_inputs_by_recipe.pop((st_rec.station_id, st_rec.recipe_id), None)
+                        self._sync_missing_inputs_for_station(st_rec.station_id)
                     elif str(reason).upper() == "BLOCKED_INPUT":
                         st_rec.runs_blocked_input += 1
                         st_rec.last_status = "BLOCKED_INPUT"
@@ -1060,11 +1113,21 @@ class NpcLogisticsDirector:
                             cid for cid, req_m in inputs_m.items()
                             if self.trade.available_stock_minor(st_rec.station_id, cid) < req_m
                         }
-                        self._missing_inputs_by_station.setdefault(st_rec.station_id, set()).update(missing)
+                        if missing:
+                            self._missing_inputs_by_recipe[(st_rec.station_id, st_rec.recipe_id)] = missing
+                        self._sync_missing_inputs_for_station(st_rec.station_id)
+                    elif str(reason).upper() == "BLOCKED_RESERVE":
+                        st_rec.runs_blocked_reserve += 1
+                        st_rec.last_status = "BLOCKED_RESERVE"
+                        self._missing_inputs_by_recipe.pop((st_rec.station_id, st_rec.recipe_id), None)
+                        self._sync_missing_inputs_for_station(st_rec.station_id)
                     else:
                         st_rec.runs_blocked_cap += 1
                         st_rec.last_status = "BLOCKED_CAP"
+                        self._missing_inputs_by_recipe.pop((st_rec.station_id, st_rec.recipe_id), None)
+                        self._sync_missing_inputs_for_station(st_rec.station_id)
                     st_rec.next_run_ns += st_rec.cycle_ns
+                self._publish_station_industry_runtime(st_rec.station_id)
 
         # 2. Controlled finite station upkeep (food, oxygen, medical, maintenance)
         while self.next_upkeep_ns <= target_ns:
@@ -1906,6 +1969,20 @@ class NpcLogisticsDirector:
                     from_treasury=True,
                 )
                 if rec is not None:
+                    self.trade.consume_station_upkeep(
+                        station_id=yd_sid,
+                        commodity_id="machine_parts_kg",
+                        quantity_minor=200_000,
+                        epoch_ns=now_ns,
+                        reason=f"npc_ship_construction:{new_id}",
+                    )
+                    self.trade.consume_station_upkeep(
+                        station_id=yd_sid,
+                        commodity_id="repair_units",
+                        quantity_minor=2_000,
+                        epoch_ns=now_ns,
+                        reason=f"npc_ship_construction:{new_id}",
+                    )
                     self.ships_constructed += 1
 
     # --- Chronological Tick Execution ---
@@ -2002,6 +2079,7 @@ class NpcLogisticsDirector:
         recipes_completed = sum(r.runs_completed for r in self.recipe_states.values())
         recipes_blocked_input = sum(r.runs_blocked_input for r in self.recipe_states.values())
         recipes_blocked_cap = sum(r.runs_blocked_cap for r in self.recipe_states.values())
+        recipes_blocked_reserve = sum(r.runs_blocked_reserve for r in self.recipe_states.values())
         active_vessels = sum(1 for r in self.npc_ships.values() if r.status not in ("DESTROYED", "RETIRED"))
 
         regions_out: list[dict[str, Any]] = []
@@ -2046,6 +2124,10 @@ class NpcLogisticsDirector:
             "recipes_completed": int(recipes_completed),
             "recipes_blocked_input": int(recipes_blocked_input),
             "recipes_blocked_cap": int(recipes_blocked_cap),
+            "recipes_blocked_reserve": int(recipes_blocked_reserve),
+            "station_reserves_remaining_kg": round(
+                sum(int(v) for v in getattr(self.trade, "station_reserves", {}).values()) / float(MINOR_PER_UNIT), 1
+            ),
             "phantom_replenishments": int(self.trade.phantom_replenishments),
             "refuelling_chains_ok": bool(refuel["ok"]),
             "missing_refuel_regions": list(refuel["missing_regions"]),
@@ -2111,8 +2193,25 @@ class NpcLogisticsDirector:
             st = StationRecipeState.from_dict(r)
             self.recipe_states[(st.station_id, st.recipe_id)] = st
         self._init_recipes_from_network()
+        self._missing_inputs_by_recipe = {}
+        self._missing_inputs_by_station.clear()
+        for (r_sid, r_id), st_rec in self.recipe_states.items():
+            if st_rec.last_status == "BLOCKED_INPUT":
+                prof = self.network.stations.get(r_sid)
+                rec = next((x for x in prof.recipes if x.recipe_id == r_id), None) if prof is not None else None
+                if rec is not None:
+                    miss = {
+                        cid for cid, req_u in rec.inputs.items()
+                        if self.trade.available_stock_minor(r_sid, cid) < int(round(float(req_u) * MINOR_PER_UNIT))
+                    }
+                    if miss:
+                        self._missing_inputs_by_recipe[(r_sid, r_id)] = miss
+                        self._sync_missing_inputs_for_station(r_sid)
         if hasattr(self.trade, "_blocked_recipe_inputs"):
             self.trade._blocked_recipe_inputs = self._missing_inputs_by_station
+        if hasattr(self.trade, "_on_arrival_unblock_cb"):
+            self.trade._on_arrival_unblock_cb = self._on_commodity_arrival
+        self._publish_station_industry_runtime()
         self._leg_cache = OrderedDict()
         for lc in saved.get("leg_cache", ())[:ROUTE_CACHE_MAX_ENTRIES]:
             leg = CachedLeg.from_dict(lc)

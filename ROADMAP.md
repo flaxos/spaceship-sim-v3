@@ -283,6 +283,8 @@ The Ceres flight is an integration checkpoint. Completion requires the [full car
 
 The Ceres High Depot cargo-gantry project ties a lasting station service improvement to finite freight and market supply. The [living station development sprint](docs/persistent/LIVING_STATION_DEVELOPMENT.md) defines the Ceres slice and exit tests for industry, crew and maintenance, enterprise logistics, and passenger service.
 
+- **Phase 1 — Living Industry & Stations (`ADR-163`, Implemented):** All 35 Sol stations carry explicit Inner/Belt/Outer economic roles and mass-conserved recipes with finite extraction reserves (`BLOCKED_RESERVE`), finite Belt deposits at Ceres/Vesta/Pallas/Hygiea, per-recipe shortage tracking on multi-recipe yards, service shortage visibility, NPC shipyard material consumption, and multi-stage station development (`ceres_low_cryo_pump` unlocking after `ceres_high_cargo_gantry` with 6 h commissioning and `hygiea_spares_foundry` with 12 h commissioning, survival-deficit pausing, market/rate/yield outcomes, and unlocked standing contracts) across Python, ShipOS (`industry`/`projects`), Chrome, and Godot/Android.
+
 ### Explicitly Kept Out of Scope (Unless Separately Promoted)
 
 - **Planet/moon axial spin & daylight illumination cycles** (`LS-03` · `ADR-106`, [DECISIONS.md](DECISIONS.md#L301)).

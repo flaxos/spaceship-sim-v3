@@ -1274,7 +1274,14 @@ function renderStationServicesSummary() {
   if (dockSt) {
     if (dockSvc?.stock) {
       const s = dockSvc.stock;
-      parts.push(`DOCKED ${stationLabel(dockSt)}: Fuel ${Number(s.main_fuel_kg || 0).toFixed(1)} kg · RCS ${Number(s.rcs_fuel_kg || 0).toFixed(1)} kg · Parts ${Number(s.repair_units || 0).toFixed(1)}`);
+      const roleTxt = dockSvc.economic_role ? ` [${dockSvc.economic_role}]` : "";
+      const haltedSvc = dockSvc.industry_status?.halted_services || [];
+      const blockedIn = dockSvc.industry_status?.blocked_inputs || [];
+      const warnBits = [];
+      if (haltedSvc.length) warnBits.push(`Services halted: ${haltedSvc.map((x) => prettyToken(x)).join(", ")}`);
+      if (blockedIn.length) warnBits.push(`Production waiting on: ${blockedIn.map((x) => prettyToken(x)).join(", ")}`);
+      const warnTxt = warnBits.length ? ` · ${warnBits.join(" · ")}` : "";
+      parts.push(`DOCKED ${stationLabel(dockSt)}${roleTxt}: Fuel ${Number(s.main_fuel_kg || 0).toFixed(1)} kg · RCS ${Number(s.rcs_fuel_kg || 0).toFixed(1)} kg · Parts ${Number(s.repair_units || 0).toFixed(1)}${warnTxt}`);
     } else {
       parts.push(`DOCKED ${stationLabel(dockSt)}: loading services…`);
     }
@@ -1282,7 +1289,10 @@ function renderStationServicesSummary() {
   if (destId && destId !== dockSt) {
     if (destSvc?.stock) {
       const ds = destSvc.stock;
-      parts.push(`SELECTED ${stationLabel(destId)} (${prettyToken(berthId)}): Fuel ${Number(ds.main_fuel_kg || 0).toFixed(1)} kg · RCS ${Number(ds.rcs_fuel_kg || 0).toFixed(1)} kg · Parts ${Number(ds.repair_units || 0).toFixed(1)}`);
+      const dRole = destSvc.economic_role ? ` [${destSvc.economic_role}]` : "";
+      const dBlocked = destSvc.industry_status?.blocked_inputs || [];
+      const dWarn = dBlocked.length ? ` · Waiting on ${dBlocked.map((x) => prettyToken(x)).join(", ")}` : "";
+      parts.push(`SELECTED ${stationLabel(destId)} (${prettyToken(berthId)})${dRole}: Fuel ${Number(ds.main_fuel_kg || 0).toFixed(1)} kg · RCS ${Number(ds.rcs_fuel_kg || 0).toFixed(1)} kg · Parts ${Number(ds.repair_units || 0).toFixed(1)}${dWarn}`);
     } else if (catalogueLoaded) {
       parts.push(`SELECTED ${stationLabel(destId)} (${prettyToken(berthId)}): fetching station services…`);
     }
@@ -1772,8 +1782,25 @@ function renderTradeSummary() {
         const drvList = Array.isArray(row.price_drivers) && row.price_drivers.length ? row.price_drivers.join(" · ") : "Steady local reserve";
         const coolTxt = Number(row.arrival_cooling_pct || 0) > 0 ? ` · Arrival cooling -${Number(row.arrival_cooling_pct).toFixed(0)}%` : "";
         const defTxt = row.optional_deferred ? " · OPTIONAL DEFERRED" : "";
+        const ind = mkt.industry_status || null;
+        const indBits = [];
+        if (ind?.economic_role) indBits.push(`Role: ${ind.economic_role}`);
+        if (Array.isArray(ind?.recipes) && ind.recipes.length) {
+          const rSum = ind.recipes.map((r) => {
+            const miss = Array.isArray(r.missing_inputs) && r.missing_inputs.length
+              ? ` (needs ${r.missing_inputs.map((m) => prettyToken(m)).join(", ")})`
+              : "";
+            return `${prettyToken(r.recipe_id)}: ${prettyToken(r.status)}${miss}`;
+          }).join("; ");
+          indBits.push(`Industry: ${rSum}`);
+        }
+        if (Array.isArray(ind?.reserves) && ind.reserves.length) {
+          const resSum = ind.reserves.map((rv) => `${prettyToken(rv.source)} ${(Number(rv.remaining_kg || 0) / 1000).toFixed(1)} t (${Number(rv.pct_remaining || 0).toFixed(0)}%)`).join(", ");
+          indBits.push(`Reserves: ${resSum}`);
+        }
+        const indTail = indBits.length ? `  |  ${indBits.join(" · ")}` : "";
         driversEl.textContent =
-          `SELECTED ${row.name.toUpperCase()} (${row.grade || "RAW"} · ${row.demand_tier || "PRODUCTIVE"} · ${prettyToken(row.handling_profile || "BULK_DRY")}${coolTxt}${defTxt}) — Why rate changed: ${drvList}`;
+          `SELECTED ${row.name.toUpperCase()} (${row.grade || "RAW"} · ${row.demand_tier || "PRODUCTIVE"} · ${prettyToken(row.handling_profile || "BULK_DRY")}${coolTxt}${defTxt}) — Why rate changed: ${drvList}${indTail}`;
       }
       if (tbody) {
         tbody.replaceChildren(...mkt.commodities.map((r) => {
