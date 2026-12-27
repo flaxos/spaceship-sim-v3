@@ -226,6 +226,71 @@ def default_belt_deposits_for_catalogue(catalogue: CelestialCatalogue) -> list[B
                 model_key="asteroid_04",
             )
         )
+    if "pallas" in catalogue.bodies:
+        p_r = float(catalogue.bodies["pallas"].radius_m)
+        deposits.append(
+            BeltDeposit(
+                deposit_id="belt_pallas_ore_01",
+                name="Pallas Metallic Vein P-01",
+                parent_body_id="pallas",
+                elements=OrbitalElements(
+                    a_m=max(430_000.0, p_r * 1.70),
+                    e=0.002,
+                    i_rad=math.radians(0.35),
+                    raan_rad=0.0,
+                    argp_rad=0.0,
+                    m0_rad=math.radians(1.2),
+                ),
+                commodity_id="refined_ore_kg",
+                composition_grade="RICH",
+                initial_minor=1_500 * MINOR_PER_UNIT,
+                remaining_minor=1_500 * MINOR_PER_UNIT,
+                radius_m=34.0,
+                model_key="asteroid_03",
+            )
+        )
+    if "hygiea" in catalogue.bodies:
+        h_r = float(catalogue.bodies["hygiea"].radius_m)
+        deposits.extend([
+            BeltDeposit(
+                deposit_id="belt_hygiea_ore_01",
+                name="Hygiea Outer-Belt Alloy Fragment H-01",
+                parent_body_id="hygiea",
+                elements=OrbitalElements(
+                    a_m=max(360_000.0, h_r * 1.75),
+                    e=0.002,
+                    i_rad=math.radians(0.25),
+                    raan_rad=0.0,
+                    argp_rad=0.0,
+                    m0_rad=math.radians(0.9),
+                ),
+                commodity_id="refined_ore_kg",
+                composition_grade="RICH",
+                initial_minor=1_100 * MINOR_PER_UNIT,
+                remaining_minor=1_100 * MINOR_PER_UNIT,
+                radius_m=29.0,
+                model_key="asteroid_04",
+            ),
+            BeltDeposit(
+                deposit_id="belt_hygiea_vol_01",
+                name="Hygiea Carbonaceous Ice Clast H-02",
+                parent_body_id="hygiea",
+                elements=OrbitalElements(
+                    a_m=max(380_000.0, h_r * 1.85),
+                    e=0.001,
+                    i_rad=math.radians(0.20),
+                    raan_rad=0.0,
+                    argp_rad=0.0,
+                    m0_rad=math.radians(2.1),
+                ),
+                commodity_id="volatiles_kg",
+                composition_grade="STANDARD",
+                initial_minor=700 * MINOR_PER_UNIT,
+                remaining_minor=700 * MINOR_PER_UNIT,
+                radius_m=23.0,
+                model_key="asteroid_05",
+            ),
+        ])
     if "mars" in catalogue.bodies:
         m_r = float(catalogue.bodies["mars"].radius_m)
         deposits.append(

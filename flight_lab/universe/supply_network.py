@@ -118,11 +118,15 @@ class StationSupplyProfile:
     recipes: tuple[ProductionRecipe, ...]
     initial_stocks: dict[str, float]
     service_rates: dict[str, float]
+    region_role: str = ""
+    economic_role: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "station_id": self.station_id,
             "region_id": self.region_id,
+            "region_role": self.region_role or classify_region_role(self.region_id),
+            "economic_role": self.economic_role,
             "parent_body_id": self.parent_body_id,
             "archetype": self.archetype,
             "faction": self.faction,
@@ -133,6 +137,16 @@ class StationSupplyProfile:
             "initial_stocks": {k: float(v) for k, v in sorted(self.initial_stocks.items())},
             "service_rates": {k: float(v) for k, v in sorted(self.service_rates.items())},
         }
+
+
+def classify_region_role(region_id: str) -> str:
+    """Classify a Sol region into Inner Core, Belt Corridor, or Outer Frontier."""
+    rid = str(region_id or "").strip().lower()
+    if rid in ("mercury_venus", "earth_luna", "earth_moon", "mars"):
+        return "INNER_CORE"
+    if rid == "belt":
+        return "BELT_CORRIDOR"
+    return "OUTER_FRONTIER"
 
 
 @dataclass(frozen=True)
@@ -183,6 +197,7 @@ LEGACY_CERES_STATION_STOCKS: dict[str, dict[str, float]] = {
 
 _ARCHETYPE_ECONOMY: dict[str, dict[str, Any]] = {
     "SOLAR_INDUSTRIAL": {
+        "economic_role": "Inner Solar Heavy Foundry & Precision Spares",
         "produces": ("he3_kg", "machine_parts_kg", "reactor_pellets_kg"),
         "consumes": ("water_ice_kg", "rations_kg", "volatiles_kg"),
         "recipes": (
@@ -201,6 +216,7 @@ _ARCHETYPE_ECONOMY: dict[str, dict[str, Any]] = {
         "stock": {"main_fuel_kg": 9_000.0, "rcs_fuel_kg": 1_600.0, "repair_units": 45.0, "o2_kg": 750.0, "machine_parts_kg": 800.0, "potable_water_kg": 600.0},
     },
     "LOGISTICS_RELAY": {
+        "economic_role": "Inner Transit Relay & Attitude Propellant Blender",
         "produces": ("rcs_fuel_kg",),
         "consumes": ("main_fuel_kg", "rations_kg", "repair_units"),
         "recipes": (
@@ -217,6 +233,7 @@ _ARCHETYPE_ECONOMY: dict[str, dict[str, Any]] = {
         "stock": {"main_fuel_kg": 7_500.0, "rcs_fuel_kg": 2_000.0, "repair_units": 30.0, "o2_kg": 650.0, "potable_water_kg": 550.0},
     },
     "ORBITAL_LOGISTICS": {
+        "economic_role": "Inner Cloud-Skimming Volatiles & Propellant Depot",
         "produces": ("volatiles_kg", "rcs_fuel_kg"),
         "consumes": ("machine_parts_kg", "rations_kg"),
         "recipes": (
@@ -235,6 +252,7 @@ _ARCHETYPE_ECONOMY: dict[str, dict[str, Any]] = {
         "stock": {"main_fuel_kg": 10_000.0, "rcs_fuel_kg": 2_400.0, "repair_units": 40.0, "o2_kg": 900.0, "volatiles_kg": 1_200.0, "potable_water_kg": 700.0},
     },
     "PASSENGER_HUB": {
+        "economic_role": "Inner Habitation Core, Provisions & Crew Hub",
         "produces": ("rations_kg", "medical_kg", "o2_kg", "potable_water_kg", "hab_upgrades_lot"),
         "consumes": ("refined_ore_kg", "volatiles_kg", "water_ice_kg"),
         "recipes": (
@@ -262,6 +280,7 @@ _ARCHETYPE_ECONOMY: dict[str, dict[str, Any]] = {
         "stock": {"main_fuel_kg": 14_000.0, "rcs_fuel_kg": 3_200.0, "repair_units": 65.0, "o2_kg": 2_000.0, "rations_kg": 2_500.0, "medical_kg": 900.0, "potable_water_kg": 2_000.0, "hab_upgrades_lot": 40.0, "machine_parts_kg": 500.0, "refined_ore_kg": 600.0},
     },
     "DRYDOCK_MFG": {
+        "economic_role": "Inner Orbital Drydock & Hull Manufacturing Yard",
         "produces": ("repair_units", "machine_parts_kg", "reactor_pellets_kg", "filtration_spares_kg"),
         "consumes": ("refined_ore_kg", "he3_kg"),
         "recipes": (
@@ -287,6 +306,7 @@ _ARCHETYPE_ECONOMY: dict[str, dict[str, Any]] = {
         "stock": {"main_fuel_kg": 11_000.0, "rcs_fuel_kg": 2_600.0, "repair_units": 120.0, "o2_kg": 1_400.0, "machine_parts_kg": 2_000.0, "refined_ore_kg": 1_800.0, "filtration_spares_kg": 600.0, "potable_water_kg": 900.0},
     },
     "MEDICAL_EXPORT_HUB": {
+        "economic_role": "Inner Lunar Biolab & Medical Supply Exporter",
         "produces": ("medical_kg", "rations_kg", "potable_water_kg"),
         "consumes": ("water_ice_kg", "machine_parts_kg", "filtration_spares_kg"),
         "recipes": (
@@ -305,6 +325,7 @@ _ARCHETYPE_ECONOMY: dict[str, dict[str, Any]] = {
         "stock": {"main_fuel_kg": 9_500.0, "rcs_fuel_kg": 2_200.0, "repair_units": 55.0, "o2_kg": 1_600.0, "medical_kg": 1_500.0, "potable_water_kg": 1_400.0, "filtration_spares_kg": 220.0},
     },
     "CIVIL_MILITARY_HUB": {
+        "economic_role": "Inner Mars Fleet Quarters & Heavy Repair Hub",
         "produces": ("repair_units", "rations_kg"),
         "consumes": ("refined_ore_kg", "main_fuel_kg", "medical_kg", "hab_upgrades_lot"),
         "recipes": (
@@ -321,6 +342,7 @@ _ARCHETYPE_ECONOMY: dict[str, dict[str, Any]] = {
         "stock": {"main_fuel_kg": 13_000.0, "rcs_fuel_kg": 3_000.0, "repair_units": 85.0, "o2_kg": 1_500.0, "refined_ore_kg": 1_000.0, "potable_water_kg": 1_100.0, "hab_upgrades_lot": 15.0},
     },
     "COMMERCIAL_HUB": {
+        "economic_role": "Belt Ice-Electrolysis & Commercial Freight Hub",
         "produces": ("main_fuel_kg", "o2_kg", "potable_water_kg"),
         "consumes": ("refined_ore_kg", "machine_parts_kg", "rations_kg", "filtration_spares_kg", "hab_upgrades_lot"),
         "recipes": (
@@ -346,6 +368,7 @@ _ARCHETYPE_ECONOMY: dict[str, dict[str, Any]] = {
         "stock": dict(LEGACY_CERES_STATION_STOCKS["ceres_low_depot"]),
     },
     "LOGISTICS_DEPOT": {
+        "economic_role": "Belt High-Orbit Propellant & Staging Depot",
         "produces": ("main_fuel_kg", "rcs_fuel_kg"),
         "consumes": ("volatiles_kg", "repair_units", "potable_water_kg", "hab_upgrades_lot"),
         "recipes": (
@@ -362,6 +385,7 @@ _ARCHETYPE_ECONOMY: dict[str, dict[str, Any]] = {
         "stock": dict(LEGACY_CERES_STATION_STOCKS["ceres_high_depot"]),
     },
     "REFINERY": {
+        "economic_role": "Belt Metallic Asteroid Smelter & Alloy Exporter",
         "produces": ("refined_ore_kg", "machine_parts_kg"),
         "consumes": ("water_ice_kg", "rations_kg", "volatiles_kg", "filtration_spares_kg"),
         "recipes": (
@@ -380,6 +404,7 @@ _ARCHETYPE_ECONOMY: dict[str, dict[str, Any]] = {
         "stock": {"main_fuel_kg": 10_000.0, "rcs_fuel_kg": 2_000.0, "repair_units": 45.0, "o2_kg": 950.0, "refined_ore_kg": 3_000.0, "potable_water_kg": 800.0},
     },
     "SALVAGE_YARD": {
+        "economic_role": "Belt Hulk-Stripping & Structural Salvage Yard",
         "produces": ("repair_units", "refined_ore_kg"),
         "consumes": ("main_fuel_kg", "rations_kg"),
         "recipes": (
@@ -398,6 +423,7 @@ _ARCHETYPE_ECONOMY: dict[str, dict[str, Any]] = {
         "stock": {"main_fuel_kg": 8_500.0, "rcs_fuel_kg": 2_100.0, "repair_units": 140.0, "o2_kg": 850.0, "potable_water_kg": 750.0},
     },
     "SHIPYARD": {
+        "economic_role": "Belt Heavy Shipyard & Precision Spares Line",
         "produces": ("machine_parts_kg", "repair_units", "reactor_pellets_kg", "filtration_spares_kg"),
         "consumes": ("refined_ore_kg", "he3_kg", "main_fuel_kg"),
         "recipes": (
@@ -423,6 +449,7 @@ _ARCHETYPE_ECONOMY: dict[str, dict[str, Any]] = {
         "stock": {"main_fuel_kg": 12_500.0, "rcs_fuel_kg": 2_800.0, "repair_units": 160.0, "o2_kg": 1_300.0, "refined_ore_kg": 2_200.0, "he3_kg": 320.0, "machine_parts_kg": 1_400.0, "filtration_spares_kg": 550.0, "potable_water_kg": 1_200.0},
     },
     "FUEL_HARVESTER": {
+        "economic_role": "Outer Gas-Giant Helium-3 & Reaction Mass Skimmer",
         "produces": ("he3_kg", "main_fuel_kg"),
         "consumes": ("machine_parts_kg", "repair_units", "rations_kg", "filtration_spares_kg"),
         "recipes": (
@@ -441,6 +468,7 @@ _ARCHETYPE_ECONOMY: dict[str, dict[str, Any]] = {
         "stock": {"main_fuel_kg": 18_000.0, "rcs_fuel_kg": 3_400.0, "repair_units": 45.0, "o2_kg": 1_100.0, "he3_kg": 1_500.0, "potable_water_kg": 900.0},
     },
     "VOLATILE_PRODUCER": {
+        "economic_role": "Outer Ice-Crust Harvester & Cryo-Feedstock Rig",
         "produces": ("water_ice_kg", "o2_kg", "main_fuel_kg"),
         "consumes": ("machine_parts_kg", "medical_kg", "filtration_spares_kg"),
         "recipes": (
@@ -459,6 +487,7 @@ _ARCHETYPE_ECONOMY: dict[str, dict[str, Any]] = {
         "stock": {"main_fuel_kg": 14_000.0, "rcs_fuel_kg": 2_800.0, "repair_units": 40.0, "o2_kg": 1_800.0, "water_ice_kg": 4_000.0, "potable_water_kg": 1_100.0},
     },
     "WATER_HARVESTER": {
+        "economic_role": "Outer Plume Ice Harvester & Water Refinery",
         "produces": ("water_ice_kg", "o2_kg", "main_fuel_kg", "potable_water_kg"),
         "consumes": ("machine_parts_kg", "medical_kg", "filtration_spares_kg"),
         "recipes": (
@@ -487,6 +516,7 @@ _ARCHETYPE_ECONOMY: dict[str, dict[str, Any]] = {
         "stock": {"main_fuel_kg": 15_000.0, "rcs_fuel_kg": 3_000.0, "repair_units": 35.0, "o2_kg": 2_200.0, "water_ice_kg": 4_500.0, "potable_water_kg": 420.0, "filtration_spares_kg": 0.0},
     },
     "INDUSTRIAL_HUB": {
+        "economic_role": "Outer Saturn Petrochemical & Filtration Ring",
         "produces": ("volatiles_kg", "main_fuel_kg", "filtration_spares_kg"),
         "consumes": ("refined_ore_kg", "water_ice_kg", "rations_kg", "machine_parts_kg"),
         "recipes": (
@@ -518,6 +548,7 @@ _ARCHETYPE_ECONOMY: dict[str, dict[str, Any]] = {
         },
     },
     "PETROCHEM_REFINERY": {
+        "economic_role": "Outer Hydrocarbon Cracking & Monopropellant Refinery",
         "produces": ("rcs_fuel_kg", "volatiles_kg"),
         "consumes": ("machine_parts_kg", "water_ice_kg", "filtration_spares_kg"),
         "recipes": (
@@ -536,6 +567,7 @@ _ARCHETYPE_ECONOMY: dict[str, dict[str, Any]] = {
         "stock": {"main_fuel_kg": 12_000.0, "rcs_fuel_kg": 3_500.0, "repair_units": 55.0, "o2_kg": 1_000.0, "potable_water_kg": 800.0},
     },
     "RESEARCH_TRADE": {
+        "economic_role": "Outer Research Ring & Life-Support Synthesis Outpost",
         "produces": ("potable_water_kg", "o2_kg", "main_fuel_kg"),
         "consumes": ("volatiles_kg", "main_fuel_kg", "filtration_spares_kg", "rations_kg", "hab_upgrades_lot"),
         "recipes": (
@@ -557,9 +589,335 @@ _ARCHETYPE_ECONOMY: dict[str, dict[str, Any]] = {
             "potable_water_kg": 450.0, "volatiles_kg": 60.0, "filtration_spares_kg": 60.0, "rations_kg": 750.0,
         },
     },
+    # --- Inner Mars Support Stations (Phase 1 Living Sol) ---
+    "ORBITAL_DEPOT": {
+        "economic_role": "Inner Mars Orbital Refit & Propellant Yard",
+        "produces": ("machine_parts_kg", "rcs_fuel_kg"),
+        "consumes": ("refined_ore_kg", "volatiles_kg", "water_ice_kg", "rations_kg"),
+        "recipes": (
+            ProductionRecipe(
+                "mars_sync_refit_mill",
+                {"refined_ore_kg": 50.0, "volatiles_kg": 20.0},
+                {"machine_parts_kg": 35.0, "rcs_fuel_kg": 25.0},
+                8.0,
+                power_mw=15.0,
+                loss_kg=10.0,
+                byproduct_note="machining chips & thruster purge gas",
+            ),
+        ),
+        "stock": {
+            "main_fuel_kg": 11_000.0, "rcs_fuel_kg": 2_400.0, "repair_units": 60.0, "o2_kg": 1_100.0,
+            "refined_ore_kg": 900.0, "volatiles_kg": 500.0, "machine_parts_kg": 700.0, "potable_water_kg": 800.0,
+        },
+    },
+    "VOLATILE_DEPOT": {
+        "economic_role": "Inner Martian Moon Ore & Volatiles Quarry",
+        "produces": ("refined_ore_kg", "volatiles_kg"),
+        "consumes": ("machine_parts_kg", "rations_kg", "filtration_spares_kg"),
+        "recipes": (
+            ProductionRecipe(
+                "phobos_stickney_quarry",
+                {"machine_parts_kg": 5.0},
+                {"refined_ore_kg": 65.0, "volatiles_kg": 40.0},
+                6.0,
+                power_mw=16.0,
+                loss_kg=15.0,
+                extraction_source="phobos_carbonaceous_regolith",
+                extraction_mass_kg=115.0,
+                byproduct_note="regolith fines & worn auger teeth",
+            ),
+        ),
+        "stock": {
+            "main_fuel_kg": 9_500.0, "rcs_fuel_kg": 2_000.0, "repair_units": 45.0, "o2_kg": 900.0,
+            "refined_ore_kg": 1_600.0, "volatiles_kg": 1_100.0, "machine_parts_kg": 240.0, "potable_water_kg": 700.0,
+        },
+    },
+    "RELAY_DEPOT": {
+        "economic_role": "Inner Martian Sensor Relay & Cryo Outpost",
+        "produces": ("o2_kg", "rcs_fuel_kg"),
+        "consumes": ("water_ice_kg", "machine_parts_kg", "rations_kg"),
+        "recipes": (
+            ProductionRecipe(
+                "deimos_relay_crack",
+                {"water_ice_kg": 40.0, "machine_parts_kg": 2.0},
+                {"o2_kg": 22.0, "rcs_fuel_kg": 16.0},
+                6.0,
+                power_mw=8.0,
+                loss_kg=4.0,
+                byproduct_note="electrolysis blowdown & valve seals",
+            ),
+        ),
+        "stock": {
+            "main_fuel_kg": 8_000.0, "rcs_fuel_kg": 1_900.0, "repair_units": 35.0, "o2_kg": 950.0,
+            "water_ice_kg": 900.0, "machine_parts_kg": 180.0, "potable_water_kg": 600.0,
+        },
+    },
+    # --- Outer Jovian & Saturnian Stations (Phase 1 Living Sol) ---
+    "REGIONAL_HUB": {
+        "economic_role": "Outer Jovian Agricultural Breadbasket & Bio-Domes",
+        "produces": ("rations_kg", "potable_water_kg", "medical_kg", "o2_kg"),
+        "consumes": ("water_ice_kg", "volatiles_kg", "filtration_spares_kg", "machine_parts_kg", "hab_upgrades_lot"),
+        "recipes": (
+            ProductionRecipe(
+                "ganymede_agri_domes",
+                {"water_ice_kg": 60.0, "volatiles_kg": 25.0, "filtration_spares_kg": 2.0},
+                {"rations_kg": 55.0, "potable_water_kg": 18.0, "o2_kg": 10.0},
+                6.0,
+                power_mw=20.0,
+                loss_kg=4.0,
+                byproduct_note="composted crop stalks & irrigation brine",
+            ),
+            ProductionRecipe(
+                "ganymede_med_lab",
+                {"potable_water_kg": 20.0, "volatiles_kg": 15.0},
+                {"medical_kg": 30.0},
+                8.0,
+                power_mw=9.0,
+                loss_kg=5.0,
+                byproduct_note="sterile culture wash",
+            ),
+        ),
+        "stock": {
+            "main_fuel_kg": 13_000.0, "rcs_fuel_kg": 2_800.0, "repair_units": 65.0, "o2_kg": 1_800.0,
+            "rations_kg": 2_600.0, "potable_water_kg": 1_700.0, "medical_kg": 850.0, "water_ice_kg": 1_800.0,
+            "volatiles_kg": 900.0, "filtration_spares_kg": 260.0,
+        },
+    },
+    "FREIGHT_DEPOT": {
+        "economic_role": "Outer Jovian Slipway & Spares Fabricator",
+        "produces": ("machine_parts_kg", "repair_units"),
+        "consumes": ("refined_ore_kg", "he3_kg", "rations_kg", "main_fuel_kg"),
+        "recipes": (
+            ProductionRecipe(
+                "ganymede_slipway_press",
+                {"refined_ore_kg": 90.0, "he3_kg": 5.0},
+                {"machine_parts_kg": 40.0, "repair_units": 5.0},
+                8.0,
+                power_mw=24.0,
+                loss_kg=5.0,
+                byproduct_note="hull-plate trimmings & furnace slag",
+            ),
+        ),
+        "stock": {
+            "main_fuel_kg": 11_500.0, "rcs_fuel_kg": 2_400.0, "repair_units": 110.0, "o2_kg": 1_200.0,
+            "refined_ore_kg": 1_600.0, "he3_kg": 220.0, "machine_parts_kg": 1_100.0, "potable_water_kg": 900.0,
+        },
+    },
+    "EXPLORATION_BASE": {
+        "economic_role": "Outer Jovian Reactor Pellet & Expedition Port",
+        "produces": ("reactor_pellets_kg", "main_fuel_kg"),
+        "consumes": ("he3_kg", "refined_ore_kg", "rations_kg", "machine_parts_kg"),
+        "recipes": (
+            ProductionRecipe(
+                "callisto_pellet_press",
+                {"he3_kg": 20.0, "refined_ore_kg": 30.0},
+                {"reactor_pellets_kg": 45.0},
+                8.0,
+                power_mw=18.0,
+                loss_kg=5.0,
+                byproduct_note="pellet casing rejects",
+            ),
+        ),
+        "stock": {
+            "main_fuel_kg": 12_500.0, "rcs_fuel_kg": 2_400.0, "repair_units": 55.0, "o2_kg": 1_100.0,
+            "he3_kg": 420.0, "refined_ore_kg": 900.0, "reactor_pellets_kg": 750.0, "potable_water_kg": 800.0,
+        },
+    },
+    "RESEARCH_OUTPOST": {
+        "economic_role": "Outer Research Observatory & Volatiles Capture Post",
+        "produces": ("volatiles_kg", "o2_kg"),
+        "consumes": ("machine_parts_kg", "rations_kg", "medical_kg", "filtration_spares_kg"),
+        "recipes": (
+            ProductionRecipe(
+                "flux_plasma_capture",
+                {"machine_parts_kg": 4.0},
+                {"volatiles_kg": 45.0, "o2_kg": 15.0},
+                8.0,
+                power_mw=12.0,
+                loss_kg=10.0,
+                extraction_source="outer_moon_volatiles_vent",
+                extraction_mass_kg=66.0,
+                byproduct_note="condenser frost & collector vane wear",
+            ),
+        ),
+        "stock": {
+            "main_fuel_kg": 9_000.0, "rcs_fuel_kg": 1_900.0, "repair_units": 40.0, "o2_kg": 1_000.0,
+            "volatiles_kg": 950.0, "machine_parts_kg": 220.0, "potable_water_kg": 700.0,
+        },
+    },
+    "DEEP_TRADE_RELAY": {
+        "economic_role": "Outer Saturn Long-Haul Cryo Relay Gate",
+        "produces": ("main_fuel_kg", "rcs_fuel_kg"),
+        "consumes": ("water_ice_kg", "volatiles_kg", "rations_kg", "repair_units"),
+        "recipes": (
+            ProductionRecipe(
+                "iapetus_cryo_blending",
+                {"water_ice_kg": 50.0, "volatiles_kg": 30.0},
+                {"main_fuel_kg": 55.0, "rcs_fuel_kg": 20.0},
+                6.0,
+                power_mw=14.0,
+                loss_kg=5.0,
+                byproduct_note="cryo boil-off & distillation bottoms",
+            ),
+        ),
+        "stock": {
+            "main_fuel_kg": 14_000.0, "rcs_fuel_kg": 2_800.0, "repair_units": 50.0, "o2_kg": 1_100.0,
+            "water_ice_kg": 1_400.0, "volatiles_kg": 900.0, "potable_water_kg": 750.0,
+        },
+    },
+    # --- Outer Ice-Giant & Kuiper Frontier Stations (Phase 1 Living Sol) ---
+    "RESUPPLY_DEPOT": {
+        "economic_role": "Outer Uranian Propellant & Fleet Resupply Depot",
+        "produces": ("main_fuel_kg", "rcs_fuel_kg", "o2_kg"),
+        "consumes": ("water_ice_kg", "machine_parts_kg", "rations_kg"),
+        "recipes": (
+            ProductionRecipe(
+                "uranian_propellant_crack",
+                {"water_ice_kg": 80.0},
+                {"main_fuel_kg": 52.0, "rcs_fuel_kg": 14.0, "o2_kg": 14.0},
+                6.0,
+                power_mw=15.0,
+                loss_kg=0.0,
+                byproduct_note="cryo electrolysis split (80 kg ice -> 52 kg main + 14 kg RCS + 14 kg O2)",
+            ),
+        ),
+        "stock": {
+            "main_fuel_kg": 12_500.0, "rcs_fuel_kg": 2_400.0, "repair_units": 45.0, "o2_kg": 1_050.0,
+            "water_ice_kg": 1_900.0, "machine_parts_kg": 260.0, "potable_water_kg": 750.0,
+        },
+    },
+    "ICE_OUTPOST": {
+        "economic_role": "Outer Uranian Cryo-Crust Harvester",
+        "produces": ("water_ice_kg", "volatiles_kg", "main_fuel_kg"),
+        "consumes": ("machine_parts_kg", "rations_kg", "filtration_spares_kg"),
+        "recipes": (
+            ProductionRecipe(
+                "titania_crust_drill",
+                {"machine_parts_kg": 5.0},
+                {"water_ice_kg": 75.0, "volatiles_kg": 35.0, "main_fuel_kg": 30.0},
+                6.0,
+                power_mw=17.0,
+                loss_kg=10.0,
+                extraction_source="titania_cryo_crust",
+                extraction_mass_kg=145.0,
+                byproduct_note="silicate frost cuttings & drill seal wear",
+            ),
+        ),
+        "stock": {
+            "main_fuel_kg": 11_000.0, "rcs_fuel_kg": 2_100.0, "repair_units": 40.0, "o2_kg": 1_000.0,
+            "water_ice_kg": 2_800.0, "volatiles_kg": 1_100.0, "machine_parts_kg": 280.0, "potable_water_kg": 700.0,
+        },
+    },
+    "FRONTIER_STATION": {
+        "economic_role": "Outer Neptunian Nitrogen-Plume & Cryo Base",
+        "produces": ("volatiles_kg", "water_ice_kg", "main_fuel_kg"),
+        "consumes": ("machine_parts_kg", "medical_kg", "rations_kg"),
+        "recipes": (
+            ProductionRecipe(
+                "triton_nitrogen_geyser",
+                {"machine_parts_kg": 6.0},
+                {"volatiles_kg": 75.0, "water_ice_kg": 55.0, "main_fuel_kg": 25.0},
+                6.0,
+                power_mw=18.0,
+                loss_kg=15.0,
+                extraction_source="triton_nitrogen_plume",
+                extraction_mass_kg=164.0,
+                byproduct_note="cryo-dust filtration reject & plume condensate",
+            ),
+        ),
+        "stock": {
+            "main_fuel_kg": 12_000.0, "rcs_fuel_kg": 2_200.0, "repair_units": 45.0, "o2_kg": 1_000.0,
+            "water_ice_kg": 2_400.0, "volatiles_kg": 1_900.0, "machine_parts_kg": 300.0, "potable_water_kg": 750.0,
+        },
+    },
+    "RESCUE_DEPOT": {
+        "economic_role": "Outer Neptunian Deep-Space Rescue & Life-Support Post",
+        "produces": ("potable_water_kg", "o2_kg", "rcs_fuel_kg"),
+        "consumes": ("water_ice_kg", "filtration_spares_kg", "medical_kg", "rations_kg"),
+        "recipes": (
+            ProductionRecipe(
+                "triton_rescue_cryo",
+                {"water_ice_kg": 60.0, "filtration_spares_kg": 2.0},
+                {"potable_water_kg": 26.0, "o2_kg": 16.0, "rcs_fuel_kg": 16.0},
+                6.0,
+                power_mw=11.0,
+                loss_kg=4.0,
+                byproduct_note="spent filter cartridges & purge brine",
+            ),
+        ),
+        "stock": {
+            "main_fuel_kg": 11_000.0, "rcs_fuel_kg": 2_500.0, "repair_units": 55.0, "o2_kg": 1_500.0,
+            "potable_water_kg": 1_100.0, "medical_kg": 500.0, "water_ice_kg": 1_600.0, "filtration_spares_kg": 200.0,
+        },
+    },
+    "FRONTIER_DEPOT": {
+        "economic_role": "Outer Kuiper Archive & Tholin Volatiles Harvester",
+        "produces": ("water_ice_kg", "volatiles_kg", "main_fuel_kg"),
+        "consumes": ("machine_parts_kg", "rations_kg", "medical_kg"),
+        "recipes": (
+            ProductionRecipe(
+                "kuiper_tholin_harvester",
+                {"machine_parts_kg": 4.0},
+                {"water_ice_kg": 50.0, "volatiles_kg": 35.0, "main_fuel_kg": 25.0},
+                8.0,
+                power_mw=13.0,
+                loss_kg=10.0,
+                extraction_source="kuiper_surface_volatiles",
+                extraction_mass_kg=116.0,
+                byproduct_note="organic tholin crust & scoop wear",
+            ),
+        ),
+        "stock": {
+            "main_fuel_kg": 10_500.0, "rcs_fuel_kg": 2_000.0, "repair_units": 40.0, "o2_kg": 950.0,
+            "water_ice_kg": 2_000.0, "volatiles_kg": 1_200.0, "machine_parts_kg": 260.0, "potable_water_kg": 700.0,
+        },
+    },
+    "RELAY_RESEARCH": {
+        "economic_role": "Outer Kuiper Telemetry Relay & Electrolysis Post",
+        "produces": ("main_fuel_kg", "o2_kg", "rcs_fuel_kg"),
+        "consumes": ("water_ice_kg", "rations_kg", "machine_parts_kg"),
+        "recipes": (
+            ProductionRecipe(
+                "styx_relay_electrolysis",
+                {"water_ice_kg": 50.0},
+                {"main_fuel_kg": 30.0, "o2_kg": 12.0, "rcs_fuel_kg": 8.0},
+                8.0,
+                power_mw=10.0,
+                loss_kg=0.0,
+                byproduct_note="stoichiometric cryo-relay split",
+            ),
+        ),
+        "stock": {
+            "main_fuel_kg": 10_000.0, "rcs_fuel_kg": 2_100.0, "repair_units": 40.0, "o2_kg": 1_000.0,
+            "water_ice_kg": 1_700.0, "machine_parts_kg": 220.0, "potable_water_kg": 680.0,
+        },
+    },
+    "DEEP_FRONTIER_DEPOT": {
+        "economic_role": "Outer Kuiper Charon Ice & Reaction-Mass Base",
+        "produces": ("main_fuel_kg", "water_ice_kg", "o2_kg"),
+        "consumes": ("machine_parts_kg", "rations_kg", "filtration_spares_kg"),
+        "recipes": (
+            ProductionRecipe(
+                "charon_ice_cracker",
+                {"machine_parts_kg": 4.0},
+                {"main_fuel_kg": 55.0, "water_ice_kg": 30.0, "o2_kg": 15.0},
+                8.0,
+                power_mw=14.0,
+                loss_kg=10.0,
+                extraction_source="charon_cryo_regolith",
+                extraction_mass_kg=106.0,
+                byproduct_note="ammonia-hydrate tailings & drill wear",
+            ),
+        ),
+        "stock": {
+            "main_fuel_kg": 11_000.0, "rcs_fuel_kg": 2_000.0, "repair_units": 45.0, "o2_kg": 1_050.0,
+            "water_ice_kg": 2_100.0, "machine_parts_kg": 260.0, "potable_water_kg": 720.0,
+        },
+    },
 }
 
 _DEFAULT_ECONOMY: dict[str, Any] = {
+    "economic_role": "Frontier ISRU Resupply Post",
     "produces": ("main_fuel_kg", "water_ice_kg"),
     "consumes": ("rations_kg", "machine_parts_kg"),
     "recipes": (
@@ -604,6 +962,29 @@ def audit_all_archetype_recipes(commodity_specs: dict[str, Any] | None = None) -
     }
 
 
+def default_station_reserves_for_catalogue(
+    catalogue: CelestialCatalogue,
+    *,
+    minor_per_unit: int = 1_000,
+    horizon_days: float = 180.0,
+) -> dict[tuple[str, str], int]:
+    """Build deterministic finite local extraction reserves (in minor kg) for every extracting station recipe."""
+    reserves: dict[tuple[str, str], int] = {}
+    for sid, st in sorted(catalogue.stations.items()):
+        econ = _ARCHETYPE_ECONOMY.get(st.archetype, _DEFAULT_ECONOMY)
+        for rec in econ.get("recipes", ()):
+            src = str(rec.extraction_source or "").strip()
+            ext_kg = float(rec.extraction_mass_kg or 0.0)
+            if not src or ext_kg <= 0.0:
+                continue
+            cycles_per_day = 24.0 / max(1.0, float(rec.cycle_hours))
+            # Finite accessible field reserve (~180 days continuous extraction, rounded to whole tonnes, min 40 t).
+            raw_kg = max(40_000.0, round(ext_kg * cycles_per_day * float(horizon_days) / 1_000.0) * 1_000.0)
+            key = (str(sid), src)
+            reserves[key] = max(reserves.get(key, 0), int(round(raw_kg * minor_per_unit)))
+    return reserves
+
+
 def default_station_stocks_for_catalogue(catalogue: CelestialCatalogue) -> dict[str, dict[str, float]]:
     """Build deterministic initial finite stocks for every station in a CelestialCatalogue."""
     out: dict[str, dict[str, float]] = {}
@@ -638,6 +1019,8 @@ def build_sol_supply_network(catalogue: CelestialCatalogue) -> RegionalSupplyNet
         profiles[sid] = StationSupplyProfile(
             station_id=sid,
             region_id=reg,
+            region_role=classify_region_role(reg),
+            economic_role=str(econ.get("economic_role") or "Regional Logistics Station"),
             parent_body_id=st.parent_body_id,
             archetype=arch,
             faction=st.faction or "INDEPENDENT",

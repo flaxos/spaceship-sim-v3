@@ -4084,15 +4084,35 @@ func _refresh_service_label() -> void:
 			label.visible = not notice.is_empty()
 	if not dock_st.is_empty():
 		var msg := ""
+		var dock_svc: Dictionary = service_map.get(dock_st, {}) if service_map.get(dock_st, {}) is Dictionary else {}
+		var dock_role := str(dock_svc.get("economic_role", ""))
+		var dock_ind: Dictionary = dock_svc.get("industry_status", {}) if dock_svc.get("industry_status", {}) is Dictionary else {}
+		var halted_arr: Array = Array(dock_ind.get("halted_services", []))
+		var blocked_arr: Array = Array(dock_ind.get("blocked_inputs", []))
+		var role_tag := (" [%s]" % dock_role) if not dock_role.is_empty() else ""
+		var warn_bits: Array[String] = []
+		if not halted_arr.is_empty():
+			var h_names: Array[String] = []
+			for hs in halted_arr:
+				h_names.append(_humanize_token(str(hs)))
+			warn_bits.append("Halted: %s" % ", ".join(h_names))
+		if not blocked_arr.is_empty():
+			var b_names: Array[String] = []
+			for bi in blocked_arr:
+				b_names.append(_humanize_token(str(bi)))
+			warn_bits.append("Waiting on: %s" % ", ".join(b_names))
+		var warn_tag := (" · %s" % " · ".join(warn_bits)) if not warn_bits.is_empty() else ""
 		if not stk.is_empty():
-			msg = "DOCKED @ %s · Stock: Fuel %.0f kg · RCS %.0f kg · Parts %.0f" % [
+			msg = "DOCKED @ %s%s · Stock: Fuel %.0f kg · RCS %.0f kg · Parts %.0f%s" % [
 				_pretty_station(dock_st),
+				role_tag,
 				float(stk.get("main_fuel_kg", 0.0)),
 				float(stk.get("rcs_fuel_kg", 0.0)),
 				float(stk.get("repair_units", 0.0)),
+				warn_tag,
 			]
 		else:
-			msg = "DOCKED @ %s · Finite depot stock ready" % _pretty_station(dock_st)
+			msg = "DOCKED @ %s%s · Finite depot stock ready%s" % [_pretty_station(dock_st), role_tag, warn_tag]
 		if not insp_sid.is_empty() and insp_sid != dock_st and not insp_stk.is_empty():
 			msg += "  |  Dest: %s (%s) — Fuel %.0f kg · RCS %.0f kg" % [
 				_pretty_station(insp_sid),

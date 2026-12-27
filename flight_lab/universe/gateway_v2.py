@@ -809,6 +809,7 @@ class PersistentApiGateway:
             "pu_stealth_and_consequences": True,
             "pu_remote_alerts_and_trim": True,
             "pu_unified_v1_stations": True,
+            "pu_living_industry": True,
             "allowed_rates": [int(rn) for rn, rd in self.runtime.clock.allowed_rates if int(rd) == 1],
         }
 

@@ -67,6 +67,7 @@ jobs:
             tests.test_pu02_frames_and_astrodynamics \
             tests.test_pu03_durable_world \
             tests.test_station_development \
+            tests.test_phase1_living_industry \
             tests.test_pu05_hybrid_propagation_and_drives \
             tests.test_pu08_solar_system \
             tests.test_pu49_godot_visual_shipyard_parity \

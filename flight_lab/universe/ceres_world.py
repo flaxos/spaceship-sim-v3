@@ -4829,6 +4829,7 @@ def migrate_universe_catalogue(
             world.logistics.catalogue = target_cat
             world.logistics.network = build_sol_supply_network(target_cat)
             world.logistics._init_recipes_from_network()
+            world.logistics._init_recipes_from_network()
         world.recovery.expected_catalogue_hash = target_cat.catalogue_hash
         world.runtime.catalogue_hash = target_cat.catalogue_hash
         world.runtime.config[CATALOGUE_PARAMS_KEY] = new_params

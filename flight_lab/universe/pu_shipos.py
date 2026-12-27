@@ -23,7 +23,7 @@ from .bridge_view import build_bridge_view
 
 PU_SHIPOS_HELP_LINES: tuple[str, ...] = (
     "PU SHIPOS COMMANDS (identical seat RBAC & physics rules as 3D Bridge):",
-    "  READ-ONLY: help | status | alerts | targets | comms | blackbox | crew | belt | hangar | career | charter | pins | c2 | tether | drydock | standing",
+    "  READ-ONLY: help | status | alerts | targets | comms | blackbox | crew | belt | hangar | career | charter | industry | projects | pins | c2 | tether | drydock | standing",
     "  CAREER:    career | pay <account_id> <cr> [memo] | charter [dest_st] [commodity] [shuttle|trade] [runs] | stopcharter",
     "  MINING:    belt | prospect [deposit_id] | mine [deposit_id] [kg]",
     "  HANGAR:    hangar | stash <commodity> [kg] | unstash <commodity> [kg] | pump <main_fuel_kg|rcs_fuel_kg|o2_kg> [kg]",
@@ -410,6 +410,68 @@ def _format_pu_charter(*, ship_id: str, world: Any) -> list[str]:
     ]
 
 
+def _resolve_station_for_ship(world: Any, ship_id: str, explicit_station: str = "") -> str | None:
+    if explicit_station and explicit_station in world.catalogue.stations:
+        st = world.catalogue.stations[explicit_station]
+        if st.public_visible:
+            return explicit_station
+    node = world.scheduler.nodes.get(ship_id)
+    if node is not None and node.docked_station_id:
+        return str(node.docked_station_id)
+    if node is not None:
+        same_body = [
+            sid for sid, st in sorted(world.catalogue.stations.items())
+            if st.public_visible and st.parent_body_id == node.primary_body_id
+        ]
+        if same_body:
+            return same_body[0]
+    pub = [sid for sid, st in sorted(world.catalogue.stations.items()) if st.public_visible]
+    return pub[0] if pub else None
+
+
+def _format_pu_industry(*, ship_id: str, world: Any, station_id: str = "") -> list[str]:
+    sid = _resolve_station_for_ship(world, ship_id, station_id)
+    if not sid or not hasattr(world.trade, "station_industry_status"):
+        return ["INDUSTRY: no station industry telemetry available."]
+    ind = world.trade.station_industry_status(sid)
+    st = world.catalogue.stations.get(sid)
+    st_name = st.name if st is not None else sid
+    lines = [
+        f"INDUSTRY @ {st_name} ({sid}) · {ind.get('region_role', '')} · {ind.get('economic_role', '')}",
+    ]
+    halted_svc = ind.get("halted_services") or []
+    lines.append(
+        "  SERVICES: " + ("ALL ONLINE" if not halted_svc else f"HALTED ({', '.join(halted_svc)})")
+    )
+    for r in ind.get("recipes") or ():
+        miss = f" [MISSING: {', '.join(r['missing_inputs'])}]" if r.get("missing_inputs") else ""
+        res_s = f" · reserve {float(r['reserve_remaining_kg'])/1000.0:.1f} t" if r.get("reserve_remaining_kg") is not None else ""
+        lines.append(
+            f"  RECIPE {r['recipe_id']}: {r['status']} (runs {r['runs_completed']}, blocked {r['runs_blocked_input']}){miss}{res_s}"
+        )
+    for res in ind.get("reserves") or ():
+        lines.append(
+            f"  RESERVE {res['source']}: {float(res['remaining_kg'])/1000.0:.1f}/{float(res['baseline_kg'])/1000.0:.1f} t ({res['pct_remaining']}%)"
+        )
+    return lines
+
+
+def _format_pu_projects(*, ship_id: str, world: Any, station_id: str = "") -> list[str]:
+    sid = _resolve_station_for_ship(world, ship_id, station_id)
+    if not sid:
+        return ["STATION PROJECTS: no station selected."]
+    svc = world.trade.station_services(sid)
+    projs = svc.get("station_projects") or []
+    st = world.catalogue.stations.get(sid)
+    st_name = st.name if st is not None else sid
+    if not projs:
+        return [f"STATION PROJECTS @ {st_name}: no active expansion projects at this station."]
+    lines = [f"STATION PROJECTS @ {st_name} ({len(projs)}):"]
+    for p in projs:
+        lines.append(f"  [{p['status']}] {p['title']} — {p['summary']}")
+    return lines
+
+
 def _required_seat_for_pu_cmd(cmd: dict[str, Any]) -> str | None:
     kind = str(cmd.get("type", "")).lower()
     if kind in ("arm", "input", "cut", "undock", "dock", "assist", "abort_assist", "tether"):
@@ -469,6 +531,10 @@ def _translate_to_pu_commands(raw_line: str) -> tuple[str, list[dict[str, Any]],
         return "read", [{"read_kind": "hangar"}], None
     if cmd in ("career", "ledger", "logbook", "receipts"):
         return "read", [{"read_kind": "career"}], None
+    if cmd in ("industry", "factory", "reserves"):
+        return "read", [{"read_kind": "industry", "station_id": args[0] if args else ""}], None
+    if cmd in ("projects", "project", "expansion"):
+        return "read", [{"read_kind": "projects", "station_id": args[0] if args else ""}], None
     if cmd in ("events", "worldevents") and not args:
         return "read", [{"read_kind": "events"}], None
     if cmd in ("events", "worldevents") and args:
@@ -1007,6 +1073,10 @@ def execute_pu_shipos_line(
             return {"ok": True, "http_status": 200, "mode": "read", "lines": _format_pu_targets(ship_id=ship_id, account_id=principal_id, world=world)}
         if rk == "pins":
             return {"ok": True, "http_status": 200, "mode": "read", "lines": _format_pu_pins(ship_id=ship_id, account_id=principal_id, world=world)}
+        if rk == "industry":
+            return {"ok": True, "http_status": 200, "mode": "read", "lines": _format_pu_industry(ship_id=ship_id, world=world, station_id=str(cmds[0].get("station_id", "")))}
+        if rk == "projects":
+            return {"ok": True, "http_status": 200, "mode": "read", "lines": _format_pu_projects(ship_id=ship_id, world=world, station_id=str(cmds[0].get("station_id", "")))}
         if rk == "c2":
             return {"ok": True, "http_status": 200, "mode": "read", "lines": _format_pu_c2(ship_id=ship_id, account_id=principal_id, world=world)}
         if rk == "tether":
