@@ -787,7 +787,8 @@ func _ready() -> void:
 			_view.camera_mode = "ORBIT_EXTERIOR"
 		_mobile_hud = MobilePuHud.new()
 		add_child(_mobile_hud)
-		_mobile_hud.bind(_pu_client, _view)
+		_mobile_hud.bind(_pu_client, _view, _cic_holotable.orbital_panel)
+		get_tree().quit_on_go_back = false
 		_mobile_hud.connect_requested.connect(func(s_url: String, tok: String, s_id: String) -> void:
 			_enter_persistent_universe({"server_url": s_url, "account_token": tok, "ship_id": s_id})
 		)
@@ -1308,6 +1309,9 @@ func _input(event: InputEvent) -> void:
 		if event is InputEventKey and event.pressed and not event.echo and Pilot.event_key(event) == KEY_ESCAPE:
 			_pause_menu.visible = false
 			get_viewport().set_input_as_handled()
+		return
+	if _mobile_mode and not OS.has_feature("mobile") and _mobile_hud != null and event.is_action_pressed("ui_cancel", false) and _mobile_hud.close_page():
+		get_viewport().set_input_as_handled()
 		return
 	if _mobile_mode and _mobile_hud != null and _mobile_hud.handle_touch_event(event):
 		get_viewport().set_input_as_handled()
@@ -3245,6 +3249,14 @@ func _enter_persistent_universe(cfg: Dictionary) -> void:
 			_cic_dock.visible = false
 		if _mobile_hud != null:
 			_mobile_hud.set_active(true, false)
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_WM_GO_BACK_REQUEST and _mobile_hud != null:
+		if _pause_menu.visible:
+			_pause_menu.hide()
+		elif not _mobile_hud.close_page():
+			_pause_menu.show()
 
 
 func _exit_persistent_to_menu() -> void:

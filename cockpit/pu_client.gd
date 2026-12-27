@@ -307,6 +307,7 @@ func connect_to_server(url: String, token: String, ship: String = "hesper_01", a
 	latest_story_arcs = {}
 	latest_career_opener = {}
 	latest_cargo = {}
+	_clear_mining()
 	latest_contracts = []
 	latest_standing_contracts = []
 	market_by_id = {}
@@ -393,6 +394,7 @@ func switch_ship(new_ship_id: String) -> void:
 		return
 	ship_id = target
 	latest_raw_state = {}
+	_clear_mining()
 	latest_candidates = []
 	latest_trajectory = []
 	latest_cargo = {}
@@ -451,6 +453,7 @@ func _on_ships_completed(result: int, response_code: int, _headers: PackedString
 
 func disconnect_from_server() -> void:
 	active = false
+	_clear_mining()
 	_bridge_active = false
 	_poll_in_flight = false
 	_action_in_flight = false
@@ -1887,6 +1890,13 @@ func _on_squadron_completed(result: int, response_code: int, _headers: PackedStr
 	if parsed is Dictionary and bool((parsed as Dictionary).get("ok", false)):
 		latest_squadron = parsed as Dictionary
 		_emit_combined_snapshot()
+
+
+func _clear_mining() -> void:
+	latest_mining = {}
+	_mining_in_flight = false
+	if _mining_http != null:
+		_mining_http.cancel_request()
 
 
 func fetch_mining() -> void:
@@ -3474,6 +3484,15 @@ func _on_action_completed(result: int, response_code: int, _headers: PackedStrin
 					status_message.emit("Main propellant tank already full (%.0f / %.0f kg)." % [ship_f, ship_c], false)
 				else:
 					status_message.emit("Refueled +%.0f kg main propellant (Tank: %.0f / %.0f kg)." % [xfer_kg, ship_f, ship_c], false)
+			elif kind in ["prospect_deposit", "extract_deposit"]:
+				var deposit_name := str(data.get("name", data.get("deposit_id", "deposit")))
+				if kind == "prospect_deposit":
+					status_message.emit("Surveyed %s · %s · %.0f kg remaining." % [
+						deposit_name, _humanize_id(str(data.get("commodity_id", ""))), float(data.get("remaining_kg", 0.0)),
+					], false)
+				else:
+					status_message.emit("Extracted %.0f kg from %s." % [float(data.get("extracted_kg", 0.0)), deposit_name], false)
+				fetch_mining()
 			elif kind == "service_rearm_weapons":
 				if bool(data.get("already_armed", false)):
 					status_message.emit("Weapons magazines already at 100% capacity.", false)

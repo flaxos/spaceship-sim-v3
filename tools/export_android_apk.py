@@ -265,9 +265,9 @@ def _update_sha256sums(release_dir: Path, apk_path: Path) -> str:
     return digest
 
 
-def export_apk(*, verify: bool = True) -> Path:
+def export_apk(*, verify: bool = True, output_dir: Path | None = None) -> Path:
     ver = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
-    release_dir = ROOT / "build" / "release"
+    release_dir = output_dir if output_dir is not None else ROOT / "build" / "release"
     release_dir.mkdir(parents=True, exist_ok=True)
     free_b = shutil.disk_usage(release_dir).free
     if free_b < MIN_FREE_BYTES:
@@ -378,8 +378,9 @@ def verify_apk_runtime_integrity(apk_path: Path) -> None:
 def main() -> int:
     ap = argparse.ArgumentParser(description="Build & verify Spaceship Sim V3 Android ARM64 Companion APK")
     ap.add_argument("--verify", action="store_true", help="Verify signature and patched manifest via apksigner & aapt2")
+    ap.add_argument("--output-dir", type=Path, help="Write the APK and checksums to a separate release directory")
     args = ap.parse_args()
-    export_apk(verify=args.verify)
+    export_apk(verify=args.verify, output_dir=args.output_dir)
     return 0
 
 

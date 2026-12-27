@@ -2058,6 +2058,29 @@ Runtime build `a0a76e5bd1187aefde72cfa83e31fd50fc86f3e9`. The return offer is ba
 | Copy and scenario validation | `python3 -m tools.lint_lore_copy` and `python3 -m tools.audit_scenarios --strict` | **PASS · 50 scenarios.** |
 | Physical Android and human play | APK export, physical touch and ZeroTier | **NOT RUN.** Chrome touch emulation and headless Godot are separate checks from physical device or human play. |
 
+### Android civilian tabs
+
+Runtime and APK source `65a7c26ac68e9139391723170ea72b19918441b7`. Flax's physical 4G and ZeroTier session on the previous APK reached the cockpit and surfaced the missing tabs. The follow-up uses the same Python gateway, native orbital panel and Godot session for the map, navigation, trade, dock services and career.
+
+| Verification layer | Entry point | Observed result |
+| --- | --- | --- |
+| Native landscape UI | Godot 4.4.1 GLES3 headless, `test_g03_mobile_pu_companion_ui.gd` | **PASS · 113 checks.** Tabs fit at 844 × 390 and 915 × 412 with 48 px side notch insets, the map uses the safe width and measures 209 px and 231 px high, and Back restores the existing thumb controls. Existing camera gestures remain covered. |
+| Native and Chrome integration | `test_mobile_tabs_share_live_freight_with_chrome`, disposable Ceres world seed 2026, Hesper 01, `ctr_ceres_water_01`, normal Helm scene and `/universe` | **PASS.** Native Trade reserved and loaded 450 kg. Voyage generated approvable transfer candidates. Orbital displayed and selected live Ceres High Depot and Voyage retained the candidates after switching back. Chrome opened the same job and plotted to the same station. The server reported 450 kg aboard at Ceres Low Depot. This scenario ended before departure. |
+| Regression | Android companion Python tests, existing same-save native docked reconnect, existing desktop PU16 and PU41 Godot tests, lore lint and strict scenario audit | **PASS.** Five focused Python tests including the new integration case, desktop orbital selection, 500/500 PU41 UI checks, and 50/50 scenario audit. The full return voyage and crash-recovery test was not repeated for this build. |
+| Signed APK export | `make android-apk ARGS='--output-dir build/release/android-civilian-tabs-65a7c26'` | **PASS.** 55,738,902 bytes, signed APK, patched manifest and packaged preload/argument checks verified. SHA-256 `ab82ac877beedf5ba84498a1ffc9e9b61ae5b4116eb42717cf9a921b36668f83`. |
+| Physical Android / human play | ARM64 hardware, OS Back, touch scrolling, airplane-mode / ZeroTier reconnect | **NOT RUN.** No Android device attached. |
+
+Current Android coverage and remaining Chrome differences:
+
+| Tab | Android coverage | Remaining difference |
+| --- | --- | --- |
+| Orbital / Voyage | Local, planet-system and Sol views, map selection, pan and zoom, station/berth/arrival mode, transfer candidates and approval, live phase and ETA, route controls | Map zoom uses on-screen controls. Chrome's full session and host recovery workflow remains in the browser. |
+| Trade | Active mission card, local/all contracts, accept/load/deliver/cancel, standing jobs, native spot orders and market readout | Chrome's matching return offer can be accepted directly from its mission card. Android uses the board and native contract card. Android's native spot panel uses presets and has a more compact price readout. |
+| Mining | Live deposit selector with range and survey data, prospect and 60 kg extraction | Editable extraction quantity and one-tap asteroid rendezvous remain in Chrome. |
+| Service | Ship vitals, dock refueling and repairs, drive refit, station storage and refinery | Full engineering station controls, shipyard/loadout purchasing and range calculator, editable storage quantities, batch counts and full refinery queue remain in Chrome. |
+| Career / Events | Career opener and payoff cards, faction chapters, fleet switching and native charter controls, event and crisis summaries and authorised triggers | The full wallet transfer, receipt and crew-management tools remain in Chrome, as do the broader event management and interactive inbox views. |
+| Connect | Saved server, token and ship, explicit connect/disconnect and native stream rejoin | Invite redemption and the browser account manager remain in Chrome. |
+
 ### Historical pre-handoff traces (reference only)
 
 - `build/approach-dev/summary.json` recorded an earlier dirty `a65e43c` graphical `--approach-only` run (`18,442` ticks, `finish_tick 11086`, `range 2.04 m`, `speed 0.0167 m/s`, `step_p99 0.177 ms`, `max_debt 10.25 ms`, `backlog_ticks 0`) prior to `9ecc29f`. Retained as diagnostic baseline only; not claimed for `9ecc29f`.

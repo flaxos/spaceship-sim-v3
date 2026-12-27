@@ -2333,7 +2333,7 @@ func set_orbital_view_enabled(enabled: bool) -> void:
 	_orbital_view_active = enabled
 	if _tactical_body != null:
 		_tactical_body.visible = not enabled
-	if orbital_panel != null:
+	if orbital_panel != null and is_ancestor_of(orbital_panel):
 		orbital_panel.visible = enabled
 		if orbital_panel.has_method("apply_scale"):
 			orbital_panel.apply_scale(ui_font_scale)

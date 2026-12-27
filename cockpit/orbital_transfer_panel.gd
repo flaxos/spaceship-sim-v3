@@ -44,6 +44,13 @@ signal rendezvous_requested(target_id: String, advance: bool)
 signal ambient_events_action_requested(payload: Dictionary)
 signal crisis_trigger_requested(kind: String)
 signal workspace_view_changed(mode: String)
+signal mobile_deck_requested(deck: String)
+signal mobile_feedback(msg: String, is_error: bool)
+
+var _mobile_decks: Dictionary = {}
+var _mobile_scroll: ScrollContainer
+var _mobile_map_info: Label
+var _mobile_vitals: Label
 signal pu_audio_toggled(enabled: bool)
 signal pu_audio_cue_requested(cue_kind: String)
 signal story_arc_start_requested(arc_id: String)
@@ -613,6 +620,7 @@ static func _station_track_pts_2d(st: Dictionary, center: Vector2, px_per_m: flo
 
 class CeresOrbitCanvas extends Control:
 	var owner_panel: Control
+	var mobile := false
 	var _dragging := false
 	var _drag_button := 0
 	var _drag_moved := false
@@ -672,6 +680,9 @@ class CeresOrbitCanvas extends Control:
 			else:
 				owner_panel._update_map_hover(mm.position)
 
+	func _font_size(desktop_size: int) -> int:
+		return maxi(13, desktop_size) if mobile else desktop_size
+
 	func _draw() -> void:
 		if owner_panel == null:
 			return
@@ -718,9 +729,9 @@ class CeresOrbitCanvas extends Control:
 			for ring_au in [1.0, 5.2, 10.0, 30.0]:
 				var rr := pow(clampf(float(ring_au) / 42.0, 0.0, 1.0), 0.42) * radius_px
 				draw_arc(center, rr, 0.0, TAU, 72, Color(0.26, 0.50, 0.68, 0.22), 1.0, true)
-				draw_string(font, center + Vector2(4, -rr + 10), "%.0fAU" % ring_au if ring_au >= 2.0 else "1AU", HORIZONTAL_ALIGNMENT_LEFT, -1, 9, Color(0.48, 0.72, 0.86, 0.55))
+				draw_string(font, center + Vector2(4, -rr + 10), "%.0fAU" % ring_au if ring_au >= 2.0 else "1AU", HORIZONTAL_ALIGNMENT_LEFT, -1, _font_size(9), Color(0.48, 0.72, 0.86, 0.55))
 			draw_circle(center, 6.0, Color(1.0, 0.84, 0.28))
-			draw_string(font, center + Vector2(8, 4), "SOL", HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color(1.0, 0.88, 0.45))
+			draw_string(font, center + Vector2(8, 4), "SOL", HORIZONTAL_ALIGNMENT_LEFT, -1, _font_size(10), Color(1.0, 0.88, 0.45))
 
 			for bid in bodies.keys():
 				var bd: Dictionary = bodies[bid]
@@ -755,7 +766,7 @@ class CeresOrbitCanvas extends Control:
 					var blbl := str(bd.get("name", bid_s)).to_upper()
 					if zoom >= 2.2 and not b_st_ids.is_empty():
 						blbl = "%s [%d]" % [blbl, b_st_ids.size()]
-					draw_string(font, bp + Vector2(7, 3), blbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, pcol)
+					draw_string(font, bp + Vector2(7, 3), blbl, HORIZONTAL_ALIGNMENT_LEFT, -1, _font_size(9), pcol)
 
 			if samples.size() > 1:
 				var spts := PackedVector2Array()
@@ -789,7 +800,7 @@ class CeresOrbitCanvas extends Control:
 						flip_pt_sol + Vector2(-d_sz, 0),
 					])
 					draw_colored_polygon(d_poly, Color(1.0, 0.76, 0.24, 0.98))
-					draw_string(font, flip_pt_sol + Vector2(8, -5), "◆ FLIP", HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color(1.0, 0.82, 0.32))
+					draw_string(font, flip_pt_sol + Vector2(8, -5), "◆ FLIP", HORIZONTAL_ALIGNMENT_LEFT, -1, _font_size(10), Color(1.0, 0.82, 0.32))
 
 			var ship_r_arr: Array = st.get("position_m", [])
 			if bool(st.get("ship_visible", true)) and ship_r_arr.size() >= 2:
@@ -797,13 +808,13 @@ class CeresOrbitCanvas extends Control:
 				var spx: Vector2 = owner_panel._sol_map_px(ship_sol, center, radius_px)
 				draw_circle(spx, 5.0, Color(1.0, 1.0, 1.0))
 				draw_arc(spx, 8.5, 0.0, TAU, 20, Color(0.30, 0.88, 1.0, 0.95), 1.6, true)
-				draw_string(font, spx + Vector2(10, -6), owner_panel._humanize_token(str(st.get("ship_id", "hesper_01"))).to_upper(), HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(0.95, 0.98, 1.0))
+				draw_string(font, spx + Vector2(10, -6), owner_panel._humanize_token(str(st.get("ship_id", "hesper_01"))).to_upper(), HORIZONTAL_ALIGNMENT_LEFT, -1, _font_size(11), Color(0.95, 0.98, 1.0))
 			owner_panel._set_map_hit_targets(hit_list)
 			var sol_hint := "2D SOL · %.1fx · CLICK PLANET SELECT · DRAG PAN · WHEEL ZOOM · DBL-CLICK RECENTER" % zoom
 			var hov_lbl_s := str(owner_panel.get("_map_hover_label"))
 			if not hov_lbl_s.is_empty():
 				sol_hint = "CLICK TO SELECT: %s · %.1fx" % [hov_lbl_s, zoom]
-			draw_string(font, Vector2(10, sz.y - 8), sol_hint, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, Color(0.56, 0.82, 0.92, 0.85))
+			draw_string(font, Vector2(10, sz.y - 8), sol_hint, HORIZONTAL_ALIGNMENT_LEFT, -1, _font_size(9), Color(0.56, 0.82, 0.92, 0.85))
 			return
 
 		if draw_sys and not bodies.is_empty():
@@ -838,10 +849,10 @@ class CeresOrbitCanvas extends Control:
 				draw_arc(center, rr, 0.0, TAU, 64, Color(0.28, 0.56, 0.72, 0.18), 1.0, true)
 				var dm := max_r_m * float(rf)
 				var rlbl := ("%.1fM km" % (dm / 1.0e9)) if dm >= 1.0e9 else ("%.0fk km" % (dm / 1.0e6))
-				draw_string(font, center + Vector2(4, -rr + 10), rlbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, Color(0.48, 0.72, 0.86, 0.52))
+				draw_string(font, center + Vector2(4, -rr + 10), rlbl, HORIZONTAL_ALIGNMENT_LEFT, -1, _font_size(9), Color(0.48, 0.72, 0.86, 0.52))
 			draw_circle(center, 7.5, Color(0.28, 0.41, 0.54))
 			draw_arc(center, 7.5, 0.0, TAU, 28, Color(0.55, 0.89, 0.87, 0.85), 1.6, true)
-			draw_string(font, center + Vector2(10, 4), p_name, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color(0.94, 0.96, 1.0))
+			draw_string(font, center + Vector2(10, 4), p_name, HORIZONTAL_ALIGNMENT_LEFT, -1, _font_size(10), Color(0.94, 0.96, 1.0))
 
 			var insp_mid := str(owner_panel.get("_inspected_moon_id"))
 			var drawn_moons_arr: Array[Dictionary] = []
@@ -875,7 +886,7 @@ class CeresOrbitCanvas extends Control:
 					var mlbl := str(m_d.get("name", mbid)).to_upper()
 					if not m_sts.is_empty():
 						mlbl += " [%d]" % m_sts.size()
-					draw_string(font, mp + Vector2(dot_r + 4.0, 3.0), mlbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, mcol)
+					draw_string(font, mp + Vector2(dot_r + 4.0, 3.0), mlbl, HORIZONTAL_ALIGNMENT_LEFT, -1, _font_size(9), mcol)
 				drawn_moons_arr.push_back({
 					"body_id": mbid,
 					"parent_id": sys_pid,
@@ -909,7 +920,7 @@ class CeresOrbitCanvas extends Control:
 				draw_polyline(spts_sys, Color(0.30, 0.90, 1.0, 0.92), 2.3, true)
 				if has_flip_sys:
 					draw_circle(flip_sys, 5.5, Color(1.0, 0.76, 0.24))
-					draw_string(font, flip_sys + Vector2(8, -5), "◆ FLIP", HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color(1.0, 0.82, 0.32))
+					draw_string(font, flip_sys + Vector2(8, -5), "◆ FLIP", HORIZONTAL_ALIGNMENT_LEFT, -1, _font_size(10), Color(1.0, 0.82, 0.32))
 
 			var ship_r_sys: Array = st.get("position_m", [])
 			if bool(st.get("ship_visible", true)) and ship_r_sys.size() >= 2 and (pbody_id == sys_pid or owner_panel._body_ancestors_has(bodies, pbody_id, sys_pid)):
@@ -923,7 +934,7 @@ class CeresOrbitCanvas extends Control:
 			owner_panel._set_drawn_moons(drawn_moons_arr)
 			owner_panel._set_map_hit_targets(hit_list)
 			var sys_hint := "2D %s SYSTEM · %d/%d MOONS (%s) · %.1fx · CLICK MOON INSPECT/SELECT" % [p_name, shown_moons.size(), all_moons.size(), moon_filter, zoom]
-			draw_string(font, Vector2(10, sz.y - 8), sys_hint, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, Color(0.56, 0.82, 0.92, 0.88))
+			draw_string(font, Vector2(10, sz.y - 8), sys_hint, HORIZONTAL_ALIGNMENT_LEFT, -1, _font_size(9), Color(0.56, 0.82, 0.92, 0.88))
 			return
 
 		# Collect all server-known stations orbiting the ship's active primary body
@@ -980,10 +991,10 @@ class CeresOrbitCanvas extends Control:
 			draw_circle(center, r_body_px, Color(0.22, 0.27, 0.35, 1.0))
 			draw_circle(center + Vector2(-r_body_px * 0.22, -r_body_px * 0.20), r_body_px * 0.55, Color(0.30, 0.36, 0.45, 0.35))
 			draw_arc(center, r_body_px, 0.0, TAU, 72, Color(0.68, 0.80, 0.92, 0.68), 1.8, true)
-			draw_string(font, center + Vector2(-34, -2), body_name, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color(0.92, 0.96, 1.0))
-			draw_string(font, center + Vector2(-38, 13), "%.1f km" % (body_r_m / 1000.0), HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(0.66, 0.78, 0.90))
+			draw_string(font, center + Vector2(-34, -2), body_name, HORIZONTAL_ALIGNMENT_LEFT, -1, _font_size(12), Color(0.92, 0.96, 1.0))
+			draw_string(font, center + Vector2(-38, 13), "%.1f km" % (body_r_m / 1000.0), HORIZONTAL_ALIGNMENT_LEFT, -1, _font_size(11), Color(0.66, 0.78, 0.90))
 		elif local_stations.is_empty():
-			draw_string(font, center + Vector2(-78, 4), "LOADING CATALOGUE...", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color(0.55, 0.82, 0.90))
+			draw_string(font, center + Vector2(-78, 4), "LOADING CATALOGUE...", HORIZONTAL_ALIGNMENT_LEFT, -1, _font_size(12), Color(0.55, 0.82, 0.90))
 
 		# Draw stations using server authoritative poses when available, else Kepler from paged catalogue
 		for idx in range(local_stations.size()):
@@ -1006,7 +1017,7 @@ class CeresOrbitCanvas extends Control:
 			draw_rect(Rect2(p - Vector2(half_b, half_b), Vector2(half_b * 2.0, half_b * 2.0)), col, true)
 			draw_arc(p, 12.0 if (is_sel or is_hov) else 8.5, 0.0, TAU, 20, Color(col.r, col.g, col.b, 0.95 if (is_sel or is_hov) else 0.45), 1.9 if (is_sel or is_hov) else 1.2, true)
 			var sname := str(s_dict.get("name", sid)).to_upper()
-			draw_string(font, p + Vector2(11, 4), sname, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, col)
+			draw_string(font, p + Vector2(11, 4), sname, HORIZONTAL_ALIGNMENT_LEFT, -1, _font_size(11), col)
 			hit_list.push_back({
 				"kind": "station",
 				"id": "station:" + sid,
@@ -1041,9 +1052,9 @@ class CeresOrbitCanvas extends Control:
 			var b1 := pts[0]
 			var b2 := pts[pts.size() - 1]
 			draw_circle(b1, 5.0, Color(0.30, 0.90, 1.0, 0.95) if has_phases_loc else Color(0.38, 0.96, 0.66, 0.95))
-			draw_string(font, b1 + Vector2(8, -6), "ACCEL" if has_phases_loc else "B1", HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color(0.30, 0.90, 1.0) if has_phases_loc else Color(0.38, 0.96, 0.66))
+			draw_string(font, b1 + Vector2(8, -6), "ACCEL" if has_phases_loc else "B1", HORIZONTAL_ALIGNMENT_LEFT, -1, _font_size(10), Color(0.30, 0.90, 1.0) if has_phases_loc else Color(0.38, 0.96, 0.66))
 			draw_circle(b2, 5.0, Color(1.0, 0.74, 0.30, 0.95))
-			draw_string(font, b2 + Vector2(8, -6), "ARRIVE" if has_phases_loc else "B2", HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color(1.0, 0.74, 0.30))
+			draw_string(font, b2 + Vector2(8, -6), "ARRIVE" if has_phases_loc else "B2", HORIZONTAL_ALIGNMENT_LEFT, -1, _font_size(10), Color(1.0, 0.74, 0.30))
 			if has_flip_loc:
 				var fd_sz := 6.5
 				var fd_poly := PackedVector2Array([
@@ -1053,7 +1064,7 @@ class CeresOrbitCanvas extends Control:
 					flip_pt_loc + Vector2(-fd_sz, 0),
 				])
 				draw_colored_polygon(fd_poly, Color(1.0, 0.76, 0.24, 0.98))
-				draw_string(font, flip_pt_loc + Vector2(9, -6), "◆ FLIP", HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color(1.0, 0.82, 0.32))
+				draw_string(font, flip_pt_loc + Vector2(9, -6), "◆ FLIP", HORIZONTAL_ALIGNMENT_LEFT, -1, _font_size(10), Color(1.0, 0.82, 0.32))
 
 		# Draw player ship position, current altitude ring & velocity arrow (only when ship is visible)
 		if bool(st.get("ship_visible", true)) and ship_r.size() >= 2:
@@ -1067,7 +1078,7 @@ class CeresOrbitCanvas extends Control:
 					draw_line(sp_pos, sp_pos + v_vec.normalized() * 30.0, Color(0.30, 0.88, 1.0), 2.2, true)
 			draw_circle(sp_pos, 5.5, Color(1.0, 1.0, 1.0))
 			draw_arc(sp_pos, 9.0, 0.0, TAU, 24, Color(0.30, 0.88, 1.0, 0.95), 1.7, true)
-			draw_string(font, sp_pos + Vector2(12, -8), owner_panel._humanize_token(str(st.get("ship_id", "hesper_01"))).to_upper(), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color(0.95, 0.98, 1.0))
+			draw_string(font, sp_pos + Vector2(12, -8), owner_panel._humanize_token(str(st.get("ship_id", "hesper_01"))).to_upper(), HORIZONTAL_ALIGNMENT_LEFT, -1, _font_size(12), Color(0.95, 0.98, 1.0))
 
 		# Draw permitted contacts from authoritative bridge_view (strict A21 FoW preserved by server)
 		var drawn_contacts: Array[Dictionary] = []
@@ -1107,7 +1118,7 @@ class CeresOrbitCanvas extends Control:
 					draw_arc(np, 9.5, 0.0, TAU, 20, Color(1.0, 0.74, 0.30, 0.85), 1.4, true)
 				var nm: String = str(owner_panel._humanize_token(nsid)).to_upper()
 				var lbl: String = "%s [OCC]" % nm if is_occ else nm
-				draw_string(font, np + Vector2(12, 16), lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, ncol)
+				draw_string(font, np + Vector2(12, 16), lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, _font_size(10), ncol)
 				drawn_contacts.push_back({
 					"ship_id": nsid,
 					"label": lbl,
@@ -1148,7 +1159,7 @@ class CeresOrbitCanvas extends Control:
 			draw_polyline(fpoly, fcol, 1.6, true)
 			var fnm: String = str(owner_panel._humanize_token(fsid)).to_upper()
 			var flbl: String = "%s (>%.0fkm)" % [fnm, rng_km]
-			draw_string(font, fp + Vector2(11, 16), flbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, fcol)
+			draw_string(font, fp + Vector2(11, 16), flbl, HORIZONTAL_ALIGNMENT_LEFT, -1, _font_size(10), fcol)
 			drawn_contacts.push_back({
 				"ship_id": fsid,
 				"label": flbl,
@@ -1179,7 +1190,7 @@ class CeresOrbitCanvas extends Control:
 		var hov_lbl := str(owner_panel.get("_map_hover_label"))
 		if not hov_lbl.is_empty():
 			loc_hint = "CLICK TO SELECT: %s · %.1fx" % [hov_lbl, zoom]
-		draw_string(font, Vector2(10, sz.y - 8), loc_hint, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, Color(1.0, 0.78, 0.36, 0.92) if trunc_n > 0 else Color(0.56, 0.82, 0.92, 0.85))
+		draw_string(font, Vector2(10, sz.y - 8), loc_hint, HORIZONTAL_ALIGNMENT_LEFT, -1, _font_size(9), Color(1.0, 0.78, 0.36, 0.92) if trunc_n > 0 else Color(0.56, 0.82, 0.92, 0.85))
 
 
 func _ready() -> void:
@@ -2849,6 +2860,126 @@ func _ready() -> void:
 
 	set_workspace_view_mode(_workspace_view_mode)
 	apply_scale(ui_font_scale)
+	_mobile_scroll = outer_scroll
+
+
+func enable_mobile_decks() -> void:
+	# Move the existing controls together with their state and signal connections.
+	var stack := VBoxContainer.new()
+	stack.mouse_filter = Control.MOUSE_FILTER_PASS
+	add_child(stack)
+	var map_page := VBoxContainer.new()
+	map_page.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	stack.add_child(map_page)
+	_mobile_decks["ORBITAL"] = map_page
+	var map_tools := _map_view_btn.get_parent()
+	map_tools.reparent(map_page, false)
+	var route_button := Button.new()
+	route_button.text = "Plan route"
+	route_button.pressed.connect(func() -> void: mobile_deck_requested.emit("VOYAGE"))
+	map_tools.add_child(route_button)
+	_mobile_map_info = Label.new()
+	_mobile_map_info.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	map_page.add_child(_mobile_map_info)
+	_map_canvas.reparent(map_page, false)
+	_map_canvas.mobile = true
+	_moon_info_lbl.reparent(map_page, false)
+	_moon_info_lbl.max_lines_visible = 2
+	_map_canvas.resized.connect(_map_canvas.queue_redraw)
+
+	var pages := VBoxContainer.new()
+	pages.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	pages.add_theme_constant_override("separation", 6)
+	var desktop_layout := _mobile_scroll.get_child(0)
+	_mobile_scroll.remove_child(desktop_layout)
+	_mobile_scroll.reparent(stack, false)
+	_mobile_scroll.add_child(pages)
+
+	var time_controls := HFlowContainer.new()
+	time_controls.add_theme_constant_override("h_separation", 5)
+	time_controls.add_theme_constant_override("v_separation", 5)
+	for rate in _rate_btns:
+		_rate_btns[rate].reparent(time_controls, false)
+	_clock_lbl.reparent(time_controls, false)
+
+	# Keep each page ordered around the usual dock-to-dock workflow.
+	_add_mobile_deck(pages, "VOYAGE", [
+		_pilot_sit_lbl, _pilot_next_lbl, _phase_lbl.get_parent(), _burn_timeline_card,
+		_planner_group, time_controls, _cue_berth_lbl, _cue_deadline_lbl, _cue_burn_lbl,
+		_detail_toggle_btn, _secondary_detail_box,
+	])
+	_add_mobile_deck(pages, "TRADE", [
+		_mission_card_panel, _cargo_lbl, _cargo_progress_wrap, _ctr_scope_local_btn.get_parent(),
+		_contract_opt, _accept_ctr_btn.get_parent(), _contract_card_panel, _standing_opt.get_parent(),
+		_spot_toggle_btn, _spot_trade_box, _sol_arbitrage_lbl,
+	])
+	_mobile_vitals = Label.new()
+	_mobile_vitals.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_add_mobile_deck(pages, "SERVICE", [
+		_mobile_vitals, _dock_lbl, _refuel_btn.get_parent(), _drive_refit_opt.get_parent(),
+		_drydock_standing_lbl, _hangar_lbl, _refinery_progress_wrap,
+		_hangar_comm_opt.get_parent(), _refinery_recipe_opt.get_parent(),
+	])
+	_add_mobile_deck(pages, "CAREER", [
+		_career_lbl, _career_opener_row, _payoff_row, _ship_select, _fleet_summary_lbl,
+		_fleet_toggle_btn, _fleet_overview_box, _story_arc_lbl, _story_arcs_toggle_btn,
+		_story_arcs_box, _charter_mode_opt.get_parent(),
+	])
+	_add_mobile_deck(pages, "CRISES", [_radio_ticker_lbl, _ambient_events_lbl.get_parent(), _sector_crisis_lbl.get_parent()])
+	# These controls still have live references in snapshot handlers.
+	stack.add_child(desktop_layout)
+	desktop_layout.hide()
+	_rearm_btn.hide()
+	_fly_bridge_btn.pressed.connect(func() -> void: mobile_deck_requested.emit(""))
+	set_ui_mode("advanced")
+	apply_scale(ui_font_scale)
+	_make_mobile_targets(stack)
+	select_mobile_deck("ORBITAL")
+
+
+func _add_mobile_deck(parent: VBoxContainer, deck: String, controls: Array) -> void:
+	var page := VBoxContainer.new()
+	page.add_theme_constant_override("separation", 8)
+	parent.add_child(page)
+	_mobile_decks[deck] = page
+	for control in controls:
+		if control.get_parent() != null:
+			control.reparent(page, false)
+		else:
+			page.add_child(control)
+
+
+func _make_mobile_targets(parent: Node) -> void:
+	for child in parent.get_children():
+		if child is BaseButton or child is LineEdit:
+			_style_mobile_input(child)
+			if child is OptionButton:
+				child.get_popup().add_theme_constant_override("v_separation", 24)
+				child.get_popup().add_theme_font_size_override("font_size", 16)
+		elif child is Label:
+			child.add_theme_font_size_override("font_size", maxi(14, child.get_theme_font_size("font_size")))
+		_make_mobile_targets(child)
+
+
+func _style_mobile_input(control: Control) -> void:
+	control.custom_minimum_size = control.custom_minimum_size.max(Vector2(44, 44))
+	control.add_theme_font_size_override("font_size", maxi(14, control.get_theme_font_size("font_size")))
+
+
+func select_mobile_deck(deck: String) -> void:
+	for name_key in _mobile_decks:
+		_mobile_decks[name_key].visible = name_key == deck
+	_mobile_scroll.visible = deck != "ORBITAL"
+	_mobile_scroll.set_deferred("scroll_vertical", 0)
+	if deck == "ORBITAL":
+		_map_canvas.queue_redraw()
+
+
+func _update_mobile_map_info() -> void:
+	if _mobile_map_info == null:
+		return
+	var selected := _pretty_station(_dest_station_id) if not _dest_station_id.is_empty() else "Tap a station to select it"
+	_mobile_map_info.text = "%s   |   %s" % [_pretty_frame_plain(str(_state.get("frame_id", ""))), selected]
 
 
 static func _body_ancestors_has(bodies: Dictionary, bid: String, candidate_anc: String) -> bool:
@@ -3059,7 +3190,9 @@ func _apply_selected_contract_route() -> void:
 	var target_bid := str(rt.get("dest_berth_id", "")) if (is_mine and loaded_kg > 0.0) else str(rt.get("source_berth_id", ""))
 	if not target_sid.is_empty():
 		_select_station_and_berth(target_sid, target_bid)
-		if _workspace_view_mode == "MARKET":
+		if not _mobile_decks.is_empty():
+			mobile_deck_requested.emit("VOYAGE")
+		elif _workspace_view_mode == "MARKET":
 			set_workspace_view_mode("SPLIT")
 		set_feedback("Route set to %s (%s) — click COMPUTE TRANSFER PLANS." % [_pretty_station(target_sid), _humanize_token(_dest_berth_id)], false)
 
@@ -3147,7 +3280,7 @@ func _hit_test_map(pos: Vector2) -> Dictionary:
 	var best_d := INF
 	for t in _map_hit_targets:
 		var tp: Vector2 = t.get("pos", Vector2.ZERO)
-		var rad := maxf(18.0, float(t.get("radius", 14.0)))
+		var rad := maxf(18.0 if _mobile_decks.is_empty() else 22.0, float(t.get("radius", 14.0)))
 		var d := pos.distance_to(tp)
 		if d <= rad and d < best_d:
 			best_d = d
@@ -3310,7 +3443,10 @@ func _on_mission_primary_pressed() -> void:
 	elif _mission_action == "claim_story" and not _mission_story_arc_id.is_empty():
 		story_arc_claim_requested.emit(_mission_story_arc_id, _mission_story_choice_id)
 	elif _mission_action == "open_story":
-		set_workspace_view_mode("MARKET")
+		if not _mobile_decks.is_empty():
+			mobile_deck_requested.emit("CAREER")
+		else:
+			set_workspace_view_mode("MARKET")
 		if _story_arcs_box != null:
 			_story_arcs_box.visible = true
 		if _story_arcs_toggle_btn != null:
@@ -3318,7 +3454,8 @@ func _on_mission_primary_pressed() -> void:
 			_sync_story_arcs_toggle_label(_story_arc_cards_grid.get_child_count() if _story_arc_cards_grid != null else 0, true)
 	else:
 		set_contract_scope("local")
-		set_workspace_view_mode("MARKET")
+		if _mobile_decks.is_empty():
+			set_workspace_view_mode("MARKET")
 
 
 func _refresh_active_mission_card() -> void:
@@ -3760,6 +3897,8 @@ func _sync_fleet_overview_cards(rows: Array, cur_sid: String) -> void:
 			set_feedback("Charter controls focused for %s — pick mode & click START CHARTER." % disp, false)
 		)
 		act_r.add_child(ch_btn)
+		if not _mobile_decks.is_empty():
+			_make_mobile_targets(card)
 
 
 func selected_station_pose_m() -> Vector2:
@@ -3794,6 +3933,7 @@ func _select_station_and_berth(station_id: String, berth_id: String = "") -> voi
 		destination_selected.emit(_dest_station_id, _dest_berth_id)
 	if _map_canvas != null:
 		_map_canvas.queue_redraw()
+	_update_mobile_map_info()
 
 
 func _rebuild_berth_options(preferred_berth: String = "") -> void:
@@ -4709,6 +4849,8 @@ func _render_pilot_summary(sel_ctr: Dictionary) -> void:
 
 
 func set_feedback(msg: String, is_error: bool = false) -> void:
+	if not _mobile_decks.is_empty():
+		mobile_feedback.emit(msg, is_error)
 	if _feedback_lbl != null:
 		_feedback_lbl.text = msg
 		_feedback_lbl.add_theme_color_override("font_color", Color("ff8066") if is_error else Color("62f5a8"))
@@ -4782,6 +4924,9 @@ func apply_scale(font_scale: float) -> void:
 		var dd_s: Variant = _state.get("drydock", {})
 		_refresh_visual_shipyard_and_range(dd_s if dd_s is Dictionary else {})
 	_refresh_story_arcs()
+	if not _mobile_decks.is_empty():
+		for page in _mobile_decks.values():
+			_make_mobile_targets(page)
 
 
 func _phase_progress_pct(phase: String, status: String) -> float:
@@ -5070,6 +5215,8 @@ func set_orbital_snapshot(snapshot: Dictionary) -> void:
 				_refresh_candidate_highlights()
 			)
 			_cand_box.add_child(b)
+			if not _mobile_decks.is_empty():
+				_style_mobile_input(b)
 			_cand_btns.push_back(b)
 	else:
 		for i in range(mini(_candidates.size(), _cand_btns.size())):
@@ -5094,6 +5241,15 @@ func set_orbital_snapshot(snapshot: Dictionary) -> void:
 	_refresh_candidate_highlights()
 	if _map_canvas != null:
 		_map_canvas.queue_redraw()
+	_update_mobile_map_info()
+	if _mobile_vitals != null:
+		_mobile_vitals.text = "Awaiting ship telemetry" if not bool(_state.get("ship_visible", false)) else (
+			"Main fuel %.0f / %.0f kg  ·  RCS %.1f kg  ·  O₂ %.1f kg  ·  Drive %.0f K  ·  Hull %.0f%%" % [
+				float(_state.get("main_fuel_kg", 0.0)), float(_state.get("main_fuel_cap_kg", 0.0)),
+				float(_state.get("rcs_fuel_kg", 0.0)), float(_state.get("o2_kg", 0.0)),
+				float(_state.get("temp_k", 0.0)), 100.0 * float(_state.get("hull_integrity", 0.0)),
+			]
+		)
 
 
 func _refresh_candidate_highlights() -> void:
@@ -5689,6 +5845,8 @@ func _refresh_story_arcs() -> void:
 			start_b.add_theme_color_override("font_color", Color("62f5a8"))
 			start_b.pressed.connect(func() -> void: story_arc_start_requested.emit(aid))
 			cv.add_child(start_b)
+		if not _mobile_decks.is_empty():
+			_make_mobile_targets(card)
 
 
 func _refresh_fire_solution_banner() -> void:
