@@ -2035,6 +2035,17 @@ All runs below executed **after** final code stabilization edits (`universe.js`,
 | Physical Android · earlier G-03 boot-fix session | `b6ee0a6` baseline · Flax's 4G and ZeroTier report, APK fingerprint unverified | **REPORTED** · Connected and saw the live 3D cockpit. |
 | Physical Android and human continuity UAT · this change | Background and reopen the mobile cockpit during a freight run | **NOT RUN** · OS suspend/resume, radio handover, and the full touch and human play gates remain unverified. |
 
+### Ceres freight · mid-leg rejoin and crash recovery
+
+Fixture for this commit: disposable Ceres universe, seed `2026`, Epstein drive, Hesper 01, and `ctr_ceres_water_01`. Chrome used the shipped `/universe` page, Godot 4.4.1 used the Helm scene in GLES3 mobile mode, and the host ran the normal `flight_lab.universe_cli serve` entry point on loopback.
+
+| Verification layer | Command or procedure | Observed result |
+| --- | --- | --- |
+| Browser and native integration | `python3 -m unittest -v tests.test_ceres_freight_midflight` | **PASS** · 275.9 s wall time. Chrome accepted and loaded 450 kg of water ice, approved the Ceres High route, and closed its WebSocket at sim T+37.9 s. The ship changed position with zero WebSocket clients. Godot rejoined at T+78 s, showed the live plan and “Unload after docking,” and left Helm open and disarmed. The server was killed after its automatic checkpoint at T+498.1 s. Freeze recovery restored the executing plan, 450 kg in the hold, the pre-delivery balance, and no arrival card. Hesper hard-latched at T+1019.2 s. Chrome showed the named arrival, unloaded, displayed the 2,200 Cr Payday, and accepted the 250 kg crew-rations return load. Reopening the save confirmed 450 kg delivered, one custody receipt and one payout, and a reconciled ledger. |
+| Existing docked rejoin and payout replay | `tests.test_f02_atmosphere_and_payoff.TestF02AtmosphereAndPayoff` cases `test_mobile_rejoins_ceres_freight_at_the_delivery_berth` and `test_freight_payday_follows_settlement_once_across_reload` | **PASS** · Both targeted tests passed, including retry of the same delivery command across reload. |
+| Native UI regression | `godot --headless --rendering-method gl_compatibility --path cockpit --script res://tests/test_g03_mobile_pu_companion_ui.gd` | **PASS** · 69 assertions. |
+| Physical Android, APK and human play | Device OS background/resume and process recreation mid-leg, radio handover or ZeroTier, and touch playthrough | **NOT RUN** · Headless Godot exercised the mobile scene. No APK export or device run for this change. |
+
 ### Historical pre-handoff traces (reference only)
 
 - `build/approach-dev/summary.json` recorded an earlier dirty `a65e43c` graphical `--approach-only` run (`18,442` ticks, `finish_tick 11086`, `range 2.04 m`, `speed 0.0167 m/s`, `step_p99 0.177 ms`, `max_debt 10.25 ms`, `backlog_ticks 0`) prior to `9ecc29f`. Retained as diagnostic baseline only; not claimed for `9ecc29f`.
