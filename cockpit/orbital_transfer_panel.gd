@@ -148,9 +148,39 @@ var _last_synced_drive := ""
 var _drydock_standing_lbl: Label
 var _crew_maint_lbl: Label
 var _crew_practice_opt: OptionButton
+var _crew_sub_opt: OptionButton
 var _crew_inspect_btn: Button
 var _crew_prov_btn: Button
 var _crew_overhaul_btn: Button
+var _crew_order_act_btn: Button
+var _crew_roster_row: HFlowContainer
+var _crew_member_opt: OptionButton
+var _crew_member_act_btn: Button
+var _crew_roster_sig := ""
+var _crew_roster_actions: Array[Dictionary] = []
+var _active_maint_order_id := ""
+var _active_maint_order_status := ""
+var _company_ops_row: HFlowContainer
+var _co_name_edit: LineEdit
+var _co_found_btn: Button
+var _co_assign_btn: Button
+var _co_route_dst_opt: OptionButton
+var _co_route_comm_opt: OptionButton
+var _co_route_start_btn: Button
+var _co_route_toggle_btn: Button
+var _active_company_id := ""
+var _active_company_route_id := ""
+var _active_company_route_status := ""
+var _pax_ops_row: HFlowContainer
+var _pax_manifest_opt: OptionButton
+var _pax_primary_btn: Button
+var _pax_divert_btn: Button
+var _pax_cancel_btn: Button
+var _pax_sig := ""
+var _pax_items: Array[Dictionary] = []
+var _mission_pax_manifest_id := ""
+var _mission_pax_dest_sid := ""
+var _mission_pax_revision := 0
 var _loadout_refit_opt: OptionButton
 var _refit_loadout_btn: Button
 var _buy_hull_opt: OptionButton
@@ -2053,11 +2083,60 @@ func _ready() -> void:
 	_crew_prov_btn.text = "PROVISIONS"
 	_crew_prov_btn.pressed.connect(func() -> void: crew_ops_action_requested.emit({"action": "resupply_provisions"}))
 	cm_row.add_child(_crew_prov_btn)
+	_crew_sub_opt = OptionButton.new()
+	_crew_sub_opt.name = "CrewOverhaulSubsystemSelect"
+	_crew_sub_opt.add_item("Drive", 0)
+	_crew_sub_opt.set_item_metadata(0, "drive")
+	_crew_sub_opt.add_item("Reactor", 1)
+	_crew_sub_opt.set_item_metadata(1, "reactor")
+	_crew_sub_opt.add_item("RCS", 2)
+	_crew_sub_opt.set_item_metadata(2, "rcs")
+	_crew_sub_opt.add_item("Life Support", 3)
+	_crew_sub_opt.set_item_metadata(3, "life_support")
+	_crew_sub_opt.select(0)
+	cm_row.add_child(_crew_sub_opt)
 	_crew_overhaul_btn = Button.new()
-	_crew_overhaul_btn.text = "OVERHAUL DRIVE"
-	_crew_overhaul_btn.pressed.connect(func() -> void: crew_ops_action_requested.emit({"action": "start_maintenance", "subsystem": "drive"}))
+	_crew_overhaul_btn.text = "OVERHAUL"
+	_crew_overhaul_btn.pressed.connect(func() -> void:
+		var sidx := _crew_sub_opt.selected if _crew_sub_opt != null else 0
+		var sub_id := str(_crew_sub_opt.get_item_metadata(sidx)) if (_crew_sub_opt != null and sidx >= 0) else "drive"
+		crew_ops_action_requested.emit({"action": "start_maintenance", "subsystem": sub_id})
+	)
 	cm_row.add_child(_crew_overhaul_btn)
+	_crew_order_act_btn = Button.new()
+	_crew_order_act_btn.name = "CrewOrderActionBtn"
+	_crew_order_act_btn.text = "CANCEL WORK"
+	_crew_order_act_btn.visible = false
+	_crew_order_act_btn.pressed.connect(func() -> void:
+		if _active_maint_order_id.is_empty():
+			return
+		var act_m := "resume_maintenance" if _active_maint_order_status == "PAUSED" else "cancel_maintenance"
+		crew_ops_action_requested.emit({"action": act_m, "order_id": _active_maint_order_id})
+	)
+	cm_row.add_child(_crew_order_act_btn)
 	_market_group.add_child(cm_row)
+
+	_crew_roster_row = HFlowContainer.new()
+	_crew_roster_row.name = "CrewRosterActionRow"
+	_crew_roster_row.add_theme_constant_override("h_separation", 6)
+	_crew_roster_row.add_theme_constant_override("v_separation", 4)
+	_crew_member_opt = OptionButton.new()
+	_crew_member_opt.name = "CrewMemberActionSelect"
+	_crew_member_opt.custom_minimum_size = Vector2(220, 32)
+	_crew_member_opt.clip_text = true
+	_crew_member_opt.item_selected.connect(func(_idx: int) -> void: _sync_crew_member_btn())
+	_crew_roster_row.add_child(_crew_member_opt)
+	_crew_member_act_btn = Button.new()
+	_crew_member_act_btn.name = "CrewMemberActionBtn"
+	_crew_member_act_btn.text = "CREW ACTION"
+	_crew_member_act_btn.disabled = true
+	_crew_member_act_btn.pressed.connect(func() -> void:
+		var idx := _crew_member_opt.selected if _crew_member_opt != null else -1
+		if idx >= 0 and idx < _crew_roster_actions.size():
+			crew_ops_action_requested.emit(_crew_roster_actions[idx].get("payload", {}))
+	)
+	_crew_roster_row.add_child(_crew_member_act_btn)
+	_market_group.add_child(_crew_roster_row)
 
 	var loadout_row := HBoxContainer.new()
 	loadout_row.add_theme_constant_override("separation", 6)
@@ -2300,6 +2379,107 @@ func _ready() -> void:
 	_company_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_company_lbl.add_theme_color_override("font_color", Color("62f5a8"))
 	_market_group.add_child(_company_lbl)
+
+	_company_ops_row = HFlowContainer.new()
+	_company_ops_row.name = "PuCompanyOpsRow"
+	_company_ops_row.add_theme_constant_override("h_separation", 6)
+	_company_ops_row.add_theme_constant_override("v_separation", 4)
+	_co_name_edit = LineEdit.new()
+	_co_name_edit.name = "PuCompanyNameInput"
+	_co_name_edit.placeholder_text = "Ceres Belt Lines"
+	_co_name_edit.custom_minimum_size = Vector2(170, 32)
+	_company_ops_row.add_child(_co_name_edit)
+	_co_found_btn = Button.new()
+	_co_found_btn.name = "PuCompanyFoundBtn"
+	_co_found_btn.text = "FOUND COMPANY (2500 Cr)"
+	_co_found_btn.add_theme_color_override("font_color", Color("62f5a8"))
+	_co_found_btn.pressed.connect(func() -> void:
+		var nm := _co_name_edit.text.strip_edges() if _co_name_edit != null else ""
+		if nm.is_empty():
+			nm = "Ceres Belt Lines"
+		var cur_sid := str(_state.get("ship_id", ""))
+		var s_arr: Array = [cur_sid] if not cur_sid.is_empty() else []
+		company_action_requested.emit({"action": "create", "name": nm, "initial_capital_cr": 2500.0, "ship_ids": s_arr})
+	)
+	_company_ops_row.add_child(_co_found_btn)
+	_co_assign_btn = Button.new()
+	_co_assign_btn.name = "PuCompanyAssignShipBtn"
+	_co_assign_btn.text = "ASSIGN SHIP"
+	_co_assign_btn.visible = false
+	_co_assign_btn.pressed.connect(func() -> void:
+		var cur_sid := str(_state.get("ship_id", ""))
+		if not _active_company_id.is_empty() and not cur_sid.is_empty():
+			company_action_requested.emit({"company_id": _active_company_id, "action": "assign_ship", "ship_id": cur_sid})
+	)
+	_company_ops_row.add_child(_co_assign_btn)
+	_co_route_dst_opt = OptionButton.new()
+	_co_route_dst_opt.name = "PuCompanyRouteDestSelect"
+	_co_route_dst_opt.add_item("To: Ceres High Depot", 0)
+	_co_route_dst_opt.set_item_metadata(0, "ceres_high_depot")
+	_co_route_dst_opt.add_item("To: Ceres Low Depot", 1)
+	_co_route_dst_opt.set_item_metadata(1, "ceres_low_depot")
+	_co_route_dst_opt.add_item("To: Tycho Station", 2)
+	_co_route_dst_opt.set_item_metadata(2, "tycho_station")
+	_co_route_dst_opt.add_item("To: Hygiea Shipyard", 3)
+	_co_route_dst_opt.set_item_metadata(3, "hygiea_shipyard")
+	_co_route_dst_opt.visible = false
+	_company_ops_row.add_child(_co_route_dst_opt)
+	_co_route_comm_opt = OptionButton.new()
+	_co_route_comm_opt.name = "PuCompanyRouteCommSelect"
+	_co_route_comm_opt.add_item("Water Ice", 0)
+	_co_route_comm_opt.set_item_metadata(0, "water_ice_kg")
+	_co_route_comm_opt.add_item("Propellant", 1)
+	_co_route_comm_opt.set_item_metadata(1, "main_fuel_kg")
+	_co_route_comm_opt.add_item("Refined Ore", 2)
+	_co_route_comm_opt.set_item_metadata(2, "refined_ore_kg")
+	_co_route_comm_opt.add_item("Drive Spares", 3)
+	_co_route_comm_opt.set_item_metadata(3, "machine_parts_kg")
+	_co_route_comm_opt.visible = false
+	_company_ops_row.add_child(_co_route_comm_opt)
+	_co_route_start_btn = Button.new()
+	_co_route_start_btn.name = "PuCompanyRouteStartBtn"
+	_co_route_start_btn.text = "START ROUTE"
+	_co_route_start_btn.add_theme_color_override("font_color", Color("62f5a8"))
+	_co_route_start_btn.visible = false
+	_co_route_start_btn.pressed.connect(func() -> void:
+		if _active_company_id.is_empty():
+			return
+		var dst_i := _co_route_dst_opt.selected if _co_route_dst_opt != null else 0
+		var dst_s := str(_co_route_dst_opt.get_item_metadata(dst_i)) if dst_i >= 0 else "ceres_high_depot"
+		var dock_s := str(_state.get("docked_station_id", ""))
+		var src_s := dock_s if (not dock_s.is_empty() and dock_s != dst_s) else ("ceres_low_depot" if dst_s != "ceres_low_depot" else "ceres_high_depot")
+		var c_i := _co_route_comm_opt.selected if _co_route_comm_opt != null else 0
+		var c_id := str(_co_route_comm_opt.get_item_metadata(c_i)) if c_i >= 0 else "water_ice_kg"
+		var cos_arr: Array = Array(_state.get("companies", []))
+		var sids: Array = []
+		if not cos_arr.is_empty() and cos_arr[0] is Dictionary:
+			sids = Array((cos_arr[0] as Dictionary).get("ship_ids", []))
+		if sids.is_empty() and not str(_state.get("ship_id", "")).is_empty():
+			sids = [str(_state.get("ship_id", ""))]
+		company_action_requested.emit({
+			"company_id": _active_company_id,
+			"action": "create_route",
+			"source_station_id": src_s,
+			"dest_station_id": dst_s,
+			"commodity_id": c_id,
+			"amount_kg": 150.0,
+			"target_runs": 4,
+			"ship_ids": sids,
+		})
+	)
+	_company_ops_row.add_child(_co_route_start_btn)
+	_co_route_toggle_btn = Button.new()
+	_co_route_toggle_btn.name = "PuCompanyRouteToggleBtn"
+	_co_route_toggle_btn.text = "PAUSE ROUTE"
+	_co_route_toggle_btn.visible = false
+	_co_route_toggle_btn.pressed.connect(func() -> void:
+		if _active_company_id.is_empty() or _active_company_route_id.is_empty():
+			return
+		var act_r := "resume_route" if _active_company_route_status == "PAUSED" else "pause_route"
+		company_action_requested.emit({"company_id": _active_company_id, "action": act_r, "route_id": _active_company_route_id})
+	)
+	_company_ops_row.add_child(_co_route_toggle_btn)
+	_market_group.add_child(_company_ops_row)
 
 	_fleet_summary_lbl = Label.new()
 	_fleet_summary_lbl.name = "PuFleetSummaryLabel"
@@ -2562,6 +2742,66 @@ func _ready() -> void:
 	_pax_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_pax_lbl.add_theme_color_override("font_color", Color("9ff5c8"))
 	_market_group.add_child(_pax_lbl)
+
+	_pax_ops_row = HFlowContainer.new()
+	_pax_ops_row.name = "PuPassengerOpsRow"
+	_pax_ops_row.add_theme_constant_override("h_separation", 6)
+	_pax_ops_row.add_theme_constant_override("v_separation", 4)
+	_pax_manifest_opt = OptionButton.new()
+	_pax_manifest_opt.name = "PuPassengerManifestSelect"
+	_pax_manifest_opt.custom_minimum_size = Vector2(220, 32)
+	_pax_manifest_opt.clip_text = true
+	_pax_manifest_opt.item_selected.connect(func(_idx: int) -> void: _sync_pax_action_buttons())
+	_pax_ops_row.add_child(_pax_manifest_opt)
+	_pax_primary_btn = Button.new()
+	_pax_primary_btn.name = "PuPassengerPrimaryBtn"
+	_pax_primary_btn.text = "ACCEPT PAX"
+	_pax_primary_btn.add_theme_color_override("font_color", Color("62f5a8"))
+	_pax_primary_btn.disabled = true
+	_pax_primary_btn.pressed.connect(func() -> void:
+		var idx := _pax_manifest_opt.selected if _pax_manifest_opt != null else -1
+		if idx >= 0 and idx < _pax_items.size():
+			var it: Dictionary = _pax_items[idx]
+			var act_p := str(it.get("primary_action", ""))
+			if not act_p.is_empty():
+				passenger_action_requested.emit({
+					"action": act_p,
+					"manifest_id": str(it.get("manifest_id", "")),
+					"expected_revision": int(it.get("revision", 1)),
+				})
+	)
+	_pax_ops_row.add_child(_pax_primary_btn)
+	_pax_divert_btn = Button.new()
+	_pax_divert_btn.name = "PuPassengerDivertBtn"
+	_pax_divert_btn.text = "DIVERT HERE"
+	_pax_divert_btn.visible = false
+	_pax_divert_btn.pressed.connect(func() -> void:
+		var idx := _pax_manifest_opt.selected if _pax_manifest_opt != null else -1
+		if idx >= 0 and idx < _pax_items.size():
+			var it: Dictionary = _pax_items[idx]
+			passenger_action_requested.emit({
+				"action": "divert",
+				"manifest_id": str(it.get("manifest_id", "")),
+				"expected_revision": int(it.get("revision", 1)),
+			})
+	)
+	_pax_ops_row.add_child(_pax_divert_btn)
+	_pax_cancel_btn = Button.new()
+	_pax_cancel_btn.name = "PuPassengerCancelBtn"
+	_pax_cancel_btn.text = "CANCEL PAX"
+	_pax_cancel_btn.visible = false
+	_pax_cancel_btn.pressed.connect(func() -> void:
+		var idx := _pax_manifest_opt.selected if _pax_manifest_opt != null else -1
+		if idx >= 0 and idx < _pax_items.size():
+			var it: Dictionary = _pax_items[idx]
+			passenger_action_requested.emit({
+				"action": "cancel",
+				"manifest_id": str(it.get("manifest_id", "")),
+				"expected_revision": int(it.get("revision", 1)),
+			})
+	)
+	_pax_ops_row.add_child(_pax_cancel_btn)
+	_market_group.add_child(_pax_ops_row)
 
 	_cargo_progress_wrap = VBoxContainer.new()
 	_cargo_progress_wrap.name = "PuCargoTransferWrap"
@@ -2979,7 +3219,7 @@ func enable_mobile_decks() -> void:
 	_mobile_trade_projects_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_mobile_trade_projects_lbl.hide()
 	_add_mobile_deck(pages, "TRADE", [
-		_mobile_trade_projects_lbl, _mission_card_panel, _cargo_lbl, _pax_lbl, _cargo_progress_wrap, _ctr_scope_local_btn.get_parent(),
+		_mobile_trade_projects_lbl, _mission_card_panel, _cargo_lbl, _pax_lbl, _pax_ops_row, _cargo_progress_wrap, _ctr_scope_local_btn.get_parent(),
 		_contract_opt, _accept_ctr_btn.get_parent(), _contract_card_panel, _standing_opt.get_parent(),
 		_spot_toggle_btn, _spot_trade_box, _sol_arbitrage_lbl,
 	])
@@ -2987,12 +3227,13 @@ func enable_mobile_decks() -> void:
 	_mobile_vitals.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_add_mobile_deck(pages, "SERVICE", [
 		_mobile_vitals, _dock_lbl, _station_projects_lbl, _refuel_btn.get_parent(), _drive_refit_opt.get_parent(),
-		_crew_maint_lbl, _crew_practice_opt.get_parent(),
+		_loadout_refit_opt.get_parent(),
+		_crew_maint_lbl, _crew_practice_opt.get_parent(), _crew_roster_row,
 		_drydock_standing_lbl, _hangar_lbl, _refinery_progress_wrap,
 		_hangar_comm_opt.get_parent(), _refinery_recipe_opt.get_parent(),
 	])
 	_add_mobile_deck(pages, "CAREER", [
-		_career_lbl, _company_lbl, _career_opener_row, _payoff_row, _ship_select, _fleet_summary_lbl,
+		_career_lbl, _company_lbl, _company_ops_row, _career_opener_row, _payoff_row, _ship_select, _fleet_summary_lbl,
 		_fleet_toggle_btn, _fleet_overview_box, _story_arc_lbl, _story_arcs_toggle_btn,
 		_story_arcs_box, _charter_mode_opt.get_parent(),
 	])
@@ -3513,6 +3754,15 @@ func _on_mission_primary_pressed() -> void:
 		_apply_selected_contract_route()
 	elif _mission_action == "claim_story" and not _mission_story_arc_id.is_empty():
 		story_arc_claim_requested.emit(_mission_story_arc_id, _mission_story_choice_id)
+	elif _mission_action == "pax_board" and not _mission_pax_manifest_id.is_empty():
+		passenger_action_requested.emit({"action": "board", "manifest_id": _mission_pax_manifest_id, "expected_revision": _mission_pax_revision})
+	elif _mission_action == "pax_disembark" and not _mission_pax_manifest_id.is_empty():
+		passenger_action_requested.emit({"action": "disembark", "manifest_id": _mission_pax_manifest_id, "expected_revision": _mission_pax_revision})
+	elif _mission_action == "pax_plot" and not _mission_pax_dest_sid.is_empty():
+		_select_station_and_berth(_mission_pax_dest_sid, "")
+		if not _mobile_decks.is_empty():
+			mobile_deck_requested.emit("VOYAGE")
+		plan_compute_requested.emit(_mission_pax_dest_sid)
 	elif _mission_action == "open_story":
 		if not _mobile_decks.is_empty():
 			mobile_deck_requested.emit("CAREER")
@@ -3543,6 +3793,50 @@ func _refresh_active_mission_card() -> void:
 			break
 	if active_ctr.is_empty():
 		_mission_contract_id = ""
+		_mission_pax_manifest_id = ""
+		_mission_pax_dest_sid = ""
+		_mission_pax_revision = 0
+		var px_v: Variant = _state.get("passengers", {})
+		var px_acts: Array = Array((px_v as Dictionary).get("active_manifests", [])) if px_v is Dictionary else []
+		if not px_acts.is_empty() and px_acts[0] is Dictionary:
+			var pm: Dictionary = px_acts[0]
+			var p_st := str(pm.get("status", "")).to_upper()
+			var p_orig := str(pm.get("current_station_id", pm.get("origin_station_id", "")))
+			var p_dst := str(pm.get("dest_station_id", ""))
+			var p_cnt := int(pm.get("pax_count", 0))
+			var p_fare := float(pm.get("fare_cr", 0.0))
+			var p_mid := str(pm.get("manifest_id", ""))
+			var p_rev := int(pm.get("revision", 1))
+			_mission_pax_manifest_id = p_mid
+			_mission_pax_revision = p_rev
+			_mission_story_arc_id = ""
+			_mission_story_choice_id = ""
+			_mission_card_sb.border_color = Color(0.38, 0.96, 0.66, 0.85)
+			_mission_badge_lbl.text = "ACTIVE MISSION · PASSENGER ROTATION"
+			_mission_badge_lbl.add_theme_color_override("font_color", Color("62f5a8"))
+			_mission_cost_lbl.visible = true
+			_mission_cost_lbl.text = "%d PASSENGERS · +%.0f Cr" % [p_cnt, p_fare]
+			_mission_cost_lbl.add_theme_color_override("font_color", Color("9ff5c8"))
+			_mission_warn_lbl.visible = false
+			_mission_steps_box.visible = false
+			_mission_cancel_btn.visible = false
+			_mission_title_lbl.text = "%s: %s → %s [%s]" % [str(pm.get("title", "Passenger Service")), _pretty_station(p_orig), _pretty_station(p_dst), p_st]
+			_mission_primary_btn.disabled = false
+			if p_st == "ACCEPTED" and dock_st == p_orig:
+				_mission_action = "pax_board"
+				_mission_primary_btn.text = "BOARD %d PASSENGERS" % p_cnt
+			elif p_st == "ACCEPTED":
+				_mission_action = "pax_plot"
+				_mission_pax_dest_sid = p_orig
+				_mission_primary_btn.text = "PLOT COURSE TO BOARDING"
+			elif p_st == "BOARDED" and dock_st == p_dst:
+				_mission_action = "pax_disembark"
+				_mission_primary_btn.text = "DISEMBARK (+%.0f Cr)" % p_fare
+			else:
+				_mission_action = "pax_plot"
+				_mission_pax_dest_sid = p_dst
+				_mission_primary_btn.text = "PLOT COURSE TO %s" % _pretty_station(p_dst).to_upper()
+			return
 		var sa_v: Variant = _state.get("story_arcs", {})
 		var act_v: Variant = (sa_v as Dictionary).get("active_arc", {}) if sa_v is Dictionary else {}
 		if act_v is Dictionary and not (act_v as Dictionary).is_empty():
@@ -4596,6 +4890,7 @@ func _refresh_trade_controls() -> void:
 			]
 		else:
 			_company_lbl.text = "COMPANY · Independent Captain (found a transport line to pool fleet capital & routes)"
+	_refresh_company_controls()
 
 	if _pax_lbl != null:
 		var pxs_v: Variant = _state.get("passenger_summary", {})
@@ -4612,6 +4907,7 @@ func _refresh_trade_controls() -> void:
 			_pax_lbl.text = "PASSENGERS · %d/%d Berths · %s%s" % [b_n, cap_n, lead_txt, resc_txt]
 		else:
 			_pax_lbl.text = "PASSENGERS · 0/4 Berths · Scheduled rotations ready"
+	_refresh_passenger_controls()
 
 	var aev_v: Variant = _state.get("ambient_events", {})
 	if _ambient_events_lbl != null:
@@ -5406,6 +5702,255 @@ func set_orbital_snapshot(snapshot: Dictionary) -> void:
 				_crew_prov_btn.disabled = not docked_now
 			if _crew_overhaul_btn != null:
 				_crew_overhaul_btn.disabled = not docked_now
+	_refresh_crew_roster_controls()
+
+
+func _refresh_crew_roster_controls() -> void:
+	var docked_now := not str(_state.get("docked_station_id", "")).is_empty()
+	var co_v: Variant = _state.get("crew_ops", {})
+	var pool_v: Variant = _state.get("crew_pool", {})
+	var co_d: Dictionary = co_v if co_v is Dictionary else {}
+	var pool_d: Dictionary = pool_v if pool_v is Dictionary else {}
+	var wos: Array = Array(co_d.get("work_orders", []))
+	_active_maint_order_id = ""
+	_active_maint_order_status = ""
+	for wv in wos:
+		if wv is Dictionary:
+			var ws := str((wv as Dictionary).get("status", "")).to_upper()
+			if ws == "IN_PROGRESS" or ws == "PAUSED":
+				_active_maint_order_id = str((wv as Dictionary).get("order_id", ""))
+				_active_maint_order_status = ws
+				break
+	if _crew_order_act_btn != null:
+		_crew_order_act_btn.visible = not _active_maint_order_id.is_empty()
+		_crew_order_act_btn.text = "RESUME WORK" if _active_maint_order_status == "PAUSED" else "CANCEL WORK"
+		_crew_order_act_btn.disabled = (_active_maint_order_status == "PAUSED" and not docked_now)
+
+	if _crew_member_opt == null:
+		return
+	var acts: Array[Dictionary] = []
+	var sig_parts: PackedStringArray = []
+	for cmv in Array(co_d.get("crew", [])):
+		if cmv is Dictionary:
+			var cm: Dictionary = cmv
+			var cid := str(cm.get("crew_id", ""))
+			var nm := str(cm.get("name", "Crew"))
+			var role_s := _humanize_token(str(cm.get("role", "")))
+			var slot_s := str(cm.get("watch_slot", "ALPHA"))
+			var hlth := float(cm.get("health", 1.0))
+			var fat := float(cm.get("fatigue", 0.0))
+			if hlth < 0.95 or fat > 0.65:
+				var lbl := "Treat %s (%s · %.0f%% hp)" % [nm, role_s, hlth * 100.0]
+				acts.push_back({"label": lbl, "btn": "TREAT CREW", "payload": {"action": "treat_crew", "crew_id": cid}})
+				sig_parts.push_back("T:" + cid)
+			var next_slot := "ALPHA" if slot_s == "REST" else "REST"
+			var lbl_w := "%s (%s · %s -> %s)" % [nm, role_s, slot_s, next_slot]
+			acts.push_back({"label": lbl_w, "btn": "SET WATCH" if next_slot == "ALPHA" else "SEND REST", "payload": {"action": "set_watch", "crew_id": cid, "watch_slot": next_slot}})
+			sig_parts.push_back("W:" + cid + ":" + slot_s)
+	if docked_now:
+		for cnv in Array(pool_d.get("candidates", [])):
+			if cnv is Dictionary and bool((cnv as Dictionary).get("available", false)):
+				var cn: Dictionary = cnv
+				var cnd_id := str(cn.get("candidate_id", ""))
+				var lbl_h := "Hire %s (%s · %.0f Cr/d)" % [str(cn.get("name", "")), _humanize_token(str(cn.get("role", ""))), float(cn.get("daily_wage_cr", 0.0))]
+				acts.push_back({"label": lbl_h, "btn": "HIRE RELIEF", "payload": {"action": "hire_crew", "candidate_id": cnd_id}})
+				sig_parts.push_back("H:" + cnd_id)
+	var new_sig := "|".join(sig_parts)
+	if new_sig != _crew_roster_sig:
+		var prev_idx := _crew_member_opt.selected
+		_crew_roster_sig = new_sig
+		_crew_roster_actions = acts
+		_crew_member_opt.clear()
+		if acts.is_empty():
+			_crew_member_opt.add_item("Syncing crew roster & relief pool...", 0)
+		else:
+			for i in range(acts.size()):
+				_crew_member_opt.add_item(str(acts[i].get("label", "")), i)
+			_crew_member_opt.select(clampi(prev_idx, 0, acts.size() - 1))
+	else:
+		_crew_roster_actions = acts
+	_sync_crew_member_btn()
+
+
+func _sync_crew_member_btn() -> void:
+	if _crew_member_act_btn == null or _crew_member_opt == null:
+		return
+	var idx := _crew_member_opt.selected
+	if idx >= 0 and idx < _crew_roster_actions.size():
+		_crew_member_act_btn.text = str(_crew_roster_actions[idx].get("btn", "CREW ACTION"))
+		_crew_member_act_btn.disabled = false
+	else:
+		_crew_member_act_btn.text = "CREW ACTION"
+		_crew_member_act_btn.disabled = true
+
+
+func _refresh_company_controls() -> void:
+	if _company_ops_row == null:
+		return
+	var cos_arr: Array = Array(_state.get("companies", []))
+	var cur_sid := str(_state.get("ship_id", ""))
+	if cos_arr.is_empty() or not (cos_arr[0] is Dictionary):
+		_active_company_id = ""
+		_active_company_route_id = ""
+		_active_company_route_status = ""
+		if _co_name_edit != null:
+			_co_name_edit.visible = true
+		if _co_found_btn != null:
+			_co_found_btn.visible = true
+		if _co_assign_btn != null:
+			_co_assign_btn.visible = false
+		if _co_route_dst_opt != null:
+			_co_route_dst_opt.visible = false
+		if _co_route_comm_opt != null:
+			_co_route_comm_opt.visible = false
+		if _co_route_start_btn != null:
+			_co_route_start_btn.visible = false
+		if _co_route_toggle_btn != null:
+			_co_route_toggle_btn.visible = false
+		return
+
+	var co: Dictionary = cos_arr[0]
+	_active_company_id = str(co.get("company_id", ""))
+	var sids: Array = Array(co.get("ship_ids", []))
+	var rts: Array = Array(co.get("routes", []))
+	_active_company_route_id = ""
+	_active_company_route_status = ""
+	for rv in rts:
+		if rv is Dictionary:
+			var rs := str((rv as Dictionary).get("status", "")).to_upper()
+			if rs == "ACTIVE" or rs == "PAUSED":
+				_active_company_route_id = str((rv as Dictionary).get("route_id", ""))
+				_active_company_route_status = rs
+				break
+	if _co_name_edit != null:
+		_co_name_edit.visible = false
+	if _co_found_btn != null:
+		_co_found_btn.visible = false
+	if _co_assign_btn != null:
+		_co_assign_btn.visible = (not cur_sid.is_empty() and not (cur_sid in sids))
+	if _co_route_dst_opt != null:
+		_co_route_dst_opt.visible = not sids.is_empty()
+	if _co_route_comm_opt != null:
+		_co_route_comm_opt.visible = not sids.is_empty()
+	if _co_route_start_btn != null:
+		_co_route_start_btn.visible = not sids.is_empty()
+	if _co_route_toggle_btn != null:
+		_co_route_toggle_btn.visible = not _active_company_route_id.is_empty()
+		_co_route_toggle_btn.text = "RESUME ROUTE" if _active_company_route_status == "PAUSED" else "PAUSE ROUTE"
+
+
+func _refresh_passenger_controls() -> void:
+	if _pax_manifest_opt == null:
+		return
+	var px_v: Variant = _state.get("passengers", {})
+	var px: Dictionary = px_v if px_v is Dictionary else {}
+	var dock_st := str(_state.get("docked_station_id", ""))
+	var free_b := int(px.get("free_berths", 0))
+	var items: Array[Dictionary] = []
+	var sig_parts: PackedStringArray = []
+
+	for mv in Array(px.get("active_manifests", [])):
+		if mv is Dictionary:
+			var m: Dictionary = mv
+			var mid := str(m.get("manifest_id", ""))
+			var st := str(m.get("status", "")).to_upper()
+			var orig := str(m.get("current_station_id", m.get("origin_station_id", "")))
+			var dst := str(m.get("dest_station_id", ""))
+			var p_act := ""
+			var p_lbl := "IN TRANSIT"
+			if st == "ACCEPTED" and dock_st == orig:
+				p_act = "board"
+				p_lbl = "BOARD PAX"
+			elif st == "BOARDED" and dock_st == dst:
+				p_act = "disembark"
+				p_lbl = "DISEMBARK (+%.0f Cr)" % float(m.get("fare_cr", 0.0))
+			var can_divert := (st == "BOARDED" and not dock_st.is_empty() and dock_st != dst)
+			var can_cancel := (st == "ACCEPTED" or (st == "BOARDED" and not dock_st.is_empty()))
+			var row_lbl := "[%s] %s (%d pax -> %s)" % [st, str(m.get("title", "")), int(m.get("pax_count", 0)), _pretty_station(dst)]
+			items.push_back({
+				"manifest_id": mid,
+				"revision": int(m.get("revision", 1)),
+				"label": row_lbl,
+				"primary_action": p_act,
+				"primary_label": p_lbl,
+				"can_divert": can_divert,
+				"can_cancel": can_cancel,
+			})
+			sig_parts.push_back("A:%s:%s:%s" % [mid, st, dock_st])
+
+	for mv in Array(px.get("diverted_rescues", [])):
+		if mv is Dictionary:
+			var m: Dictionary = mv
+			var mid := str(m.get("manifest_id", ""))
+			var dst := str(m.get("dest_station_id", ""))
+			var div_st := str(m.get("diverted_station_id", ""))
+			var can_r := (dock_st == div_st and free_b >= int(m.get("pax_count", 1)))
+			items.push_back({
+				"manifest_id": mid,
+				"revision": int(m.get("revision", 1)),
+				"label": "[RESCUE] %s (%d pax @ %s -> %s)" % [str(m.get("title", "")), int(m.get("pax_count", 0)), _pretty_station(div_st), _pretty_station(dst)],
+				"primary_action": "rescue" if can_r else "",
+				"primary_label": "RESCUE BOARD" if can_r else "DOCK AT RESCUE BERTH",
+				"can_divert": false,
+				"can_cancel": false,
+			})
+			sig_parts.push_back("R:%s:%s" % [mid, str(can_r)])
+
+	for mv in Array(px.get("available_services", [])):
+		if mv is Dictionary:
+			var m: Dictionary = mv
+			var mid := str(m.get("manifest_id", ""))
+			var cnt := int(m.get("pax_count", 1))
+			var dst := str(m.get("dest_station_id", ""))
+			var fits := free_b >= cnt
+			items.push_back({
+				"manifest_id": mid,
+				"revision": int(m.get("revision", 1)),
+				"label": "[SCHEDULED] %s (%d pax -> %s · +%.0f Cr)" % [str(m.get("title", "")), cnt, _pretty_station(dst), float(m.get("fare_cr", 0.0))],
+				"primary_action": "accept" if fits else "",
+				"primary_label": "ACCEPT PAX" if fits else "NEED %d BERTHS" % cnt,
+				"can_divert": false,
+				"can_cancel": false,
+			})
+			sig_parts.push_back("S:%s:%s" % [mid, str(fits)])
+
+	var new_sig := "|".join(sig_parts)
+	if new_sig != _pax_sig:
+		var prev_idx := _pax_manifest_opt.selected
+		_pax_sig = new_sig
+		_pax_items = items
+		_pax_manifest_opt.clear()
+		if items.is_empty():
+			_pax_manifest_opt.add_item("Dock at a hub to view passenger rotations...", 0)
+		else:
+			for i in range(items.size()):
+				_pax_manifest_opt.add_item(str(items[i].get("label", "")), i)
+			_pax_manifest_opt.select(clampi(prev_idx, 0, items.size() - 1))
+	else:
+		_pax_items = items
+	_sync_pax_action_buttons()
+
+
+func _sync_pax_action_buttons() -> void:
+	if _pax_primary_btn == null or _pax_manifest_opt == null:
+		return
+	var idx := _pax_manifest_opt.selected
+	if idx < 0 or idx >= _pax_items.size():
+		_pax_primary_btn.text = "ACCEPT PAX"
+		_pax_primary_btn.disabled = true
+		if _pax_divert_btn != null:
+			_pax_divert_btn.visible = false
+		if _pax_cancel_btn != null:
+			_pax_cancel_btn.visible = false
+		return
+	var it: Dictionary = _pax_items[idx]
+	var act_p := str(it.get("primary_action", ""))
+	_pax_primary_btn.text = str(it.get("primary_label", "PASSENGERS"))
+	_pax_primary_btn.disabled = act_p.is_empty()
+	if _pax_divert_btn != null:
+		_pax_divert_btn.visible = bool(it.get("can_divert", false))
+	if _pax_cancel_btn != null:
+		_pax_cancel_btn.visible = bool(it.get("can_cancel", false))
 
 
 func _refresh_candidate_highlights() -> void:

@@ -744,6 +744,110 @@
       "get": {
         "summary": "Read public-station Sol Market Ticker, survival/stock shortages, and ranked conserved Arbitrage Trade Routes with optional body_id, commodity_id, and limit query filters (read-only; OBSERVER allowed; PU-37)"
       }
+    },
+    "/api/v2/ships/{id}/atmosphere": {
+      "get": {
+        "summary": "Read bounded in-memory Port Control/Belter radio chatter, Watch-Officer threshold/wear/provisions/rescue callouts, and pending PAYDAY/ARRIVAL/COMBAT_DEBRIEF payoff cards for a visible ship (F-02, ADR-157, ADR-167)"
+      }
+    },
+    "/api/v2/ships/{id}/atmosphere/ack": {
+      "post": {
+        "summary": "Dismiss/acknowledge a rendered payoff card on a visible ship (F-02, ADR-157)"
+      }
+    },
+    "/api/v2/ships/{id}/stealth": {
+      "get": {
+        "summary": "Read running-cold stealth profile (COLD/LOW/TORCH_HOT) and per-faction heat / port access status (CLEAR/WATCHLIST/DENIED; F-03, ADR-158)"
+      }
+    },
+    "/api/v2/factions/{faction_id}/amnesty": {
+      "post": {
+        "summary": "Pay zero-sum port amnesty fine to clear hostile faction heat and restore normal berth access (F-03, ADR-158)"
+      }
+    },
+    "/api/v2/career-opener": {
+      "get": {
+        "summary": "Read account 5-beat First-15-Minutes PU Career Opener progress and graduation bonus status (F-01, ADR-156)"
+      }
+    },
+    "/api/v2/career-opener/action": {
+      "post": {
+        "summary": "Dismiss, resume, or claim the zero-sum graduation bonus on the PU Career Opener (F-01, ADR-156)"
+      }
+    },
+    "/api/v2/uat/feedback": {
+      "get": {
+        "summary": "List Click-to-Pin UAT feedback reports stored in the local UAT inbox (UAT-01, ADR-149)"
+      },
+      "post": {
+        "summary": "Submit a Click-to-Pin UI feedback report with optional annotated element metadata and PNG screenshot (UAT-01, ADR-149)"
+      }
+    },
+    "/api/v2/uat/feedback/{feedback_id}/status": {
+      "post": {
+        "summary": "Admin-only update of a UAT feedback report status (UAT-01, ADR-149)"
+      }
+    },
+    "/api/v2/uat/checklist": {
+      "get": {
+        "summary": "Read the 14-step Guided UAT Checklist definition and live auto-detected step states (UAT-02, ADR-150)"
+      }
+    },
+    "/api/v2/uat/sessions": {
+      "get": {
+        "summary": "List saved Guided UAT session reports (UAT-02, ADR-150)"
+      },
+      "post": {
+        "summary": "Persist or export a Guided UAT session report in Markdown/JSON (UAT-02, ADR-150)"
+      }
+    },
+    "/api/v2/ships/{id}/crew-ops": {
+      "get": {
+        "summary": "Read named ship crew roster, watch assignments, fatigue/health, finite provisions/medical stocks, engineering practice, subsystem operational wear, and active dockyard maintenance work orders (Living Sol Phase 2, ADR-164)"
+      }
+    },
+    "/api/v2/ships/{id}/crew-ops/action": {
+      "post": {
+        "summary": "Execute idempotent crew or maintenance action: set_practice, inspect, resupply_provisions, start_maintenance, resume_maintenance, cancel_maintenance, hire_crew, dismiss_crew, set_watch, send_rest, treat_crew, or set_delegation (403 for OBSERVER, 409 on active subsystem overhaul lock; ADR-164)"
+      }
+    },
+    "/api/v2/stations/{id}/crew-pool": {
+      "get": {
+        "summary": "Inspect available relief civilian crew candidates stationed at a public port for docked hiring (Living Sol Phase 2, ADR-164)"
+      }
+    },
+    "/api/v2/companies": {
+      "get": {
+        "summary": "List shipping companies visible to the authenticated member account (strict member-only visibility; Living Sol Phase 3, ADR-165)"
+      },
+      "post": {
+        "summary": "Found a new zero-sum shipping company with initial working capital and optional initial fleet assignment (Living Sol Phase 3, ADR-165)"
+      }
+    },
+    "/api/v2/companies/{company_id}": {
+      "get": {
+        "summary": "Read member-scoped shipping company balance sheet, categorized double-entry P&L, books_reconciled status, shared company_storage, fleet assignments, active multi-vessel routes, and operational alerts (403 for non-members; ADR-165)"
+      }
+    },
+    "/api/v2/companies/{company_id}/action": {
+      "post": {
+        "summary": "Execute role-gated idempotent company action: contribute_capital, withdraw_capital, add_member, set_member_role, remove_member, assign_ship, unassign_ship, deposit_stock, withdraw_stock, start_route, pause_route, resume_route, cancel_route, or ack_alert (403 on insufficient role; ADR-165)"
+      }
+    },
+    "/api/v2/passengers/services": {
+      "get": {
+        "summary": "List public scheduled civilian passenger services, recurring Ceres crew rotations, and stranded DIVERTED rescue manifests (optional ?station_id= filter; Living Sol Phase 4, ADR-166)"
+      }
+    },
+    "/api/v2/ships/{id}/passengers": {
+      "get": {
+        "summary": "Read ship certified hab_berths, boarded/free berth counts, passenger wet mass, active passenger manifests, available local departures, stranded DIVERTED rescues, and destination station arrival logs (Living Sol Phase 4, ADR-166)"
+      }
+    },
+    "/api/v2/ships/{id}/passengers/action": {
+      "post": {
+        "summary": "Execute CAS-versioned idempotent passenger action: accept, board, disembark, divert, cancel, or rescue (enforces finite hab_berths 409, docked-only space-cancel guard, zero-sum wallet_pax_escrow, company PASSENGER_REVENUE routing, and station project labour boost; 403 for OBSERVER; ADR-166)"
+      }
     }
   }
 }

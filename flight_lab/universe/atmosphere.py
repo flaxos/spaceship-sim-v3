@@ -149,6 +149,34 @@ class CockpitAtmosphereFeed:
                     "level": "WARN",
                     "text": f"Hull integrity at {hull * 100.0:.0f}%. Plot drydock repair when clear.",
                 })
+            d_wear = float(getattr(eng, "drive_wear", 0.0) or 0.0)
+            if d_wear >= 0.45:
+                out.append({
+                    "id": "co_drive_wear",
+                    "officer": "ENGINEER",
+                    "level": "WARN",
+                    "text": f"Main drive wear at {d_wear * 100.0:.0f}% — thrust margin reduced. Schedule dockyard overhaul.",
+                })
+            water_kg = float(getattr(eng, "water_kg", 100.0) or 0.0)
+            food_kg = float(getattr(eng, "food_kg", 90.0) or 0.0)
+            if water_kg < 25.0 or food_kg < 20.0:
+                out.append({
+                    "id": "co_provisions",
+                    "officer": "CREW WATCH",
+                    "level": "WARN",
+                    "text": f"Provisions low (water {water_kg:.0f} kg, rations {food_kg:.0f} kg). Resupply at next berth.",
+                })
+        pax_dir = getattr(self.world, "passengers", None)
+        if pax_dir is not None:
+            div_m = next((m for m in pax_dir.manifests.values() if m.status == "DIVERTED"), None)
+            if div_m is not None:
+                st_lbl = str(div_m.diverted_station_id or "berth").replace("_", " ").title()
+                out.append({
+                    "id": f"co_pax_rescue_{div_m.manifest_id}",
+                    "officer": "PORT CONTROL",
+                    "level": "INFO",
+                    "text": f"{div_m.pax_count} diverted passengers awaiting rescue pickup at {st_lbl}.",
+                })
         aut = getattr(self.world, "autonomy", None)
         plan = aut.active_plan_for_ship(ship_id) if (aut is not None and hasattr(aut, "active_plan_for_ship")) else None
         if plan is not None:
