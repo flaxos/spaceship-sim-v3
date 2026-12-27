@@ -131,10 +131,15 @@ class StationDevelopmentClients(unittest.IsolatedAsyncioTestCase):
                 await browser.text("#puStationProjects", "Ceres High Cargo Gantry")
                 arrived = await load_and_fly(browser, CONTRACT, 300, HIGH)
                 balance = arrived["cargo_summary"]["wallet_balance_minor"]
-                await request("admin/clock", token=admin, body={"action": "set_rate", "rate_num": 16})
-                await native("deliver")
+                await request("admin/clock", token=admin, body={"action": "set_rate", "rate_num": 8})
+                await asyncio.gather(
+                    native("deliver"),
+                    browser.wait(
+                        "document.querySelector('#puPayoffMetrics')?.textContent.includes('3100.00 Cr')",
+                        "the 3,100 Cr payday during native unloading", timeout=25,
+                    ),
+                )
                 await browser.text("#puStationProjects", "50 kg/s (was 25 kg/s)")
-                await browser.text("#puPayoffMetrics", "3100.00 Cr")
                 paid = await wait_for_state(lambda s: s["cargo_summary"]["cargo_mass_kg"] == 0)
                 self.assertEqual(paid["cargo_summary"]["wallet_balance_minor"], balance + 310_000)
                 await load_and_fly(browser, RETURN_LOAD, 250, LOW)
