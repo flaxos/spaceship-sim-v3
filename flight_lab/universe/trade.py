@@ -379,6 +379,7 @@ class TransferJob:
     paid_minor: int = 0
     settlement_ref: str | None = None
     settle_partial: bool = False
+    wallet_id: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -757,6 +758,8 @@ class PhysicalTradeEngine:
         self.account_unlocks_fn: Callable[[str], list[str]] | None = None
         self.drydock_revision: int = 1
         self.hangar_storage: dict[tuple[str, str, str], int] = {}
+        self.company_storage: dict[tuple[str, str, str], int] = {}
+        self.company_reservations: dict[str, dict[str, Any]] = {}
         self.maintenance_reserved_minor: dict[tuple[str, str, str], int] = {}
         self.refinery_jobs: dict[str, RefineryJob] = {}
         self.hangar_revision: int = 1
@@ -3051,6 +3054,7 @@ class PhysicalTradeEngine:
         immediate: bool = False,
         settle_partial: bool = False,
         command_id: str | None = None,
+        payer_wallet_id: str | None = None,
     ) -> dict[str, Any]:
         act = str(action or "").lower()
         if act == "reserve_berth":
@@ -3229,7 +3233,8 @@ class PhysicalTradeEngine:
                 return self._store_command_result(principal_id, cid_k, dig, {"ok": False, "reason": "insufficient_ship_hold", "free_kg": self.ship_free_cargo_kg(ship_id)})
             price = self.unit_price_minor(st_id, comm)
             total_cost = (qty_m * price) // MINOR_PER_UNIT
-            buyer_wid = self.account_wallet_id(principal_id)
+            buyer_wid = str(payer_wallet_id) if payer_wallet_id else self.account_wallet_id(principal_id)
+            self.ensure_wallet(buyer_wid, initial_minor=0)
             if int(self.wallets[buyer_wid]["balance_minor"]) < total_cost:
                 return self._store_command_result(principal_id, cid_k, dig, {"ok": False, "reason": "insufficient_funds", "required_minor": total_cost})
 
@@ -3272,6 +3277,7 @@ class PhysicalTradeEngine:
                 command_id=command_id,
                 principal_id=str(principal_id),
                 last_epoch_ns=now_ns,
+                wallet_id=buyer_wid if payer_wallet_id else None,
             )
             self.transfer_jobs[job.transfer_id] = job
             self._track_job(job)
@@ -3281,7 +3287,7 @@ class PhysicalTradeEngine:
             self._dirty_sql = True
             if self.on_trade_mutated:
                 self.on_trade_mutated(ship_id, True)
-            return self._store_command_result(principal_id, cid_k, dig, {"ok": True, "transfer": job.to_dict(), "lot": lot.to_dict()})
+            return self._store_command_result(principal_id, cid_k, dig, {"ok": True, "transfer": job.to_dict(), "lot": lot.to_dict(), "total_minor": int(job.paid_minor)})
 
         if act == "sell":
             # Find spot-owned lot(s) aboard ship (contract_id is None), excluding quantities already queued
@@ -3348,6 +3354,7 @@ class PhysicalTradeEngine:
                 command_id=command_id,
                 principal_id=str(principal_id),
                 last_epoch_ns=now_ns,
+                wallet_id=str(payer_wallet_id) if payer_wallet_id else None,
             )
             self.transfer_jobs[job.transfer_id] = job
             if immediate:
@@ -3356,7 +3363,7 @@ class PhysicalTradeEngine:
             self._dirty_sql = True
             if self.on_trade_mutated:
                 self.on_trade_mutated(ship_id, True)
-            return self._store_command_result(principal_id, cid_k, dig, {"ok": True, "transfer": job.to_dict()})
+            return self._store_command_result(principal_id, cid_k, dig, {"ok": True, "transfer": job.to_dict(), "total_minor": int(job.paid_minor)})
 
         return self._store_command_result(principal_id, cid_k, dig, {"ok": False, "reason": f"unsupported_trade_action:{act}"})
 
@@ -3380,7 +3387,8 @@ class PhysicalTradeEngine:
                 new_cum_pay = ((job.moved_minor + delta) * job.unit_price_minor) // MINOR_PER_UNIT
                 inc_pay = max(0, new_cum_pay - job.paid_minor)
                 if inc_pay > 0:
-                    buyer_wid = self.account_wallet_id(job.principal_id or "acc_captain")
+                    buyer_wid = str(job.wallet_id) if job.wallet_id else self.account_wallet_id(job.principal_id or "acc_captain")
+                    self.ensure_wallet(buyer_wid, initial_minor=0)
                     st_wid = f"wallet_station_{job.station_id}"
                     self.ensure_wallet(st_wid)
                     sref = f"spot_buy:{self.universe_id}:{job.transfer_id}:m{job.movement_seq}"
@@ -3429,7 +3437,8 @@ class PhysicalTradeEngine:
                 new_cum_pay = ((job.moved_minor + delta) * job.unit_price_minor) // MINOR_PER_UNIT
                 inc_pay = max(0, new_cum_pay - job.paid_minor)
                 if inc_pay > 0:
-                    seller_wid = self.account_wallet_id(job.principal_id or "acc_captain")
+                    seller_wid = str(job.wallet_id) if job.wallet_id else self.account_wallet_id(job.principal_id or "acc_captain")
+                    self.ensure_wallet(seller_wid, initial_minor=0)
                     st_wid = f"wallet_station_{job.station_id}"
                     self.ensure_wallet(st_wid)
                     sref = f"spot_sell:{self.universe_id}:{job.transfer_id}:m{job.movement_seq}"
@@ -4395,15 +4404,19 @@ class PhysicalTradeEngine:
                 st_id = sorted(self.catalogue.stations.keys())[0]
 
         owner_id = self._ship_owner_account(sid, fallback=str(account_id))
+        caller_id = str(account_id)
+        is_owner_caller = caller_id == owner_id
+        # Strict privacy isolation (Phase 3 · ADR-165): never leak ship owner's private wallet or personal hangar to non-owner crew/observers!
+        scope_acct = owner_id if is_owner_caller else caller_id
         st_spec = self.catalogue.stations.get(st_id)
         st_fac = station_faction_id(st_id, self.catalogue)
-        stand_info = self.get_account_standing(owner_id).get(st_fac, {"points": 0, "tier": "NEUTRAL", "discount_pct": 0})
+        stand_info = self.get_account_standing(scope_acct).get(st_fac, {"points": 0, "tier": "NEUTRAL", "discount_pct": 0})
         disc_pct = int(stand_info.get("discount_pct", 0))
 
         hangar_by_cid: dict[str, int] = {}
         items: list[dict[str, Any]] = []
         for (s_k, o_k, cid), qty in sorted(self.hangar_storage.items()):
-            if s_k == st_id and o_k == owner_id and int(qty) > 0:
+            if s_k == st_id and o_k == scope_acct and int(qty) > 0:
                 sp = self.commodity_specs.get(cid)
                 if sp is None:
                     continue
@@ -4432,8 +4445,8 @@ class PhysicalTradeEngine:
                     "mass_kg": round(int(qty) * float(sp.kg_per_minor_unit), 2),
                 })
 
-        used_kg = self._hangar_used_kg(st_id, owner_id)
-        wal_id = self.account_wallet_id(owner_id)
+        used_kg = self._hangar_used_kg(st_id, scope_acct)
+        wal_id = self.account_wallet_id(scope_acct)
         wal_minor = int(self.wallets[wal_id]["balance_minor"])
 
         recipes_out: list[dict[str, Any]] = []
@@ -4453,7 +4466,7 @@ class PhysicalTradeEngine:
 
         jobs_matching = [
             j for j in self.refinery_jobs.values()
-            if j.station_id == st_id and j.owner_account_id == owner_id
+            if j.station_id == st_id and j.owner_account_id == scope_acct
         ]
         jobs_matching.sort(key=lambda j: (0 if j.status == "IN_PROGRESS" else 1, -int(j.started_ns), j.job_id))
         jobs_out = [j.to_dict(now_ns=t_ns) for j in jobs_matching[:10]]
@@ -4463,6 +4476,9 @@ class PhysicalTradeEngine:
             "ok": True,
             "ship_id": sid,
             "owner_account_id": owner_id,
+            "wallet_account_id": scope_acct,
+            "personal_scope": "owner" if is_owner_caller else "caller",
+            "owner_private_redacted": not is_owner_caller,
             "station_id": st_id,
             "station_name": st_spec.name if st_spec is not None else st_id,
             "docked": docked and (node.docked_station_id == st_id),
@@ -5461,6 +5477,7 @@ class PhysicalTradeEngine:
         ship_id: str,
         principal_id: str,
         request: dict[str, Any],
+        payer_wallet_id: str | None = None,
     ) -> dict[str, Any]:
         """Execute docked finite fuel/O2/repair service backed by unified inventory, payment & idempotency."""
         node = self.scheduler.nodes.get(str(ship_id))
@@ -5496,7 +5513,8 @@ class PhysicalTradeEngine:
             return f if (math.isfinite(f) and f > 0.0) else None
 
         now_ns = int(node.epoch_ns)
-        payer_wid = self.account_wallet_id(principal_id or "acc_captain")
+        payer_wid = str(payer_wallet_id) if payer_wallet_id else self.account_wallet_id(principal_id or "acc_captain")
+        self.ensure_wallet(payer_wid, initial_minor=0)
         st_wid = f"wallet_station_{sid}"
         self.ensure_wallet(st_wid)
 
@@ -6995,6 +7013,213 @@ class PhysicalTradeEngine:
             out.setdefault(eid, {})[cid] = round(slot.quantity_minor / float(MINOR_PER_UNIT), 6)
         return out
 
+    def company_available_stock_minor(self, station_id: str, company_id: str, commodity_id: str) -> int:
+        sid = str(station_id)
+        cid_co = str(company_id)
+        comm = str(commodity_id)
+        total = int(self.company_storage.get((sid, cid_co, comm), 0))
+        res_out = sum(
+            int(r.get("quantity_minor", 0))
+            for r in self.company_reservations.values()
+            if r.get("status") == "ACTIVE"
+            and r.get("direction") == "OUT"
+            and r.get("station_id") == sid
+            and r.get("company_id") == cid_co
+            and r.get("commodity_id") == comm
+        )
+        return max(0, total - res_out)
+
+    def reserve_company_stock(
+        self,
+        *,
+        res_id: str,
+        station_id: str,
+        company_id: str,
+        commodity_id: str,
+        quantity_minor: int,
+        ship_id: str,
+        route_id: str,
+        direction: str = "OUT",
+    ) -> tuple[bool, str | None]:
+        q = int(quantity_minor)
+        if q <= 0 or commodity_id not in self.commodity_specs:
+            return False, "invalid_reservation"
+        if direction == "OUT" and self.company_available_stock_minor(station_id, company_id, commodity_id) < q:
+            return False, "insufficient_company_stock"
+        self.company_reservations[str(res_id)] = {
+            "res_id": str(res_id),
+            "station_id": str(station_id),
+            "company_id": str(company_id),
+            "commodity_id": str(commodity_id),
+            "ship_id": str(ship_id),
+            "route_id": str(route_id),
+            "direction": str(direction).upper(),
+            "quantity_minor": q,
+            "status": "ACTIVE",
+        }
+        self._dirty_sql = True
+        return True, None
+
+    def consume_company_reservation(
+        self,
+        *,
+        res_id: str,
+        ship_id: str,
+        owner_account_id: str,
+        epoch_ns: int,
+    ) -> dict[str, Any]:
+        rec = self.company_reservations.get(str(res_id))
+        if rec is None or rec.get("status") != "ACTIVE":
+            return {"ok": False, "reason": "reservation_not_active"}
+        st_id = str(rec["station_id"])
+        co_id = str(rec["company_id"])
+        comm = str(rec["commodity_id"])
+        q = int(rec["quantity_minor"])
+        key = (st_id, co_id, comm)
+        cur = int(self.company_storage.get(key, 0))
+        if cur < q:
+            return {"ok": False, "reason": "insufficient_company_stock"}
+        spec = self.commodity_specs[comm]
+        if self.ship_free_cargo_kg(ship_id) + 1e-6 < q * spec.kg_per_minor_unit:
+            return {"ok": False, "reason": "insufficient_ship_hold"}
+        self.company_storage[key] = cur - q
+        if self.company_storage[key] <= 0:
+            self.company_storage.pop(key, None)
+        rec["status"] = "CONSUMED"
+        lot = CargoLot(
+            lot_id=f"lot_co_{uuid.uuid4().hex[:8]}",
+            commodity_id=comm,
+            quantity_minor=q,
+            custodian_entity_id=str(ship_id),
+            owner_account_id=str(owner_account_id),
+            status="HOLD",
+            created_ns=int(epoch_ns),
+            updated_ns=int(epoch_ns),
+        )
+        self.cargo_lots[lot.lot_id] = lot
+        self._track_lot(lot)
+        self.recompute_ship_cargo_mass(ship_id)
+        self._record_commodity_move(
+            movement_id=f"costk_out_{uuid.uuid4().hex[:10]}",
+            commodity_id=comm,
+            source_entity_id=f"company:{co_id}@{st_id}",
+            dest_entity_id=str(ship_id),
+            quantity_minor=q,
+            reason="company_stock_load",
+            epoch_ns=int(epoch_ns),
+        )
+        self._dirty_sql = True
+        return {"ok": True, "lot_id": lot.lot_id, "moved_kg": round(q * spec.kg_per_minor_unit, 2)}
+
+    def release_company_reservations_for_ship(self, ship_id: str, *, route_id: str | None = None) -> int:
+        sid = str(ship_id)
+        released = 0
+        for rec in self.company_reservations.values():
+            if rec.get("status") != "ACTIVE" or rec.get("ship_id") != sid:
+                continue
+            if route_id is not None and rec.get("route_id") != str(route_id):
+                continue
+            rec["status"] = "RELEASED"
+            released += 1
+        if released:
+            self._dirty_sql = True
+        return released
+
+    def transfer_ship_company_stock(
+        self,
+        *,
+        ship_id: str,
+        company_id: str,
+        commodity_id: str,
+        quantity_minor: int,
+        direction: str,
+        principal_id: str,
+        epoch_ns: int,
+    ) -> dict[str, Any]:
+        """Physically move conserved cargo between docked ship hold and shared company station stock."""
+        sid = str(ship_id)
+        node = self.scheduler.nodes.get(sid)
+        if node is None:
+            return {"ok": False, "reason": "unknown_ship", "http_status": 404}
+        if node.fidelity != "DOCKED" or not node.docked_station_id:
+            return {"ok": False, "reason": "must_be_docked", "http_status": 400}
+        st_id = str(node.docked_station_id)
+        co_id = str(company_id)
+        comm = str(commodity_id)
+        q = int(quantity_minor)
+        if comm not in self.commodity_specs or q <= 0:
+            return {"ok": False, "reason": "invalid_transfer", "http_status": 400}
+        spec = self.commodity_specs[comm]
+        key = (st_id, co_id, comm)
+
+        if direction.upper() == "DEPOSIT":
+            owned_lots = [
+                l for l in sorted(self.cargo_lots.values(), key=lambda x: x.lot_id)
+                if l.custodian_entity_id == sid and l.commodity_id == comm and l.contract_id is None and l.status == "HOLD" and l.quantity_minor > 0
+            ]
+            total_avail = sum(l.quantity_minor for l in owned_lots)
+            if total_avail < q:
+                return {"ok": False, "reason": "insufficient_ship_cargo", "aboard_minor": total_avail, "http_status": 400}
+            rem = q
+            for l in owned_lots:
+                take = min(rem, l.quantity_minor)
+                l.quantity_minor -= take
+                l.updated_ns = int(epoch_ns)
+                if l.quantity_minor <= 0:
+                    l.status = "DELIVERED"
+                rem -= take
+                if rem <= 0:
+                    break
+            self.company_storage[key] = int(self.company_storage.get(key, 0)) + q
+            self.recompute_ship_cargo_mass(sid)
+            self._record_commodity_move(
+                movement_id=f"costk_in_{uuid.uuid4().hex[:10]}",
+                commodity_id=comm,
+                source_entity_id=sid,
+                dest_entity_id=f"company:{co_id}@{st_id}",
+                quantity_minor=q,
+                reason="company_stock_deposit",
+                epoch_ns=int(epoch_ns),
+            )
+            self._dirty_sql = True
+            return {"ok": True, "direction": "DEPOSIT", "station_id": st_id, "commodity_id": comm, "moved_kg": round(q * spec.kg_per_minor_unit, 2)}
+
+        if direction.upper() == "WITHDRAW":
+            avail_m = self.company_available_stock_minor(st_id, co_id, comm)
+            if avail_m < q:
+                return {"ok": False, "reason": "insufficient_company_stock", "available_minor": avail_m, "http_status": 400}
+            if self.ship_free_cargo_kg(sid) + 1e-6 < q * spec.kg_per_minor_unit:
+                return {"ok": False, "reason": "insufficient_ship_hold", "http_status": 400}
+            self.company_storage[key] = int(self.company_storage.get(key, 0)) - q
+            if self.company_storage[key] <= 0:
+                self.company_storage.pop(key, None)
+            lot = CargoLot(
+                lot_id=f"lot_co_{uuid.uuid4().hex[:8]}",
+                commodity_id=comm,
+                quantity_minor=q,
+                custodian_entity_id=sid,
+                owner_account_id=str(principal_id),
+                status="HOLD",
+                created_ns=int(epoch_ns),
+                updated_ns=int(epoch_ns),
+            )
+            self.cargo_lots[lot.lot_id] = lot
+            self._track_lot(lot)
+            self.recompute_ship_cargo_mass(sid)
+            self._record_commodity_move(
+                movement_id=f"costk_wd_{uuid.uuid4().hex[:10]}",
+                commodity_id=comm,
+                source_entity_id=f"company:{co_id}@{st_id}",
+                dest_entity_id=sid,
+                quantity_minor=q,
+                reason="company_stock_withdraw",
+                epoch_ns=int(epoch_ns),
+            )
+            self._dirty_sql = True
+            return {"ok": True, "direction": "WITHDRAW", "station_id": st_id, "commodity_id": comm, "moved_kg": round(q * spec.kg_per_minor_unit, 2)}
+
+        return {"ok": False, "reason": f"invalid_direction:{direction}", "http_status": 400}
+
     def reserve_maintenance_parts(
         self,
         *,
@@ -7271,12 +7496,16 @@ class PhysicalTradeEngine:
             maint_res_now = sum(
                 int(qty) for (_oid, _sid, c), qty in self.maintenance_reserved_minor.items() if c == cid
             )
-            diff = (inv_now + ship_now + hangar_now + refining_now + maint_res_now) - expected_m
+            company_now = sum(
+                int(qty) for (_sid, _co, c), qty in self.company_storage.items() if c == cid
+            )
+            diff = (inv_now + ship_now + hangar_now + refining_now + maint_res_now + company_now) - expected_m
             if diff != 0:
                 comm_deltas[cid] = diff
         neg_hangar = [k for k, v in self.hangar_storage.items() if int(v) < 0]
+        neg_company = [k for k, v in self.company_storage.items() if int(v) < 0]
         neg_maint_res = [k for k, v in self.maintenance_reserved_minor.items() if int(v) < 0]
-        comm_ok = (len(comm_deltas) == 0) and (len(neg_hangar) == 0) and (len(neg_maint_res) == 0) and (self.phantom_replenishments == 0)
+        comm_ok = (len(comm_deltas) == 0) and (len(neg_hangar) == 0) and (len(neg_company) == 0) and (len(neg_maint_res) == 0) and (self.phantom_replenishments == 0)
         reserve_deltas: dict[str, int] = {}
         neg_reserves: list[str] = []
         for rkey, base_m in self.baseline_station_reserves_minor.items():
@@ -7794,6 +8023,7 @@ class PhysicalTradeEngine:
                     "remainder_minor": float(j.remainder_minor), "last_epoch_ns": int(j.last_epoch_ns),
                     "movement_seq": int(j.movement_seq), "paid_minor": int(j.paid_minor), "settlement_ref": j.settlement_ref,
                     "settle_partial": bool(j.settle_partial),
+                    "wallet_id": j.wallet_id,
                 }
                 for _, j in sorted(self.transfer_jobs.items())
             ],
@@ -7856,6 +8086,15 @@ class PhysicalTradeEngine:
                 {"station_id": s_id, "owner_account_id": o_id, "commodity_id": cid, "quantity_minor": int(qty)}
                 for (s_id, o_id, cid), qty in sorted(self.hangar_storage.items())
                 if int(qty) > 0
+            ],
+            "company_storage": [
+                {"station_id": s_id, "company_id": co_id, "commodity_id": cid, "quantity_minor": int(qty)}
+                for (s_id, co_id, cid), qty in sorted(self.company_storage.items())
+                if int(qty) > 0
+            ],
+            "company_reservations": [
+                dict(r) for _, r in sorted(self.company_reservations.items())
+                if r.get("status") == "ACTIVE"
             ],
             "maintenance_reserved_minor": [
                 {"order_id": oid, "station_id": s_id, "commodity_id": cid, "quantity_minor": int(qty)}
@@ -7979,6 +8218,7 @@ class PhysicalTradeEngine:
                 last_epoch_ns=int(j.get("last_epoch_ns", 0)), movement_seq=int(j.get("movement_seq", 0)),
                 paid_minor=int(j.get("paid_minor", 0)), settlement_ref=j.get("settlement_ref"),
                 settle_partial=bool(j.get("settle_partial", False)),
+                wallet_id=j.get("wallet_id"),
             )
             for j in saved.get("transfer_jobs", ())
         }
@@ -8048,6 +8288,15 @@ class PhysicalTradeEngine:
         for hitem in saved.get("hangar_storage", ()):
             if isinstance(hitem, dict) and int(hitem.get("quantity_minor", 0)) > 0:
                 self.hangar_storage[(str(hitem["station_id"]), str(hitem["owner_account_id"]), str(hitem["commodity_id"]))] = int(hitem["quantity_minor"])
+        self.company_storage = {}
+        for citem in saved.get("company_storage", ()):
+            if isinstance(citem, dict) and int(citem.get("quantity_minor", 0)) > 0:
+                self.company_storage[(str(citem["station_id"]), str(citem["company_id"]), str(citem["commodity_id"]))] = int(citem["quantity_minor"])
+        self.company_reservations = {
+            str(r["res_id"]): dict(r)
+            for r in saved.get("company_reservations", ())
+            if isinstance(r, dict) and r.get("res_id")
+        }
         self.maintenance_reserved_minor = {}
         for mitem in saved.get("maintenance_reserved_minor", ()):
             if isinstance(mitem, dict) and int(mitem.get("quantity_minor", 0)) > 0:

@@ -534,7 +534,8 @@ class CrewAndMaintenanceDirector:
             return []
         if t_ns <= self.last_step_ns:
             return []
-        dt_s = (t_ns - self.last_step_ns) / float(NS_PER_SECOND)
+        prev_ns = int(self.last_step_ns)
+        dt_s = (t_ns - prev_ns) / float(NS_PER_SECOND)
         self.last_step_ns = t_ns
         if dt_s <= 0.0:
             return []
@@ -552,7 +553,7 @@ class CrewAndMaintenanceDirector:
             node = self.world.scheduler.nodes[sid]
             if node.fidelity == "DESTROYED" or node.engineering.destroyed:
                 continue
-            roster = self.ensure_ship_roster(sid, now_ns=t_ns)
+            roster = self.ensure_ship_roster(sid, now_ns=prev_ns)
             eng = node.engineering
             docked = node.fidelity == "DOCKED" and bool(node.docked_station_id)
             souls = self.total_souls_aboard(sid)

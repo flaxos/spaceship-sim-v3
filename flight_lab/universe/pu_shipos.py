@@ -25,6 +25,7 @@ PU_SHIPOS_HELP_LINES: tuple[str, ...] = (
     "PU SHIPOS COMMANDS (identical seat RBAC & physics rules as 3D Bridge):",
     "  READ-ONLY: help | status | alerts | targets | comms | blackbox | crew | crewops | maint | belt | hangar | career | charter | industry | projects | pins | c2 | tether | drydock | standing",
     "  CREW/MAINT: crewops | maint | practice <conservative|balanced|overdrive> | inspect | overhaul <drive|reactor|rcs|life_support|hull_overhaul> | cancelmaint <order_id> | provisions | rest <crew_id>",
+    "  COMPANY:    company | company create <name> [capital_cr] | company assign [ship_id] | company route <src> <dst> <commodity> [kg] [runs]",
     "  CAREER:    career | pay <account_id> <cr> [memo] | charter [dest_st] [commodity] [shuttle|trade] [runs] | stopcharter",
     "  MINING:    belt | prospect [deposit_id] | mine [deposit_id] [kg]",
     "  HANGAR:    hangar | stash <commodity> [kg] | unstash <commodity> [kg] | pump <main_fuel_kg|rcs_fuel_kg|o2_kg> [kg]",
@@ -473,6 +474,28 @@ def _format_pu_projects(*, ship_id: str, world: Any, station_id: str = "") -> li
     return lines
 
 
+def _format_pu_company(*, account_id: str, world: Any) -> list[str]:
+    if not hasattr(world, "list_companies"):
+        return ["COMPANY: unavailable."]
+    info = world.list_companies(account_id=account_id)
+    cos = info.get("companies") or []
+    if not cos:
+        return ["COMPANY: Not a member of any shipping company (use `company create <name> [capital_cr]`)."]
+    lines: list[str] = []
+    for co in cos:
+        pnl = co.get("pnl") or {}
+        lines.append(
+            f"COMPANY [{co['company_id']}] {co['name']} ({co['your_role']}) · Capital {pnl.get('working_capital_cr', 0):.0f} Cr · "
+            f"Rev +{pnl.get('revenue_cr', 0):.0f} / Exp -{pnl.get('operating_expenses_cr', 0):.0f} / Net {pnl.get('net_operating_profit_cr', 0):+.0f} Cr · "
+            f"Fleet {len(co.get('ship_ids') or ())} · Reconciled={pnl.get('books_reconciled')}"
+        )
+        for rt in co.get("routes") or ():
+            lines.append(
+                f"  ROUTE [{rt['route_id']}] {rt['title']}: {rt['status']} · Runs {rt['runs_completed']}/{rt['target_runs']} ({rt['total_moved_kg']:.0f} kg) · Ships {len(rt.get('assignments') or ())}"
+            )
+    return lines
+
+
 def _format_pu_crew_ops(*, ship_id: str, world: Any) -> list[str]:
     if not hasattr(world, "get_ship_crew_ops"):
         return ["CREW & MAINTENANCE: unavailable."]
@@ -585,6 +608,28 @@ def _translate_to_pu_commands(raw_line: str) -> tuple[str, list[dict[str, Any]],
         if not args:
             return "error", [], "usage: rest <crew_id>"
         return "crew_ops", [{"action": "set_watch", "crew_id": args[0], "watch_slot": "REST"}], None
+    if cmd == "company":
+        if not args:
+            return "read", [{"read_kind": "company"}], None
+        sub_c = args[0].lower()
+        if sub_c == "create" and len(args) >= 2:
+            cap_v = 0.0
+            if len(args) >= 3:
+                try:
+                    cap_v = float(args[-1])
+                    nm = " ".join(args[1:-1])
+                except ValueError:
+                    nm = " ".join(args[1:])
+            else:
+                nm = args[1]
+            return "company_act", [{"action": "create", "name": nm, "initial_capital_cr": cap_v}], None
+        if sub_c == "assign":
+            return "company_act", [{"action": "assign_ship", "ship_id": args[1] if len(args) >= 2 else ""}], None
+        if sub_c == "route" and len(args) >= 4:
+            kg_v = float(args[4]) if len(args) >= 5 else 150.0
+            runs_v = int(args[5]) if len(args) >= 6 else 4
+            return "company_act", [{"action": "create_route", "source_station_id": args[1], "dest_station_id": args[2], "commodity_id": args[3], "amount_kg": kg_v, "target_runs": runs_v}], None
+        return "error", [], "usage: company | company create <name> [capital_cr] | company assign [ship_id] | company route <src> <dst> <commodity> [kg] [runs]"
     if cmd in ("events", "worldevents") and not args:
         return "read", [{"read_kind": "events"}], None
     if cmd in ("events", "worldevents") and args:
@@ -1129,6 +1174,8 @@ def execute_pu_shipos_line(
             return {"ok": True, "http_status": 200, "mode": "read", "lines": _format_pu_projects(ship_id=ship_id, world=world, station_id=str(cmds[0].get("station_id", "")))}
         if rk == "crewops":
             return {"ok": True, "http_status": 200, "mode": "read", "lines": _format_pu_crew_ops(ship_id=ship_id, world=world)}
+        if rk == "company":
+            return {"ok": True, "http_status": 200, "mode": "read", "lines": _format_pu_company(account_id=principal_id, world=world)}
         if rk == "c2":
             return {"ok": True, "http_status": 200, "mode": "read", "lines": _format_pu_c2(ship_id=ship_id, account_id=principal_id, world=world)}
         if rk == "tether":
@@ -1216,6 +1263,43 @@ def execute_pu_shipos_line(
             "result": res,
             "lines": [f"CRISIS LAUNCHED [{cr.get('kind')}]: {cr.get('title')} ({cr.get('reward_cr', 0):.0f} Cr Treasury Escrow)"],
         }
+
+    if mode == "company_act":
+        if not world.auth.can_command_ship(principal_id, ship_id):
+            return {"ok": False, "http_status": 403, "error": "forbidden_role", "reason": "observer_read_only", "lines": ["DENIED: observer is read-only."]}
+        p = dict(cmds[0])
+        act = str(p.get("action", ""))
+        if act == "create":
+            res = world.create_company(principal_id=principal_id, payload={"name": p.get("name"), "initial_capital_cr": p.get("initial_capital_cr", 0.0), "ship_ids": [ship_id], "command_id": command_id})
+            co = res.get("company") or {}
+            line = f"COMPANY FOUNDED [{co.get('company_id')}]: {co.get('name')}" if res.get("ok") else f"DENIED: {res.get('reason')}"
+            return {"ok": bool(res.get("ok")), "http_status": 200 if res.get("ok") else int(res.get("http_status", 400)), "mode": "exec", "result": res, "lines": [line]}
+        cos = world.list_companies(account_id=principal_id).get("companies") or []
+        if not cos:
+            return {"ok": False, "http_status": 400, "reason": "no_company", "lines": ["ERR: create a company first (`company create <name> [capital_cr]`)."]}
+        co_id = cos[0]["company_id"]
+        if act == "assign_ship":
+            target_s = str(p.get("ship_id") or ship_id)
+            res = world.company_action(co_id, principal_id=principal_id, payload={"action": "assign_ship", "ship_id": target_s, "command_id": command_id})
+            line = f"ASSIGNED {target_s} TO {co_id}" if res.get("ok") else f"DENIED: {res.get('reason')}"
+            return {"ok": bool(res.get("ok")), "http_status": 200 if res.get("ok") else int(res.get("http_status", 400)), "mode": "exec", "result": res, "lines": [line]}
+        res = world.company_action(
+            co_id,
+            principal_id=principal_id,
+            payload={
+                "action": "create_route",
+                "source_station_id": p["source_station_id"],
+                "dest_station_id": p["dest_station_id"],
+                "commodity_id": p["commodity_id"],
+                "amount_kg": p.get("amount_kg", 150.0),
+                "target_runs": p.get("target_runs", 4),
+                "ship_ids": cos[0].get("ship_ids") or [ship_id],
+                "command_id": command_id,
+            },
+        )
+        rt_d = res.get("route") or {}
+        line = f"COMPANY ROUTE LAUNCHED [{rt_d.get('route_id')}]: {rt_d.get('title')}" if res.get("ok") else f"DENIED: {res.get('reason')}"
+        return {"ok": bool(res.get("ok")), "http_status": 200 if res.get("ok") else int(res.get("http_status", 400)), "mode": "exec", "result": res, "lines": [line]}
 
     if mode == "crew_ops":
         if not world.auth.can_command_ship(principal_id, ship_id):

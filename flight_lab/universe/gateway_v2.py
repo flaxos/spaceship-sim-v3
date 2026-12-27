@@ -398,6 +398,11 @@ class PersistentApiGateway:
             cs_m = fn_crew_sum(ship_id)
             if cs_m:
                 sn["crew_maintenance_summary"] = cs_m
+        fn_co_sum = getattr(self.runtime, "_company_ship_summary_fn", None)
+        if fn_co_sum is not None:
+            co_m = fn_co_sum(ship_id, account_id)
+            if co_m:
+                sn["company_summary"] = co_m
         sn["pilot_summary"] = self._build_pilot_summary(ship_id, sn)
         return sn
 
@@ -816,6 +821,7 @@ class PersistentApiGateway:
             "pu_unified_v1_stations": True,
             "pu_living_industry": True,
             "pu_crew_maintenance": True,
+            "pu_company_logistics": True,
             "allowed_rates": [int(rn) for rn, rd in self.runtime.clock.allowed_rates if int(rd) == 1],
         }
 
@@ -2433,6 +2439,58 @@ class PersistentApiGateway:
             else:
                 mkt = {"ok": False, "reason": "trade_unavailable"}
             await self._send_json(writer, 200 if mkt.get("ok") else 404, mkt)
+            return
+
+        if parts == ["api", "v2", "companies"]:
+            if method == "GET":
+                fn_cl = getattr(self.runtime, "_companies_list_fn", None)
+                if fn_cl is None:
+                    await self._send_json(writer, 404, {"ok": False, "error": "companies_unavailable"})
+                    return
+                await self._send_json(writer, 200, fn_cl(account_id=principal.account_id))
+                return
+            if method == "POST":
+                if self.runtime.lifecycle not in ("READY", "RUNNING", "PAUSED"):
+                    await self._send_json(writer, 503, {"ok": False, "error": "universe_unavailable", "lifecycle": self.runtime.lifecycle})
+                    return
+                fn_cc = getattr(self.runtime, "_companies_create_fn", None)
+                if fn_cc is None:
+                    await self._send_json(writer, 404, {"ok": False, "error": "companies_unavailable"})
+                    return
+                body_cc = dict(data)
+                if not body_cc.get("command_id") and headers.get("idempotency-key"):
+                    body_cc["command_id"] = str(headers.get("idempotency-key"))
+                res_cc = fn_cc(principal_id=principal.account_id, payload=body_cc)
+                await self._send_json(writer, 200 if res_cc.get("ok") else int(res_cc.get("http_status", 400)), res_cc)
+                return
+            await self._send_json(writer, 405, {"error": "method_not_allowed"})
+            return
+
+        if len(parts) in (4, 5) and parts[:3] == ["api", "v2", "companies"]:
+            co_id = parts[3]
+            if len(parts) == 4 and method == "GET":
+                fn_cg = getattr(self.runtime, "_companies_get_fn", None)
+                if fn_cg is None:
+                    await self._send_json(writer, 404, {"ok": False, "error": "companies_unavailable"})
+                    return
+                res_cg = fn_cg(co_id, account_id=principal.account_id)
+                await self._send_json(writer, 200 if res_cg.get("ok") else int(res_cg.get("http_status", 400)), res_cg)
+                return
+            if len(parts) == 5 and parts[4] == "action" and method == "POST":
+                if self.runtime.lifecycle not in ("READY", "RUNNING", "PAUSED"):
+                    await self._send_json(writer, 503, {"ok": False, "error": "universe_unavailable", "lifecycle": self.runtime.lifecycle})
+                    return
+                fn_ca = getattr(self.runtime, "_companies_action_fn", None)
+                if fn_ca is None:
+                    await self._send_json(writer, 404, {"ok": False, "error": "companies_unavailable"})
+                    return
+                body_ca = dict(data)
+                if not body_ca.get("command_id") and headers.get("idempotency-key"):
+                    body_ca["command_id"] = str(headers.get("idempotency-key"))
+                res_ca = fn_ca(co_id, principal_id=principal.account_id, payload=body_ca)
+                await self._send_json(writer, 200 if res_ca.get("ok") else int(res_ca.get("http_status", 400)), res_ca)
+                return
+            await self._send_json(writer, 405, {"error": "method_not_allowed"})
             return
 
         if parts == ["api", "v2", "squadron"]:

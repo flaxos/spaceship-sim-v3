@@ -46,6 +46,7 @@ from .events_director import EVENTS_CONFIG_KEY, AmbientEventDirector
 from .mining import BeltMiningEngine
 from .atmosphere import CockpitAtmosphereFeed
 from .career_opener import CAREER_OPENER_CONFIG_KEY, CareerOpenerTracker
+from .company import COMPANY_CONFIG_KEY, CompanyLogisticsDirector
 from .crew_ops import CREW_OPS_CONFIG_KEY, CrewAndMaintenanceDirector
 from .stealth_and_consequences import compute_ship_stealth_profile
 from .story_arcs import STORY_ARCS_CONFIG_KEY, StoryArcDirector
@@ -399,6 +400,10 @@ class CeresPersistentWorld:
             world=self,
             on_mutated=self._on_crew_ops_mutated,
         )
+        self.companies = CompanyLogisticsDirector(
+            world=self,
+            on_mutated=self._on_companies_mutated,
+        )
         self.atmosphere = CockpitAtmosphereFeed(self)
         self.recovery = OutageRecoveryManager(
             store, runtime.universe_id, expected_catalogue_hash=catalogue.catalogue_hash
@@ -478,6 +483,13 @@ class CeresPersistentWorld:
         self.runtime._crew_ops_action_fn = self.ship_crew_ops_action
         self.runtime._crew_ops_summary_fn = self.crew_ops.ship_summary_compact
         self.runtime._station_crew_pool_fn = self.get_station_crew_pool
+        self.runtime._companies_list_fn = self.list_companies
+        self.runtime._companies_create_fn = self.create_company
+        self.runtime._companies_get_fn = self.get_company
+        self.runtime._companies_action_fn = self.company_action
+        self.runtime._company_ship_summary_fn = self.companies.ship_company_summary_compact
+        self.crew_ops.payer_wallet_fn = self.companies.ship_payer_wallet_id
+        self.crew_ops.expense_hook_fn = self.companies.record_ship_expense
         self.runtime._atmosphere_get_fn = self.get_ship_atmosphere
         self.runtime._atmosphere_ack_fn = self.ack_ship_payoff
         self.runtime._stealth_get_fn = self.get_ship_stealth
@@ -572,16 +584,24 @@ class CeresPersistentWorld:
             rt.config[CAREER_OPENER_CONFIG_KEY] = self.career_opener.export_state()
         if hasattr(self, "crew_ops"):
             rt.config[CREW_OPS_CONFIG_KEY] = self.crew_ops.export_state()
+        if hasattr(self, "companies"):
+            rt.config[COMPANY_CONFIG_KEY] = self.companies.export_state()
 
     def _on_plan_revoke(self, ship_id: str, account_id: str) -> None:
         self.autonomy.hold_plans_for_principal(ship_id, account_id, reason="grant_revoked")
+        now_ns = int(self.runtime.clock.sim_time_ns)
         if hasattr(self, "charters"):
-            self.charters.pause_ship_charter(ship_id, reason="grant_revoked", now_ns=int(self.runtime.clock.sim_time_ns))
+            self.charters.pause_ship_charter(ship_id, reason="grant_revoked", now_ns=now_ns)
+        if hasattr(self, "companies"):
+            self.companies.on_grant_revoked(ship_id, account_id, now_ns)
 
     def _on_urgent_cut(self, ship_id: str, principal_id: str, reason: str) -> None:
         self.autonomy.hard_cut(ship_id, principal_id, reason=reason)
+        now_ns = int(self.runtime.clock.sim_time_ns)
         if hasattr(self, "charters"):
-            self.charters.pause_ship_charter(ship_id, reason=f"hard_cut:{reason}", now_ns=int(self.runtime.clock.sim_time_ns))
+            self.charters.pause_ship_charter(ship_id, reason=f"hard_cut:{reason}", now_ns=now_ns)
+        if hasattr(self, "companies"):
+            self.companies.on_human_takeover(ship_id, principal_id, now_ns)
 
     def _on_seat_released(self, ship_id: str, _seat: str, _principal_id: str) -> None:
         self.autonomy.enforce_offline_permissions(ship_id)
@@ -981,8 +1001,12 @@ class CeresPersistentWorld:
 
     def _on_seat_claimed(self, ship_id: str, seat: str, principal_id: str) -> None:
         self.combat.on_human_seat_claimed(ship_id, seat)
-        if str(seat).lower() == "helm" and hasattr(self, "charters"):
-            self.charters.pause_ship_charter(ship_id, reason="human_helm_control", now_ns=int(self.runtime.clock.sim_time_ns))
+        if str(seat).lower() == "helm":
+            now_ns = int(self.runtime.clock.sim_time_ns)
+            if hasattr(self, "charters"):
+                self.charters.pause_ship_charter(ship_id, reason="human_helm_control", now_ns=now_ns)
+            if hasattr(self, "companies"):
+                self.companies.on_human_takeover(ship_id, principal_id, now_ns)
 
     def _on_command_action(
         self,
@@ -1546,6 +1570,39 @@ class CeresPersistentWorld:
         self.runtime.revision += 1
         self._persist_or_defer()
 
+    def _on_companies_mutated(self, ship_id: str | None = None) -> None:
+        if ship_id:
+            rec = self.runtime.registry.get(ship_id)
+            if rec is not None:
+                rec.revision += 1
+            self.sync_ship_actors_from_nodes([ship_id])
+        self.runtime.revision += 1
+        self._persist_or_defer()
+
+    def list_companies(self, *, account_id: str) -> dict[str, Any]:
+        self.materialize_all_nodes(int(self.runtime.clock.sim_time_ns))
+        return self.companies.list_companies_for_account(str(account_id))
+
+    def create_company(self, *, principal_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        self.materialize_all_nodes(int(self.runtime.clock.sim_time_ns))
+        return self.companies.create_company(
+            principal_id=str(principal_id),
+            name=str(payload.get("name", "")),
+            initial_capital_cr=float(payload.get("initial_capital_cr", 0.0) or 0.0),
+            ship_ids=list(payload.get("ship_ids") or ()),
+            command_id=str(payload.get("command_id")) if payload.get("command_id") else None,
+        )
+
+    def get_company(self, company_id: str, *, account_id: str) -> dict[str, Any]:
+        self.materialize_all_nodes(int(self.runtime.clock.sim_time_ns))
+        return self.companies.build_company_view(str(company_id), account_id=str(account_id))
+
+    def company_action(self, company_id: str, *, principal_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        self.materialize_all_nodes(int(self.runtime.clock.sim_time_ns))
+        return self.companies.handle_company_action(
+            company_id=str(company_id), principal_id=str(principal_id), payload=dict(payload or {})
+        )
+
     def _on_ship_undocked(self, ship_id: str, station_id: str, berth_id: str, epoch_ns: int) -> None:
         self.trade.on_undocked(ship_id, station_id, berth_id, epoch_ns)
         if hasattr(self, "crew_ops"):
@@ -2037,6 +2094,8 @@ class CeresPersistentWorld:
         actor.assist.phase = "RENDEZVOUS_SLEW"
         if hasattr(self, "charters"):
             self.charters.pause_ship_charter(sid, reason="human_helm_control", now_ns=int(self.runtime.clock.sim_time_ns))
+        if hasattr(self, "companies"):
+            self.companies.on_human_takeover(sid, str(principal_id), int(self.runtime.clock.sim_time_ns))
 
         ev = self.runtime._record_event(
             kind="pu_rendezvous_engaged",
@@ -2666,6 +2725,8 @@ class CeresPersistentWorld:
             self.comms.cancel_hails_from_source(ship_id, epoch_ns, reason=reason)
         if hasattr(self, "logistics") and hasattr(self.logistics, "on_ship_destroyed"):
             self.logistics.on_ship_destroyed(ship_id, epoch_ns, reason, runtime=self.runtime)
+        if hasattr(self, "companies"):
+            self.companies.on_ship_destroyed(ship_id, epoch_ns, reason)
         if hasattr(self, "crises"):
             killer_aid = None
             att_sid = None
@@ -2777,6 +2838,11 @@ class CeresPersistentWorld:
             saved_crew = new_rt.config.get(CREW_OPS_CONFIG_KEY)
             if isinstance(saved_crew, dict):
                 self.crew_ops.restore_state(saved_crew)
+        if hasattr(self, "companies"):
+            self.companies.world = self
+            saved_co = new_rt.config.get(COMPANY_CONFIG_KEY)
+            if isinstance(saved_co, dict):
+                self.companies.restore_state(saved_co)
         self._bind_callbacks()
         self.sync_ship_actors_from_nodes()
 
@@ -3338,6 +3404,14 @@ class CeresPersistentWorld:
                         priority=18,
                         entity_id=cro_ev.get("ship_id"),
                         payload=cro_ev,
+                    ))
+            if hasattr(self, "companies") and (not use_lazy or ((commit_tick % 60) == 0)):
+                for co_ev in self.companies.advance_to(commit_ns):
+                    all_events.append(self.runtime._record_event(
+                        kind=str(co_ev.get("kind", "pu_company_event")),
+                        priority=19,
+                        entity_id=co_ev.get("ship_id") or co_ev.get("company_id"),
+                        payload=co_ev,
                     ))
             clk.advance_to_tick(commit_tick)
             now_ns = int(clk.sim_time_ns)
@@ -4455,6 +4529,10 @@ class CeresPersistentWorld:
             world=self,
             on_mutated=self._on_crew_ops_mutated,
         )
+        self.companies = CompanyLogisticsDirector(
+            world=self,
+            on_mutated=self._on_companies_mutated,
+        )
         if hasattr(self, "atmosphere"):
             self.atmosphere.reset()
         else:
@@ -4800,6 +4878,9 @@ def open_ceres_universe(
         saved_crew = rt.config.get(CREW_OPS_CONFIG_KEY)
         if isinstance(saved_crew, dict):
             world.crew_ops.restore_state(saved_crew)
+        saved_comp = rt.config.get(COMPANY_CONFIG_KEY)
+        if isinstance(saved_comp, dict):
+            world.companies.restore_state(saved_comp)
         return world
     except Exception:
         store.close()

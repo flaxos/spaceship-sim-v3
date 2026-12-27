@@ -349,7 +349,7 @@ class FleetCharterDirector:
             self.trade.request_service(
                 ship_id=ch.ship_id,
                 principal_id=ch.owner_account_id,
-                request={"service": "refuel_main", "amount": need},
+                request={"service": "refuel_main", "amount_kg": need},
             )
 
     def _dispatch_flight(self, ch: FleetCharter, target_station_id: str, now_ns: int) -> tuple[bool, str | None]:

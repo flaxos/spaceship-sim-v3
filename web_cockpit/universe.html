@@ -1985,6 +1985,58 @@
                 <div id="puCareerReceiptsList" class="mono" style="font-size:11px;color:#c9d6ed;">No recent activity yet.</div>
               </div>
             </details>
+            <details id="puCompanyDetails" class="expanse-details" data-pu-decks="fleet" data-pu-tier="advanced" style="margin-bottom:10px;">
+              <summary id="puCompanySummary">Transport Company &amp; Fleet Logistics</summary>
+              <div class="details-body">
+                <div id="puCompanyReadout" class="mono" role="status" aria-live="polite" style="font-size:11px;color:#8de4dd;margin-bottom:8px;">COMPANY: Independent Captain (found a transport line to pool capital, fleet stock &amp; multi-ship routes)</div>
+                <form id="puCompanyCreateForm" aria-labelledby="puCompanyCreateLegend" style="margin-bottom:8px;max-width:100%;">
+                  <fieldset style="border:1px solid rgba(141,228,221,0.22);border-radius:6px;padding:6px 8px;margin:0;min-inline-size:0;max-width:100%;box-sizing:border-box;">
+                    <legend id="puCompanyCreateLegend" class="mono" style="font-size:11px;color:#8de4dd;padding:0 4px;">Found Transport Company</legend>
+                    <div class="pu-input-row" style="flex-wrap:wrap;gap:6px;">
+                      <label for="puCoNameInput" style="font-size:11px;color:#8de4dd;">NAME:</label>
+                      <input id="puCoNameInput" name="company_name" class="pu-input mono" style="min-width:0;flex:1 1 130px;max-width:100%;" type="text" maxlength="60" placeholder="Ceres Belt Lines" required>
+                      <label for="puCoCapInput" style="font-size:11px;color:#8de4dd;">CAPITAL (Cr):</label>
+                      <input id="puCoCapInput" name="initial_capital_cr" class="pu-input mono" style="width:92px;min-width:0;max-width:100%;" type="number" min="0" max="10000000" step="100" value="2500">
+                      <button id="puCoCreateBtn" class="btn green" type="submit">FOUND COMPANY</button>
+                      <button id="puCoAssignShipBtn" class="btn teal" type="button" hidden>ASSIGN ACTIVE SHIP</button>
+                    </div>
+                  </fieldset>
+                </form>
+                <form id="puCompanyRouteForm" aria-labelledby="puCompanyRouteLegend" style="margin-bottom:8px;max-width:100%;" hidden>
+                  <fieldset style="border:1px solid rgba(141,228,221,0.22);border-radius:6px;padding:6px 8px;margin:0;min-inline-size:0;max-width:100%;box-sizing:border-box;">
+                    <legend id="puCompanyRouteLegend" class="mono" style="font-size:11px;color:#8de4dd;padding:0 4px;">Dispatch Fleet Supply Route</legend>
+                    <div class="pu-input-row" style="flex-wrap:wrap;gap:6px;">
+                      <label for="puCoRouteSrc" style="font-size:11px;color:#8de4dd;">FROM:</label>
+                      <select id="puCoRouteSrc" name="source_station_id" class="pu-input mono" style="min-width:0;flex:1 1 120px;max-width:100%;">
+                        <option value="ceres_low_depot">Ceres Low Depot</option>
+                        <option value="ceres_high_depot">Ceres High Depot</option>
+                        <option value="hygiea_shipyard">Hygiea Shipyard</option>
+                        <option value="tycho_station">Tycho Station</option>
+                      </select>
+                      <label for="puCoRouteDst" style="font-size:11px;color:#8de4dd;">TO:</label>
+                      <select id="puCoRouteDst" name="dest_station_id" class="pu-input mono" style="min-width:0;flex:1 1 120px;max-width:100%;">
+                        <option value="ceres_high_depot">Ceres High Depot</option>
+                        <option value="ceres_low_depot">Ceres Low Depot</option>
+                        <option value="tycho_station">Tycho Station</option>
+                        <option value="hygiea_shipyard">Hygiea Shipyard</option>
+                      </select>
+                      <label for="puCoRouteComm" style="font-size:11px;color:#8de4dd;">CARGO:</label>
+                      <select id="puCoRouteComm" name="commodity_id" class="pu-input mono" style="min-width:0;flex:1 1 120px;max-width:100%;">
+                        <option value="water_ice_kg">Raw Water Ice</option>
+                        <option value="main_fuel_kg">Main Reaction Propellant</option>
+                        <option value="refined_ore_kg">Refined Structural Alloy</option>
+                        <option value="machine_parts_kg">Precision Drive Spares</option>
+                      </select>
+                      <label for="puCoRouteKg" style="font-size:11px;color:#8de4dd;">KG:</label>
+                      <input id="puCoRouteKg" name="amount_kg" class="pu-input mono" style="width:68px;min-width:0;max-width:100%;" type="number" min="10" max="5000" step="10" value="150">
+                      <button id="puCoRouteStartBtn" class="btn green" type="submit">START FLEET ROUTE</button>
+                    </div>
+                  </fieldset>
+                </form>
+                <div id="puCompanyRoutesList" class="mono" style="font-size:11px;color:#b8d7ee;margin-bottom:6px;">No active company routes.</div>
+                <div id="puCompanyAlertsList" class="mono" style="font-size:11px;color:#ffd0a6;">No fleet alerts.</div>
+              </div>
+            </details>
             <details id="puEventsDetails" class="expanse-details" data-pu-decks="fleet" data-pu-tier="advanced" style="margin-bottom:10px;">
               <summary id="puEventsSummary">World Events Director</summary>
               <div class="details-body">

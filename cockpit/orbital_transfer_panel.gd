@@ -14,6 +14,7 @@ signal plan_approve_requested(plan_id: String, candidate_hash: String)
 signal plan_action_requested(action: String)
 signal station_service_requested(service: String)
 signal crew_ops_action_requested(payload: Dictionary)
+signal company_action_requested(payload: Dictionary)
 signal clock_rate_requested(rate: int)
 signal recovery_preview_requested(mode: String)
 signal recovery_commit_requested
@@ -168,6 +169,7 @@ var _refinery_recipe_ids: Array[String] = []
 var _active_refinery_job_id := ""
 var _hangar_sig := ""
 var _career_lbl: Label
+var _company_lbl: Label
 var _charter_mode_opt: OptionButton
 var _charter_start_btn: Button
 var _charter_stop_btn: Button
@@ -2290,6 +2292,13 @@ func _ready() -> void:
 	_career_lbl.add_theme_color_override("font_color", Color("8de4dd"))
 	_market_group.add_child(_career_lbl)
 
+	_company_lbl = Label.new()
+	_company_lbl.name = "PuCompanySummaryLabel"
+	_company_lbl.text = "COMPANY · Independent Captain (found a transport line in Fleet Logistics)"
+	_company_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_company_lbl.add_theme_color_override("font_color", Color("62f5a8"))
+	_market_group.add_child(_company_lbl)
+
 	_fleet_summary_lbl = Label.new()
 	_fleet_summary_lbl.name = "PuFleetSummaryLabel"
 	_fleet_summary_lbl.text = "MY FLEET · Connecting..."
@@ -2974,7 +2983,7 @@ func enable_mobile_decks() -> void:
 		_hangar_comm_opt.get_parent(), _refinery_recipe_opt.get_parent(),
 	])
 	_add_mobile_deck(pages, "CAREER", [
-		_career_lbl, _career_opener_row, _payoff_row, _ship_select, _fleet_summary_lbl,
+		_career_lbl, _company_lbl, _career_opener_row, _payoff_row, _ship_select, _fleet_summary_lbl,
 		_fleet_toggle_btn, _fleet_overview_box, _story_arc_lbl, _story_arcs_toggle_btn,
 		_story_arcs_box, _charter_mode_opt.get_parent(),
 	])
@@ -4562,6 +4571,22 @@ func _refresh_trade_controls() -> void:
 				int(ch_obj.get("max_runs", 5)),
 			]
 		_career_lbl.text = "CAREER · %s (Score %d · Net %+.0f Cr · Mined %.0fkg) · CHARTER: %s" % [rank_s, score_i, net_cr, mined_kg, ch_txt]
+
+	if _company_lbl != null:
+		var cos_v: Variant = _state.get("company_summary", {})
+		if cos_v is Dictionary and not (cos_v as Dictionary).is_empty():
+			var cosd: Dictionary = cos_v
+			_company_lbl.text = "COMPANY · %s (%s) · Capital %.0f Cr · Net %+.0f Cr · Fleet %d · Active Routes %d · Alerts %d" % [
+				str(cosd.get("name", "Transport Line")),
+				str(cosd.get("your_role", "MEMBER")),
+				float(cosd.get("working_capital_cr", 0.0)),
+				float(cosd.get("net_operating_profit_cr", 0.0)),
+				int(cosd.get("fleet_size", 0)),
+				int(cosd.get("active_routes", 0)),
+				int(cosd.get("alert_count", 0)),
+			]
+		else:
+			_company_lbl.text = "COMPANY · Independent Captain (found a transport line to pool fleet capital & routes)"
 
 	var aev_v: Variant = _state.get("ambient_events", {})
 	if _ambient_events_lbl != null:
