@@ -23,7 +23,8 @@ from .bridge_view import build_bridge_view
 
 PU_SHIPOS_HELP_LINES: tuple[str, ...] = (
     "PU SHIPOS COMMANDS (identical seat RBAC & physics rules as 3D Bridge):",
-    "  READ-ONLY: help | status | alerts | targets | comms | blackbox | crew | belt | hangar | career | charter | industry | projects | pins | c2 | tether | drydock | standing",
+    "  READ-ONLY: help | status | alerts | targets | comms | blackbox | crew | crewops | maint | belt | hangar | career | charter | industry | projects | pins | c2 | tether | drydock | standing",
+    "  CREW/MAINT: crewops | maint | practice <conservative|balanced|overdrive> | inspect | overhaul <drive|reactor|rcs|life_support|hull_overhaul> | cancelmaint <order_id> | provisions | rest <crew_id>",
     "  CAREER:    career | pay <account_id> <cr> [memo] | charter [dest_st] [commodity] [shuttle|trade] [runs] | stopcharter",
     "  MINING:    belt | prospect [deposit_id] | mine [deposit_id] [kg]",
     "  HANGAR:    hangar | stash <commodity> [kg] | unstash <commodity> [kg] | pump <main_fuel_kg|rcs_fuel_kg|o2_kg> [kg]",
@@ -472,6 +473,33 @@ def _format_pu_projects(*, ship_id: str, world: Any, station_id: str = "") -> li
     return lines
 
 
+def _format_pu_crew_ops(*, ship_id: str, world: Any) -> list[str]:
+    if not hasattr(world, "get_ship_crew_ops"):
+        return ["CREW & MAINTENANCE: unavailable."]
+    st = world.get_ship_crew_ops(ship_id)
+    if not st.get("ok"):
+        return [f"CREW & MAINTENANCE: {st.get('reason', 'unavailable')}"]
+    prov = st["provisions"]
+    w = st["wear"]
+    pay = st["payroll"]
+    lines = [
+        f"CREW & MAINTENANCE ({ship_id}) · PRACTICE {st['engineering_practice']} · SOULS {st['souls_aboard']} · PAYROLL {pay['daily_wage_cr']:.0f} Cr/day",
+        f"  PROVISIONS: Water {prov['water_kg']:.0f}/{prov['water_cap_kg']:.0f} kg ({prov['days_water_remaining']:.1f}d) · Rations {prov['food_kg']:.0f}/{prov['food_cap_kg']:.0f} kg ({prov['days_food_remaining']:.1f}d) · Med {prov['medical_kg']:.0f} kg",
+        f"  WEAR: Drive {w['drive']*100:.0f}% · Reactor {w['reactor']*100:.0f}% · RCS {w['rcs']*100:.0f}% · Life Support {w['life_support']*100:.0f}% · Hours {w['operating_hours']:.1f}h",
+    ]
+    for cm in st.get("crew") or ():
+        tasks_s = ",".join(cm.get("delegated_tasks") or ()) or "none"
+        lines.append(
+            f"  CREW [{cm['crew_id']}] {cm['name']} ({cm['role']}, skill {cm['skill']:.2f}) · Watch {cm['watch_slot']} ({cm['status']}) · Fatigue {cm['fatigue']*100:.0f}% · Health {cm['health']*100:.0f}% · Tasks: {tasks_s}"
+        )
+    for wo in st.get("work_orders") or ():
+        if wo["status"] in ("IN_PROGRESS", "PAUSED"):
+            lines.append(
+                f"  ORDER [{wo['order_id']}] {wo['subsystem_label']} @ {wo['station_id']}: {wo['status']} {wo['progress_pct']:.0f}% (owner {wo['created_by_account_id']})"
+            )
+    return lines
+
+
 def _required_seat_for_pu_cmd(cmd: dict[str, Any]) -> str | None:
     kind = str(cmd.get("type", "")).lower()
     if kind in ("arm", "input", "cut", "undock", "dock", "assist", "abort_assist", "tether"):
@@ -535,6 +563,28 @@ def _translate_to_pu_commands(raw_line: str) -> tuple[str, list[dict[str, Any]],
         return "read", [{"read_kind": "industry", "station_id": args[0] if args else ""}], None
     if cmd in ("projects", "project", "expansion"):
         return "read", [{"read_kind": "projects", "station_id": args[0] if args else ""}], None
+    if cmd in ("crewops", "maint", "maintenance", "watches"):
+        return "read", [{"read_kind": "crewops"}], None
+    if cmd == "practice":
+        if not args:
+            return "error", [], "usage: practice <conservative|balanced|overdrive>"
+        return "crew_ops", [{"action": "set_practice", "practice": args[0].upper()}], None
+    if cmd == "inspect":
+        return "crew_ops", [{"action": "inspect"}], None
+    if cmd == "provisions":
+        return "crew_ops", [{"action": "resupply_provisions"}], None
+    if cmd == "overhaul":
+        if not args:
+            return "error", [], "usage: overhaul <drive|reactor|rcs|life_support|hull_overhaul>"
+        return "crew_ops", [{"action": "start_maintenance", "subsystem": args[0].lower()}], None
+    if cmd == "cancelmaint":
+        if not args:
+            return "error", [], "usage: cancelmaint <order_id>"
+        return "crew_ops", [{"action": "cancel_maintenance", "order_id": args[0]}], None
+    if cmd == "rest":
+        if not args:
+            return "error", [], "usage: rest <crew_id>"
+        return "crew_ops", [{"action": "set_watch", "crew_id": args[0], "watch_slot": "REST"}], None
     if cmd in ("events", "worldevents") and not args:
         return "read", [{"read_kind": "events"}], None
     if cmd in ("events", "worldevents") and args:
@@ -1077,6 +1127,8 @@ def execute_pu_shipos_line(
             return {"ok": True, "http_status": 200, "mode": "read", "lines": _format_pu_industry(ship_id=ship_id, world=world, station_id=str(cmds[0].get("station_id", "")))}
         if rk == "projects":
             return {"ok": True, "http_status": 200, "mode": "read", "lines": _format_pu_projects(ship_id=ship_id, world=world, station_id=str(cmds[0].get("station_id", "")))}
+        if rk == "crewops":
+            return {"ok": True, "http_status": 200, "mode": "read", "lines": _format_pu_crew_ops(ship_id=ship_id, world=world)}
         if rk == "c2":
             return {"ok": True, "http_status": 200, "mode": "read", "lines": _format_pu_c2(ship_id=ship_id, account_id=principal_id, world=world)}
         if rk == "tether":
@@ -1164,6 +1216,33 @@ def execute_pu_shipos_line(
             "result": res,
             "lines": [f"CRISIS LAUNCHED [{cr.get('kind')}]: {cr.get('title')} ({cr.get('reward_cr', 0):.0f} Cr Treasury Escrow)"],
         }
+
+    if mode == "crew_ops":
+        if not world.auth.can_command_ship(principal_id, ship_id):
+            return {"ok": False, "http_status": 403, "error": "forbidden_role", "reason": "observer_read_only", "lines": ["DENIED: observer is read-only."]}
+        p = dict(cmds[0])
+        if command_id:
+            p["command_id"] = command_id
+        res = world.ship_crew_ops_action(ship_id, principal_id=principal_id, payload=p)
+        if not res.get("ok"):
+            rsn = str(res.get("reason", "crew_ops_denied"))
+            return {"ok": False, "http_status": int(res.get("http_status", 400)), "reason": rsn, "lines": [f"DENIED ({p.get('action')}): {rsn}"]}
+        act = str(p.get("action", ""))
+        if act == "set_practice":
+            msg = f"ENGINEERING PRACTICE: {res.get('engineering_practice')}"
+        elif act == "inspect":
+            msg = "INSPECTION COMPLETE: " + " | ".join(res.get("findings") or ("Nominal",))
+        elif act == "resupply_provisions":
+            msg = f"PROVISIONS RESUPPLIED ({float(res.get('cost_cr', 0.0)):.0f} Cr)"
+        elif act == "start_maintenance":
+            wo = res.get("work_order") or {}
+            msg = f"MAINTENANCE STARTED [{wo.get('order_id')}]: {wo.get('subsystem_label')} ({float(wo.get('required_work_s', 0))/60.0:.0f} min)"
+        elif act == "cancel_maintenance":
+            wo = res.get("work_order") or {}
+            msg = f"MAINTENANCE CANCELLED [{wo.get('order_id')}]: reserved spares returned to station"
+        else:
+            msg = f"CREW ACTION APPLIED: {act}"
+        return {"ok": True, "http_status": 200, "mode": "exec", "result": res, "lines": [msg]}
 
     if mode == "story_act":
         if not world.auth.can_command_ship(principal_id, ship_id):

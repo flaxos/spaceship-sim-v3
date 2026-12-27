@@ -579,6 +579,8 @@ func _ready() -> void:
 		)
 		if op.has_signal("advance_milestone_requested"):
 			op.advance_milestone_requested.connect(func(ms: String) -> void: _pu_client.advance_to_milestone(ms))
+		if op.has_signal("crew_ops_action_requested"):
+			op.crew_ops_action_requested.connect(func(p: Dictionary) -> void: _pu_client.crew_ops_action(p))
 		if op.has_signal("drive_refit_requested"):
 			op.drive_refit_requested.connect(func(drv: String) -> void: _pu_client.refit_drive(drv))
 		if op.has_signal("loadout_refit_requested"):

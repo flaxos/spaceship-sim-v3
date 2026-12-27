@@ -13,6 +13,7 @@ signal candidate_selected(plan_id: String)
 signal plan_approve_requested(plan_id: String, candidate_hash: String)
 signal plan_action_requested(action: String)
 signal station_service_requested(service: String)
+signal crew_ops_action_requested(payload: Dictionary)
 signal clock_rate_requested(rate: int)
 signal recovery_preview_requested(mode: String)
 signal recovery_commit_requested
@@ -143,6 +144,11 @@ var _refit_drive_btn: Button
 var _drive_profile_ids: Array[String] = ["epstein_torch", "fusion_torch", "ceres_courier_ntr"]
 var _last_synced_drive := ""
 var _drydock_standing_lbl: Label
+var _crew_maint_lbl: Label
+var _crew_practice_opt: OptionButton
+var _crew_inspect_btn: Button
+var _crew_prov_btn: Button
+var _crew_overhaul_btn: Button
 var _loadout_refit_opt: OptionButton
 var _refit_loadout_btn: Button
 var _buy_hull_opt: OptionButton
@@ -2012,6 +2018,43 @@ func _ready() -> void:
 	_drydock_standing_lbl.add_theme_color_override("font_color", Color("8de4dd"))
 	_market_group.add_child(_drydock_standing_lbl)
 
+	_crew_maint_lbl = Label.new()
+	_crew_maint_lbl.name = "CrewMaintenanceLabel"
+	_crew_maint_lbl.text = "CREW & MAINTENANCE · Balanced practice · Provisions nominal · No active overhauls"
+	_crew_maint_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_crew_maint_lbl.add_theme_color_override("font_color", Color("b8d7ee"))
+	_market_group.add_child(_crew_maint_lbl)
+
+	var cm_row := HFlowContainer.new()
+	cm_row.add_theme_constant_override("h_separation", 6)
+	cm_row.add_theme_constant_override("v_separation", 4)
+	_crew_practice_opt = OptionButton.new()
+	_crew_practice_opt.add_item("Practice: Conservative", 0)
+	_crew_practice_opt.set_item_metadata(0, "CONSERVATIVE")
+	_crew_practice_opt.add_item("Practice: Balanced", 1)
+	_crew_practice_opt.set_item_metadata(1, "BALANCED")
+	_crew_practice_opt.add_item("Practice: Overdrive", 2)
+	_crew_practice_opt.set_item_metadata(2, "OVERDRIVE")
+	_crew_practice_opt.select(1)
+	_crew_practice_opt.item_selected.connect(func(idx: int) -> void:
+		var pr := str(_crew_practice_opt.get_item_metadata(idx))
+		crew_ops_action_requested.emit({"action": "set_practice", "practice": pr})
+	)
+	cm_row.add_child(_crew_practice_opt)
+	_crew_inspect_btn = Button.new()
+	_crew_inspect_btn.text = "INSPECT"
+	_crew_inspect_btn.pressed.connect(func() -> void: crew_ops_action_requested.emit({"action": "inspect"}))
+	cm_row.add_child(_crew_inspect_btn)
+	_crew_prov_btn = Button.new()
+	_crew_prov_btn.text = "PROVISIONS"
+	_crew_prov_btn.pressed.connect(func() -> void: crew_ops_action_requested.emit({"action": "resupply_provisions"}))
+	cm_row.add_child(_crew_prov_btn)
+	_crew_overhaul_btn = Button.new()
+	_crew_overhaul_btn.text = "OVERHAUL DRIVE"
+	_crew_overhaul_btn.pressed.connect(func() -> void: crew_ops_action_requested.emit({"action": "start_maintenance", "subsystem": "drive"}))
+	cm_row.add_child(_crew_overhaul_btn)
+	_market_group.add_child(cm_row)
+
 	var loadout_row := HBoxContainer.new()
 	loadout_row.add_theme_constant_override("separation", 6)
 	_market_group.add_child(loadout_row)
@@ -2926,6 +2969,7 @@ func enable_mobile_decks() -> void:
 	_mobile_vitals.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_add_mobile_deck(pages, "SERVICE", [
 		_mobile_vitals, _dock_lbl, _station_projects_lbl, _refuel_btn.get_parent(), _drive_refit_opt.get_parent(),
+		_crew_maint_lbl, _crew_practice_opt.get_parent(),
 		_drydock_standing_lbl, _hangar_lbl, _refinery_progress_wrap,
 		_hangar_comm_opt.get_parent(), _refinery_recipe_opt.get_parent(),
 	])
@@ -5289,6 +5333,29 @@ func set_orbital_snapshot(snapshot: Dictionary) -> void:
 				float(_state.get("temp_k", 0.0)), 100.0 * float(_state.get("hull_integrity", 0.0)),
 			]
 		)
+	if _crew_maint_lbl != null:
+		var cm_s: Dictionary = _state.get("crew_maintenance_summary", {}) if _state.get("crew_maintenance_summary") is Dictionary else {}
+		if not cm_s.is_empty():
+			var prac_s := str(cm_s.get("practice", "BALANCED"))
+			var ord_arr: Array = Array(cm_s.get("active_orders", []))
+			var ord_txt := "No active overhauls"
+			if not ord_arr.is_empty() and ord_arr[0] is Dictionary:
+				var o0: Dictionary = ord_arr[0]
+				ord_txt = "Overhaul %s (%s %.0f%%)" % [_humanize_token(str(o0.get("subsystem", ""))), str(o0.get("status", "")), float(o0.get("progress_pct", 0.0))]
+			_crew_maint_lbl.text = "CREW & MAINT · Souls %d · Fatigue %.0f%% · %s · Drive Wear %.0f%% · Water %.0f kg · Rations %.0f kg · %s" % [
+				int(cm_s.get("souls_aboard", 1)),
+				100.0 * float(cm_s.get("max_fatigue", 0.0)),
+				_humanize_token(prac_s),
+				100.0 * float(cm_s.get("drive_wear", 0.0)),
+				float(cm_s.get("water_kg", 0.0)),
+				float(cm_s.get("food_kg", 0.0)),
+				ord_txt,
+			]
+			var docked_now := not str(_state.get("docked_station_id", "")).is_empty()
+			if _crew_prov_btn != null:
+				_crew_prov_btn.disabled = not docked_now
+			if _crew_overhaul_btn != null:
+				_crew_overhaul_btn.disabled = not docked_now
 
 
 func _refresh_candidate_highlights() -> void:

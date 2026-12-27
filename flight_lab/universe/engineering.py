@@ -54,8 +54,20 @@ class ShipEngineeringState:
     o2_consumption_kg_s: float = 0.00003   # ~2.6 kg/day for 3-person crew
     o2_leak_kg_s: float = 0.0              # >0 when hull breached -> genuine offline depletion!
     water_kg: float = 120.0
+    water_cap_kg: float = 150.0
     food_kg: float = 90.0
+    food_cap_kg: float = 120.0
+    medical_kg: float = 20.0
+    medical_cap_kg: float = 30.0
     wear: float = 0.0
+    drive_wear: float = 0.0
+    reactor_wear: float = 0.0
+    rcs_wear: float = 0.0
+    life_support_wear: float = 0.0
+    operating_hours: float = 0.0
+    thermal_stress_hours: float = 0.0
+    high_g_hours: float = 0.0
+    engineering_practice: str = "BALANCED"  # CONSERVATIVE | BALANCED | OVERDRIVE
     hull_integrity: float = 1.0
     thermal_tripped: bool = False
     cooldown_s: float = 0.0
@@ -116,8 +128,20 @@ class ShipEngineeringState:
             "o2_consumption_kg_s": self.o2_consumption_kg_s,
             "o2_leak_kg_s": self.o2_leak_kg_s,
             "water_kg": self.water_kg,
+            "water_cap_kg": self.water_cap_kg,
             "food_kg": self.food_kg,
+            "food_cap_kg": self.food_cap_kg,
+            "medical_kg": self.medical_kg,
+            "medical_cap_kg": self.medical_cap_kg,
             "wear": self.wear,
+            "drive_wear": round(float(self.drive_wear), 6),
+            "reactor_wear": round(float(self.reactor_wear), 6),
+            "rcs_wear": round(float(self.rcs_wear), 6),
+            "life_support_wear": round(float(self.life_support_wear), 6),
+            "operating_hours": round(float(self.operating_hours), 4),
+            "thermal_stress_hours": round(float(self.thermal_stress_hours), 4),
+            "high_g_hours": round(float(self.high_g_hours), 4),
+            "engineering_practice": str(self.engineering_practice),
             "hull_integrity": self.hull_integrity,
             "thermal_tripped": self.thermal_tripped,
             "cooldown_s": self.cooldown_s,
@@ -246,7 +270,10 @@ def advance_engineering_interval(
                 mass_kg=state.total_mass_kg,
                 thermal_derate=state.thermal_derate(),
             )
-            f_deliv = min(eff_req_thrust, f_cap)
+            practice = str(getattr(state, "engineering_practice", "BALANCED")).upper()
+            practice_cap_mult = 0.78 if practice == "CONSERVATIVE" else 1.0
+            wear_eff_mult = 1.0 - 0.30 * max(0.0, float(getattr(state, "drive_wear", 0.0)) - 0.35)
+            f_deliv = min(eff_req_thrust, f_cap * practice_cap_mult * max(0.55, wear_eff_mult))
             if enforce_crew_g_limit and state.g_loc_active:
                 f_gloc_cap = max(0.0, state.total_mass_kg * max(0.1, float(state.max_safe_g)) * G0_MPS2 * 0.25)
                 f_deliv = min(f_deliv, f_gloc_cap)
@@ -357,13 +384,46 @@ def advance_engineering_interval(
                 state.life_support_depleted = True
                 events.append({"kind": "life_support_o2_depleted"})
 
-        # Mild wear accumulation under sustained thrust
+        # Operational wear derived from operating hours, engineering practice, thermal stress & high-G duty (Phase 2 · ADR-164)
+        practice_u = str(getattr(state, "engineering_practice", "BALANCED")).upper()
+        practice_wear_mult = 0.45 if practice_u == "CONSERVATIVE" else (2.35 if practice_u == "OVERDRIVE" else 1.0)
+        h_hours = h / 3_600.0
+        state.operating_hours = float(getattr(state, "operating_hours", 0.0)) + h_hours
+        accel_g_step = (f_deliv / max(1.0, state.total_mass_kg)) / G0_MPS2
+        hot_margin = max(0.0, float(state.temp_k) - (float(state.t_warn_k) - 180.0))
+        thermal_mult = 1.0 + (3.2 * hot_margin / 200.0) + (0.45 if not state.radiator_deployed and f_deliv > 0.0 else 0.0)
+        if hot_margin > 20.0:
+            state.thermal_stress_hours = float(getattr(state, "thermal_stress_hours", 0.0)) + h_hours
+        if accel_g_step > 1.25:
+            state.high_g_hours = float(getattr(state, "high_g_hours", 0.0)) + h_hours
+        g_wear_mult = 1.0 + max(0.0, accel_g_step - 1.0) * 0.55
         if f_deliv > 0.0 and profile is not None:
-            state.wear = min(1.0, state.wear + (h / max(1.0, profile.max_continuous_burn_s)) * 0.002)
+            thrust_frac = min(1.5, f_deliv / max(1.0, float(profile.max_thrust_n)))
+            burn_frac = h / max(1.0, float(profile.max_continuous_burn_s))
+            d_drive = burn_frac * 0.018 * (0.5 + 0.5 * thrust_frac) * practice_wear_mult * thermal_mult * g_wear_mult
+            d_reactor = burn_frac * 0.010 * practice_wear_mult * thermal_mult
+            state.drive_wear = min(1.0, float(getattr(state, "drive_wear", 0.0)) + d_drive)
+            state.reactor_wear = min(1.0, float(getattr(state, "reactor_wear", 0.0)) + d_reactor)
+        if f_rcs > 0.0:
+            state.rcs_wear = min(1.0, float(getattr(state, "rcs_wear", 0.0)) + (h / 3_600.0) * 0.012 * practice_wear_mult)
+        ls_leak_mult = 2.5 if float(state.o2_leak_kg_s) > 1e-6 else 1.0
+        state.life_support_wear = min(1.0, float(getattr(state, "life_support_wear", 0.0)) + (h_hours / 720.0) * 0.08 * ls_leak_mult)
+        state.wear = min(
+            1.0,
+            max(
+                float(state.wear),
+                round(
+                    0.45 * float(getattr(state, "drive_wear", 0.0))
+                    + 0.25 * float(getattr(state, "reactor_wear", 0.0))
+                    + 0.15 * float(getattr(state, "rcs_wear", 0.0))
+                    + 0.15 * float(getattr(state, "life_support_wear", 0.0)),
+                    6,
+                ),
+            ),
+        )
 
         # Authoritative crew acceleration stress & recovery curve (G-Juice multiplies safe G by 1.75x while active)
         eff_safe_g = float(state.max_safe_g) * (1.75 if float(state.juice_timer_s) > 0.0 else 1.0)
-        accel_g_step = (f_deliv / max(1.0, state.total_mass_kg)) / G0_MPS2
         state.last_accel_g = accel_g_step
         stress_rate = crew_stress_rate_per_s(accel_g_step, max_safe_g=eff_safe_g)
         state.crew_stress = max(0.0, min(1.0, float(state.crew_stress) + stress_rate * h))
