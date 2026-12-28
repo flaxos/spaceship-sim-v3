@@ -495,8 +495,8 @@ class PhaseBWebClientTests(unittest.IsolatedAsyncioTestCase):
             async with serve(db, rate=1) as (_, url, _):
                 async with chrome(CHROME, folder, "phase-b-web") as browser:
                     await browser.navigate(f"{url}/universe#token={cap_tok}&ship=hesper_01")
-                    await browser.evaluate("document.querySelector('#puFleetOpsDetails').open = true")
                     await browser.text("#puFleetOpsReadout", "BERTH CLASS")
+                    await browser.evaluate("document.querySelector('#puFleetOpsDetails').open = true")
                     await browser.text("#puScienceList", "Ceres Cryovolcanic Plume Spectroscopy")
                     await browser.text("#puRacingList", "Ceres Slingshot Sprint")
                     await browser.text("#puEscortList", "Convoy Escort")
