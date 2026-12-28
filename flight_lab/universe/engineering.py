@@ -9,6 +9,7 @@ from .crew_envelope import G0_MPS2, crew_stress_rate_per_s
 from .propulsion import PROPULSION_PROFILES, PropulsionProfile
 
 STEFAN_BOLTZMANN = 5.670374419e-8
+FUSION_PELLET_RATIO = 0.002  # 2 g D-He3 fusion pellets per 1 kg water reaction mass on fusion drives
 
 # Explicit TDD §5.5 subsystem law classification
 ENGINEERING_CLASSIFICATION: dict[str, str] = {
@@ -35,6 +36,8 @@ class ShipEngineeringState:
     cargo_cap_kg: float = 2_000.0
     main_fuel_kg: float = 900.0
     main_fuel_cap_kg: float = 1_200.0
+    fusion_pellets_kg: float = 12.0
+    fusion_pellets_cap_kg: float = 12.0
     rcs_fuel_kg: float = 120.0
     rcs_fuel_cap_kg: float = 150.0
     battery_j: float = 40_000_000.0
@@ -68,6 +71,8 @@ class ShipEngineeringState:
     operating_hours: float = 0.0
     thermal_stress_hours: float = 0.0
     high_g_hours: float = 0.0
+    structural_fatigue: float = 0.0
+    radiation_dose_msv: float = 0.0
     engineering_practice: str = "BALANCED"  # CONSERVATIVE | BALANCED | OVERDRIVE
     hull_integrity: float = 1.0
     thermal_tripped: bool = False
@@ -110,6 +115,8 @@ class ShipEngineeringState:
             "cargo_cap_kg": self.cargo_cap_kg,
             "main_fuel_kg": self.main_fuel_kg,
             "main_fuel_cap_kg": self.main_fuel_cap_kg,
+            "fusion_pellets_kg": round(float(self.fusion_pellets_kg), 4),
+            "fusion_pellets_cap_kg": round(float(self.fusion_pellets_cap_kg), 4),
             "rcs_fuel_kg": self.rcs_fuel_kg,
             "rcs_fuel_cap_kg": self.rcs_fuel_cap_kg,
             "total_mass_kg": self.total_mass_kg,
@@ -144,6 +151,8 @@ class ShipEngineeringState:
             "operating_hours": round(float(self.operating_hours), 4),
             "thermal_stress_hours": round(float(self.thermal_stress_hours), 4),
             "high_g_hours": round(float(self.high_g_hours), 4),
+            "structural_fatigue": round(float(self.structural_fatigue), 6),
+            "radiation_dose_msv": round(float(self.radiation_dose_msv), 3),
             "engineering_practice": str(self.engineering_practice),
             "hull_integrity": self.hull_integrity,
             "thermal_tripped": self.thermal_tripped,
@@ -276,7 +285,13 @@ def advance_engineering_interval(
             practice = str(getattr(state, "engineering_practice", "BALANCED")).upper()
             practice_cap_mult = 0.78 if practice == "CONSERVATIVE" else 1.0
             wear_eff_mult = 1.0 - 0.30 * max(0.0, float(getattr(state, "drive_wear", 0.0)) - 0.35)
-            f_deliv = min(eff_req_thrust, f_cap * practice_cap_mult * max(0.55, wear_eff_mult))
+            is_fusion_drive = str(getattr(profile, "family", "")).upper() in ("FUSION_TORCH", "EPSTEIN_TORCH")
+            pellet_derate = 1.0
+            if is_fusion_drive and float(getattr(state, "fusion_pellets_kg", 12.0)) <= 1e-9:
+                pellet_derate = 0.15
+                if not any(e.get("kind") == "fusion_pellets_exhausted" for e in events):
+                    events.append({"kind": "fusion_pellets_exhausted"})
+            f_deliv = min(eff_req_thrust, f_cap * practice_cap_mult * max(0.55, wear_eff_mult) * pellet_derate)
             if enforce_crew_g_limit and state.g_loc_active:
                 f_gloc_cap = max(0.0, state.total_mass_kg * max(0.1, float(state.max_safe_g)) * G0_MPS2 * 0.25)
                 f_deliv = min(f_deliv, f_gloc_cap)
@@ -313,6 +328,15 @@ def advance_engineering_interval(
             total_imp += f_deliv * h
         state.main_fuel_kg = max(0.0, state.main_fuel_kg - used_main)
         total_main_kg += used_main
+        if profile is not None and used_main > 0.0 and str(getattr(profile, "family", "")).upper() in ("FUSION_TORCH", "EPSTEIN_TORCH"):
+            pel_before = float(getattr(state, "fusion_pellets_kg", 12.0))
+            if pel_before > 0.0:
+                pel_used = min(pel_before, used_main * FUSION_PELLET_RATIO)
+                state.fusion_pellets_kg = max(0.0, pel_before - pel_used)
+                if state.fusion_pellets_kg <= 1e-9:
+                    state.fusion_pellets_kg = 0.0
+                    if not any(e.get("kind") == "fusion_pellets_exhausted" for e in events):
+                        events.append({"kind": "fusion_pellets_exhausted"})
         if mdot_main > 0.0 and state.main_fuel_kg <= 1e-12:
             state.main_fuel_kg = 0.0
             events.append({"kind": "main_fuel_exhausted"})
@@ -399,6 +423,9 @@ def advance_engineering_interval(
             state.thermal_stress_hours = float(getattr(state, "thermal_stress_hours", 0.0)) + h_hours
         if accel_g_step > 1.25:
             state.high_g_hours = float(getattr(state, "high_g_hours", 0.0)) + h_hours
+        if accel_g_step > 2.0:
+            g_excess = accel_g_step - 2.0
+            state.structural_fatigue = min(1.0, float(getattr(state, "structural_fatigue", 0.0)) + (g_excess ** 1.35) * 0.08 * h_hours)
         g_wear_mult = 1.0 + max(0.0, accel_g_step - 1.0) * 0.55
         if f_deliv > 0.0 and profile is not None:
             thrust_frac = min(1.5, f_deliv / max(1.0, float(profile.max_thrust_n)))

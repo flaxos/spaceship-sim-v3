@@ -74,6 +74,7 @@ jobs:
             tests.test_phase5_living_sol_parity_and_integration \
             tests.test_phase6_android_parity_and_hardening \
             tests.test_expanded_fleet_roles_and_cabin_classes \
+            tests.test_phase_b_fleet_systems \
             tests.test_pu05_hybrid_propagation_and_drives \
             tests.test_pu08_solar_system \
             tests.test_pu49_godot_visual_shipyard_parity \

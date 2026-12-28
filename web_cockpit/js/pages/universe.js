@@ -574,6 +574,7 @@ let latestCrewOps = null;
 let latestCrewPool = null;
 let latestCompanies = [];
 let latestPassengers = null;
+let latestFleetOps = null;
 let latestContracts = [];
 let acceptingFreight = false;
 let latestBounties = [];
@@ -5837,12 +5838,13 @@ async function _runRefreshAll(forceState, seq, signal, includeSecondary = false)
         api(`/api/v2/ships/${activeShipId}/crew-ops`, { signal }),
       ]);
       if (signal.aborted || seq !== sessionSeq || !latestState) return;
-      const [stdRes, logRes, btyRes, poolRes, paxRes] = await Promise.all([
+      const [stdRes, logRes, btyRes, poolRes, paxRes, fltOpsRes] = await Promise.all([
         api(`/api/v2/standing-contracts?ship_id=${encodeURIComponent(activeShipId)}`, { signal }),
         api("/api/v2/logistics/summary", { signal }),
         api(`/api/v2/bounties?ship_id=${encodeURIComponent(activeShipId)}`, { signal }),
         dockSt ? api(`/api/v2/stations/${encodeURIComponent(dockSt)}/crew-pool`, { signal }) : Promise.resolve({ status: 0, data: null }),
         api(`/api/v2/ships/${activeShipId}/passengers`, { signal }),
+        api(`/api/v2/ships/${activeShipId}/fleet-ops`, { signal }),
       ]);
       if (signal.aborted || seq !== sessionSeq || !latestState) return;
       if (crgRes.status === 200 && crgRes.data?.ok) latestCargo = crgRes.data;
@@ -5854,9 +5856,11 @@ async function _runRefreshAll(forceState, seq, signal, includeSecondary = false)
       if (crewRes.status === 200 && crewRes.data?.ok) latestCrewOps = crewRes.data;
       latestCrewPool = (poolRes.status === 200 && poolRes.data?.ok) ? poolRes.data : null;
       if (paxRes.status === 200 && paxRes.data?.ok) latestPassengers = paxRes.data;
+      if (fltOpsRes.status === 200 && fltOpsRes.data?.ok) latestFleetOps = fltOpsRes.data;
       renderDrydock();
       renderCrewMaint();
       renderPassengers();
+      renderFleetOps();
       renderBridgeControls();
     }
     renderTradeSummary();
@@ -7689,6 +7693,146 @@ function renderPassengers() {
     }
   }
   renderActiveMissionCard();
+}
+
+async function sendFleetOpsAction(payload, label) {
+  if (!activeShipId) return;
+  const res = await api(`/api/v2/ships/${activeShipId}/fleet-ops/action`, {
+    method: "POST",
+    body: { ...payload, command_id: `web-fops-${payload.action || "act"}-${Date.now()}` },
+  });
+  if (res.status === 200 && res.data?.ok) {
+    setStatusMsg(`${label || "FLEET OPS UPDATED"}`);
+  } else {
+    setStatusMsg(`${label || "FLEET OPS"} DENIED: ${prettyToken(res.data?.reason || res.data?.error || `HTTP ${res.status}`)}`, true);
+  }
+  await refreshAll({ forceState: true });
+}
+
+if ($("puRefuelHe3Btn")) {
+  $("puRefuelHe3Btn").addEventListener("click", () => sendFleetOpsAction({ action: "refuel_fusion_pellets", amount_kg: 4.0 }, "HE-3 PELLETS REFUELED"));
+}
+if ($("puDeconCrewBtn")) {
+  $("puDeconCrewBtn").addEventListener("click", () => sendFleetOpsAction({ action: "decontaminate_crew" }, "CREW RADIATION TREATMENT"));
+}
+if ($("puTenderRefuelBtn")) {
+  $("puTenderRefuelBtn").addEventListener("click", () => {
+    const st = latestFleetOps?.tender_ready_station?.station_id || "";
+    sendFleetOpsAction({ action: "tender_service", service: "refuel_main", station_id: st, amount_kg: 250.0 }, "ORBITAL TENDER REFUEL");
+  });
+}
+if ($("puTenderOffloadBtn")) {
+  $("puTenderOffloadBtn").addEventListener("click", () => {
+    const st = latestFleetOps?.tender_ready_station?.station_id || "";
+    sendFleetOpsAction({ action: "tender_service", service: "offload_cargo", station_id: st }, "ORBITAL TENDER OFFLOAD");
+  });
+}
+
+function renderFleetOps() {
+  const rdEl = $("puFleetOpsReadout");
+  if (!rdEl) return;
+  const fo = latestFleetOps;
+  if (!fo || !fo.ok) {
+    rdEl.textContent = "Syncing berth sizes, He-3 pellets, science surveys, racing & escorts...";
+    return;
+  }
+  const pr = fo.propellant || {};
+  const env = fo.environment || {};
+  const cr = fo.crew_readiness || {};
+  const tSt = fo.tender_ready_station;
+  rdEl.textContent =
+    `BERTH CLASS ${fo.hull_berth_size || "MEDIUM"} · LAB TIER ${Number(fo.science_lab_tier || 0)} · ` +
+    `CREW ${Number(cr.active_crew || 1)}/${Number(cr.min_crew || 2)} (${prettyToken(cr.status || "FULL_COMPLEMENT")}) · ` +
+    `HE-3 ${Number(pr.fusion_pellets_kg || 0).toFixed(2)}/${Number(pr.fusion_pellets_cap_kg || 12).toFixed(0)} kg · ` +
+    `RAD ${Number(env.radiation_dose_msv || 0).toFixed(1)} mSv (${Number(env.ambient_radiation_msv_hr || 0).toFixed(2)}/h) · ` +
+    `FATIGUE ${(Number(env.structural_fatigue || 0) * 100).toFixed(0)}%` +
+    (tSt ? ` · TENDER READY @ ${stationLabel(tSt.station_id)} (${Number(tSt.distance_m || 0).toFixed(0)} m)` : "");
+  if ($("puTenderRefuelBtn")) $("puTenderRefuelBtn").disabled = !tSt;
+  if ($("puTenderOffloadBtn")) $("puTenderOffloadBtn").disabled = !tSt;
+
+  const sciEl = $("puScienceList");
+  if (sciEl) {
+    const svs = Array.isArray(fo.surveys) ? fo.surveys : [];
+    const labT = Number(fo.science_lab_tier || 0);
+    if (!svs.length) {
+      sciEl.replaceChildren(mkEl("div", { textContent: "SCIENCE SURVEYS: None active." }));
+    } else {
+      sciEl.replaceChildren(...svs.slice(0, 5).map((sv) => {
+        const row = mkEl("div", { style: "display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:4px;" });
+        row.appendChild(mkEl("span", {
+          textContent: `[SCIENCE · ${sv.status} · T${sv.required_lab_tier}] ${sv.title} -> ${stationLabel(sv.sponsor_station_id)} · +${Number(sv.bounty_cr || 0).toFixed(0)} Cr`,
+        }));
+        if (sv.status === "OFFERED") {
+          const b = mkEl("button", { className: "btn teal", type: "button", disabled: labT < Number(sv.required_lab_tier || 0), textContent: labT < Number(sv.required_lab_tier || 0) ? `NEED LAB T${sv.required_lab_tier}` : "ACCEPT SURVEY" });
+          b.addEventListener("click", () => sendFleetOpsAction({ action: "accept_survey", survey_id: sv.survey_id }, "SURVEY ACCEPTED"));
+          row.appendChild(b);
+        } else if (sv.status === "ACTIVE" && sv.assigned_ship_id === activeShipId) {
+          const b = mkEl("button", { className: "btn green", type: "button", textContent: "COLLECT SAMPLE" });
+          b.addEventListener("click", () => sendFleetOpsAction({ action: "collect_sample", survey_id: sv.survey_id }, "SAMPLE COLLECTED"));
+          row.appendChild(b);
+        } else if (sv.status === "SAMPLED" && sv.assigned_ship_id === activeShipId) {
+          const bt = mkEl("button", { className: "btn amber", type: "button", textContent: `TRANSMIT (${Number(sv.transmit_payout_cr || 0).toFixed(0)} Cr)` });
+          bt.addEventListener("click", () => sendFleetOpsAction({ action: "transmit_data", survey_id: sv.survey_id }, "DATA TRANSMITTED"));
+          const bd = mkEl("button", { className: "btn green", type: "button", textContent: `DELIVER (${Number(sv.bounty_cr || 0).toFixed(0)} Cr)` });
+          bd.addEventListener("click", () => sendFleetOpsAction({ action: "deliver_sample", survey_id: sv.survey_id }, "SAMPLE DELIVERED"));
+          row.appendChild(bt);
+          row.appendChild(bd);
+        }
+        return row;
+      }));
+    }
+  }
+
+  const raceEl = $("puRacingList");
+  if (raceEl) {
+    const circs = Array.isArray(fo.circuits) ? fo.circuits : [];
+    const ar = fo.active_race;
+    const lb = Array.isArray(fo.race_leaderboard) ? fo.race_leaderboard : [];
+    const rows = [];
+    if (ar) {
+      const rRow = mkEl("div", { style: "display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:4px;color:#62f5a8;" });
+      rRow.appendChild(mkEl("span", { textContent: `[ACTIVE RACE] ${ar.circuit_id} · Gate ${ar.next_gate_index} · ${Number(ar.elapsed_s || 0).toFixed(1)}s · Peak ${Number(ar.peak_g || 0).toFixed(2)}G` }));
+      const ab = mkEl("button", { className: "btn danger", type: "button", textContent: "ABANDON RACE" });
+      ab.addEventListener("click", () => sendFleetOpsAction({ action: "abandon_race", run_id: ar.run_id }, "RACE ABANDONED"));
+      rRow.appendChild(ab);
+      rows.push(rRow);
+    }
+    for (const c of circs.slice(0, 4)) {
+      const row = mkEl("div", { style: "display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:4px;" });
+      row.appendChild(mkEl("span", { textContent: `[RACE · ${prettyToken(c.race_class)}] ${c.title} · Entry ${Number(c.entry_fee_cr || 0).toFixed(0)} Cr · Gold +${Number(c.gold_payout_cr || 0).toFixed(0)} Cr` }));
+      const eb = mkEl("button", { className: "btn teal", type: "button", disabled: Boolean(ar), textContent: "ENTER RACE" });
+      eb.addEventListener("click", () => sendFleetOpsAction({ action: "enter_race", circuit_id: c.circuit_id }, "RACE ENTERED"));
+      row.appendChild(eb);
+      rows.push(row);
+    }
+    if (lb.length) {
+      rows.push(mkEl("div", { style: "color:#9ab6d1;", textContent: "LEADERBOARD: " + lb.slice(0, 3).map((e) => `${e.ship_id} ${e.medal} ${Number(e.elapsed_s || 0).toFixed(1)}s`).join(" · ") }));
+    }
+    raceEl.replaceChildren(...rows);
+  }
+
+  const escEl = $("puEscortList");
+  if (escEl) {
+    const escs = Array.isArray(fo.escorts) ? fo.escorts : [];
+    const rows = escs.slice(0, 5).map((e) => {
+      const row = mkEl("div", { style: "display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:4px;" });
+      row.appendChild(mkEl("span", { textContent: `[ESCORT · ${e.status}] ${e.title} (${e.convoy_ship_id} -> ${stationLabel(e.dest_station_id)}) · +${Number(e.reward_cr || 0).toFixed(0)} Cr` }));
+      if (e.status === "OFFERED" && e.convoy_ship_id !== activeShipId) {
+        const b = mkEl("button", { className: "btn green", type: "button", textContent: "ACCEPT ESCORT" });
+        b.addEventListener("click", () => sendFleetOpsAction({ action: "accept_escort", escort_id: e.escort_id }, "ESCORT ACCEPTED"));
+        row.appendChild(b);
+      } else if (e.status === "ACTIVE" || e.status === "OFFERED") {
+        const b = mkEl("button", { className: "btn danger", type: "button", textContent: "CANCEL" });
+        b.addEventListener("click", () => sendFleetOpsAction({ action: "cancel_escort", escort_id: e.escort_id }, "ESCORT CANCELLED"));
+        row.appendChild(b);
+      }
+      return row;
+    });
+    const postBtn = mkEl("button", { className: "btn amber", type: "button", textContent: "POST ESCORT FOR MY SHIP (300 Cr -> CERES HIGH)" });
+    postBtn.addEventListener("click", () => sendFleetOpsAction({ action: "post_escort", dest_station_id: "ceres_high_depot", reward_cr: 300.0 }, "ESCORT POSTED"));
+    rows.push(postBtn);
+    escEl.replaceChildren(...rows);
+  }
 }
 
 if ($("puLoadoutRefitForm")) {

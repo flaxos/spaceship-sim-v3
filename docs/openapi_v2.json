@@ -848,6 +848,16 @@
       "post": {
         "summary": "Execute CAS-versioned idempotent passenger action: accept, board, disembark, divert, cancel, or rescue (enforces finite hab_berths 409, docked-only space-cancel guard, zero-sum wallet_pax_escrow, company PASSENGER_REVENUE routing, and station project labour boost; 403 for OBSERVER; ADR-166)"
       }
+    },
+    "/api/v2/ships/{id}/fleet-ops": {
+      "get": {
+        "summary": "Read Phase-B fleet role operations: berth size compatibility & Orbital Tender standoff status, D-He3 fusion pellets & radiation/structural fatigue, min_crew readiness, Deep-Sol Science Surveys, Slingshot Racing circuits & time-trial leaderboard, and Convoy Escort contracts (ADR-170)"
+      }
+    },
+    "/api/v2/ships/{id}/fleet-ops/action": {
+      "post": {
+        "summary": "Execute idempotent Phase-B fleet role action: tender_service, accept_survey, collect_sample, transmit_data, deliver_sample, enter_race, abandon_race, post_escort, accept_escort, cancel_escort, refuel_fusion_pellets, or decontaminate_crew (zero-sum wallet_phase_b_escrow; 403 for OBSERVER; ADR-170)"
+      }
     }
   }
 }

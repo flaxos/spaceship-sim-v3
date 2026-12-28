@@ -27,7 +27,7 @@ from .trade import CURRENCY_MINOR_PER_CR, MINOR_PER_UNIT
 
 CREW_OPS_CONFIG_KEY = "_pu_crew_ops_state"
 
-VALID_CREW_ROLES = ("PILOT", "ENGINEER", "MEDIC", "DECKHAND")
+VALID_CREW_ROLES = ("PILOT", "ENGINEER", "MEDIC", "DECKHAND", "MARINE", "SCIENCE")
 VALID_WATCH_SLOTS = ("ALPHA", "BETA", "GAMMA", "REST")
 VALID_ENGINEERING_PRACTICES = ("CONSERVATIVE", "BALANCED", "OVERDRIVE")
 VALID_LAWFUL_TASKS = ("routine_inspection", "thermal_watch", "provisions_watch", "maintenance_assist")
@@ -96,7 +96,42 @@ _RELIEF_CANDIDATE_NAMES: tuple[tuple[str, str, float, int, str], ...] = (
     ("Kieran Bell", "PILOT", 0.75, 2_900, "GAMMA"),
     ("Tessa Lindqvist", "MEDIC", 0.81, 3_000, "ALPHA"),
     ("Mateo Rojas", "DECKHAND", 0.74, 2_500, "BETA"),
+    ("Sgt. Malik Vance", "MARINE", 0.85, 3_800, "ALPHA"),
+    ("Dr. Evelyn Chen", "SCIENCE", 0.88, 3_900, "BETA"),
+    ("Cpl. Soren Diaz", "MARINE", 0.79, 3_300, "GAMMA"),
+    ("Dr. Amir Koury", "SCIENCE", 0.83, 3_500, "ALPHA"),
 )
+
+
+def ambient_radiation_msv_per_hr(body_id: str, radial_distance_m: float) -> float:
+    """Physical planetary radiation-belt dose rate (mSv/hr) by parent body and orbital radius."""
+    bid = str(body_id or "").lower()
+    r = max(1_000.0, float(radial_distance_m))
+    if bid in ("jupiter", "io", "europa", "ganymede", "callisto"):
+        if bid == "io":
+            return 34.0
+        if bid == "europa":
+            return 22.0
+        if bid == "ganymede":
+            return 6.5
+        if bid == "callisto":
+            return 1.2
+        r_j = 71_492_000.0
+        ratio = r / r_j
+        if ratio <= 15.0:
+            return round(max(1.5, 36.0 * math.exp(-max(0.0, ratio - 4.0) / 4.2)), 3)
+        return 0.6
+    if bid in ("saturn", "enceladus", "tethys", "dione", "rhea", "titan"):
+        if bid in ("enceladus", "tethys", "dione"):
+            return 4.5
+        if bid == "titan":
+            return 0.45
+        r_s = 60_268_000.0
+        ratio = r / r_s
+        if ratio <= 8.0:
+            return round(max(0.5, 8.5 * math.exp(-max(0.0, ratio - 2.0) / 2.8)), 3)
+        return 0.35
+    return 0.08
 
 
 def _canonical_digest(payload: dict[str, Any]) -> str:
@@ -328,6 +363,50 @@ class CrewAndMaintenanceDirector:
         pax_cnt = int(self.passenger_count_fn(sid)) if self.passenger_count_fn is not None else 0
         return max(1, crew_cnt + max(0, pax_cnt))
 
+    def _ship_fitted_hull(self, ship_id: str) -> dict[str, Any]:
+        from ..hulls.loadouts import apply_loadout_to_hull
+        from ..hulls.schema import load_hull
+
+        if self.world is None:
+            return {}
+        rec = self.world.runtime.registry.get(str(ship_id))
+        sys_o = getattr(getattr(rec, "actor", None), "systems", None) if rec is not None else None
+        hid = str(getattr(sys_o, "hull_id", "lab_courier")) if sys_o is not None else "lab_courier"
+        lid = str(getattr(sys_o, "loadout_id", "standard")) if sys_o is not None else "standard"
+        try:
+            return apply_loadout_to_hull(load_hull(hid), lid)
+        except Exception:
+            return {}
+
+    def ship_min_crew(self, ship_id: str) -> int:
+        from ..hulls.schema import hull_min_crew
+
+        fitted = self._ship_fitted_hull(ship_id)
+        return hull_min_crew(fitted) if fitted else 2
+
+    def ship_science_lab_tier(self, ship_id: str) -> int:
+        fitted = self._ship_fitted_hull(ship_id)
+        return max(0, int(fitted.get("science_lab_tier", 0))) if fitted else 0
+
+    def crew_readiness_for_ship(self, ship_id: str) -> dict[str, Any]:
+        sid = str(ship_id)
+        roster = self.rosters.get(sid) or []
+        min_c = self.ship_min_crew(sid)
+        active_crew = 1 + sum(1 for c in roster if c.status != "MEDICAL_LEAVE" and float(c.health) >= 0.45)
+        shortfall = max(0, min_c - active_crew)
+        readiness = 1.0 if shortfall == 0 else max(0.55, round(active_crew / float(max(1, min_c)), 3))
+        marines = sum(1 for c in roster if c.role == "MARINE" and c.status != "MEDICAL_LEAVE")
+        scientists = sum(1 for c in roster if c.role == "SCIENCE" and c.status != "MEDICAL_LEAVE")
+        return {
+            "min_crew": min_c,
+            "active_crew": active_crew,
+            "crew_shortfall": shortfall,
+            "readiness": readiness,
+            "status": "FULL_COMPLEMENT" if shortfall == 0 else "UNDERCREWED",
+            "marines_aboard": marines,
+            "scientists_aboard": scientists,
+        }
+
     def station_crew_pool(self, station_id: str) -> dict[str, Any]:
         sid = str(station_id)
         if self.world is None or sid not in self.world.catalogue.stations:
@@ -338,7 +417,7 @@ class CrewAndMaintenanceDirector:
         h = int(hashlib.sha256(sid.encode("utf-8")).hexdigest()[:8], 16)
         hired_names = {c.name for members in self.rosters.values() for c in members}
         cands: list[dict[str, Any]] = []
-        for idx in range(4):
+        for idx in range(6):
             name, role, skill, wage_m, wslot = _RELIEF_CANDIDATE_NAMES[(h + idx) % len(_RELIEF_CANDIDATE_NAMES)]
             cand_id = f"cand_{sid[:10]}_{idx + 1}"
             cands.append({
@@ -497,8 +576,11 @@ class CrewAndMaintenanceDirector:
             if wf == "hull_integrity":
                 eng.hull_integrity = 1.0
                 eng.o2_leak_kg_s = 0.0
+                eng.structural_fatigue = 0.0
             elif wf and hasattr(eng, wf):
                 setattr(eng, wf, 0.0)
+                if wo.subsystem == "drive":
+                    eng.structural_fatigue = 0.0
             eng.wear = round(
                 0.45 * float(getattr(eng, "drive_wear", 0.0))
                 + 0.25 * float(getattr(eng, "reactor_wear", 0.0))
@@ -581,6 +663,23 @@ class CrewAndMaintenanceDirector:
                 cm.role == "MEDIC" and cm.status != "MEDICAL_LEAVE" and cm.fatigue < 0.85
                 for cm in roster
             )
+            readiness_info = self.crew_readiness_for_ship(sid)
+            shortfall_frac = float(readiness_info["crew_shortfall"]) / float(max(1, int(readiness_info["min_crew"])))
+            undercrew_fatigue_mult = 1.0 + 0.35 * shortfall_frac
+
+            # Accumulate physical radiation belt dose when undocked (shielded by science lab tier)
+            if not docked:
+                r_dist = math.sqrt(sum(float(x) * float(x) for x in node.position_m))
+                raw_rate = ambient_radiation_msv_per_hr(node.primary_body_id, r_dist)
+                lab_tier = self.ship_science_lab_tier(sid)
+                shield_mult = max(0.35, 1.0 - 0.275 * min(2, lab_tier))
+                eng.radiation_dose_msv = round(
+                    max(0.0, float(getattr(eng, "radiation_dose_msv", 0.0)) + raw_rate * shield_mult * dt_hours),
+                    3,
+                )
+            elif float(getattr(eng, "radiation_dose_msv", 0.0)) > 0.0:
+                eng.radiation_dose_msv = round(max(0.0, float(eng.radiation_dose_msv) - 12.0 * dt_hours), 3)
+            rad_high = float(getattr(eng, "radiation_dose_msv", 0.0)) >= 120.0
 
             for cm in roster:
                 # Watch schedule resolution
@@ -596,16 +695,21 @@ class CrewAndMaintenanceDirector:
                 if cm.status == "ON_WATCH":
                     g_stress = max(0.0, float(getattr(eng, "last_accel_g", 0.0)) - 1.0) * 0.08
                     prov_pen = 0.03 if provisions_short else 0.0
-                    fat_rate = (0.042 + g_stress + prov_pen) * (1.15 - 0.30 * float(cm.skill))
+                    fat_rate = (0.042 + g_stress + prov_pen) * (1.15 - 0.30 * float(cm.skill)) * undercrew_fatigue_mult
                     cm.fatigue = min(1.0, max(0.0, cm.fatigue + fat_rate * dt_hours))
                     cm.shift_hours += dt_hours
                 else:
                     rest_rate = (0.085 if docked else 0.055) * (0.5 if provisions_short else 1.0)
                     cm.fatigue = max(0.0, cm.fatigue - rest_rate * dt_hours)
 
-                # Medical / health evolution
-                if provisions_short or cm.fatigue >= 0.92 or float(eng.o2_kg) <= 0.5:
-                    cm.health = max(0.05, cm.health - 0.015 * dt_hours)
+                # Medical / health evolution (including Jovian/Saturnian radiation belt exposure)
+                if provisions_short or cm.fatigue >= 0.92 or float(eng.o2_kg) <= 0.5 or rad_high:
+                    dmg_rate = 0.022 if rad_high else 0.015
+                    cm.health = max(0.05, cm.health - dmg_rate * dt_hours)
+                    if rad_high and has_medic and float(eng.medical_kg) >= 0.3:
+                        med_draw = min(float(eng.medical_kg), 0.35 * dt_hours)
+                        eng.medical_kg = max(0.0, round(float(eng.medical_kg) - med_draw, 4))
+                        eng.radiation_dose_msv = round(max(0.0, float(eng.radiation_dose_msv) - 18.0 * dt_hours), 3)
                 elif cm.health < 1.0 and (docked or (has_medic and float(eng.medical_kg) >= 0.2)):
                     heal = (0.06 if docked else 0.04) * dt_hours
                     if not docked and heal > 0.0:
@@ -686,7 +790,7 @@ class CrewAndMaintenanceDirector:
                 wo.updated_ns = t_ns
                 wo.revision += 1
                 continue
-            speed = self._maintenance_speed_mult(wo.ship_id)
+            speed = self._maintenance_speed_mult(wo.ship_id) * float(self.crew_readiness_for_ship(wo.ship_id)["readiness"])
             wo.work_done_s = min(float(wo.required_work_s), float(wo.work_done_s) + dt_s * speed)
             wo.updated_ns = t_ns
             if wo.work_done_s >= float(wo.required_work_s) - 1e-6:
@@ -720,12 +824,18 @@ class CrewAndMaintenanceDirector:
             "operating_hours": round(float(getattr(eng, "operating_hours", 0.0)), 2),
             "thermal_stress_hours": round(float(getattr(eng, "thermal_stress_hours", 0.0)), 2),
             "high_g_hours": round(float(getattr(eng, "high_g_hours", 0.0)), 2),
+            "structural_fatigue": round(float(getattr(eng, "structural_fatigue", 0.0)), 4),
         }
+        readiness = self.crew_readiness_for_ship(sid)
         return {
             "ok": True,
             "ship_id": sid,
             "docked_station_id": node.docked_station_id,
             "souls_aboard": souls,
+            "crew_readiness": readiness,
+            "radiation_dose_msv": round(float(getattr(eng, "radiation_dose_msv", 0.0)), 2),
+            "fusion_pellets_kg": round(float(getattr(eng, "fusion_pellets_kg", 12.0)), 3),
+            "fusion_pellets_cap_kg": round(float(getattr(eng, "fusion_pellets_cap_kg", 12.0)), 3),
             "engineering_practice": str(getattr(eng, "engineering_practice", "BALANCED")),
             "provisions": {
                 "water_kg": round(float(eng.water_kg), 2),
@@ -767,14 +877,21 @@ class CrewAndMaintenanceDirector:
             if wo.ship_id == sid and wo.status in ("IN_PROGRESS", "PAUSED")
         ]
         max_fat = max((float(c.fatigue) for c in roster), default=0.0)
+        readiness = self.crew_readiness_for_ship(sid)
         return {
             "crew_count": len(roster),
             "souls_aboard": self.total_souls_aboard(sid),
+            "min_crew": int(readiness["min_crew"]),
+            "crew_shortfall": int(readiness["crew_shortfall"]),
+            "readiness": float(readiness["readiness"]),
             "max_fatigue": round(max_fat, 2),
             "practice": str(getattr(eng, "engineering_practice", "BALANCED")),
             "drive_wear": round(float(getattr(eng, "drive_wear", 0.0)), 3),
             "reactor_wear": round(float(getattr(eng, "reactor_wear", 0.0)), 3),
             "life_support_wear": round(float(getattr(eng, "life_support_wear", 0.0)), 3),
+            "structural_fatigue": round(float(getattr(eng, "structural_fatigue", 0.0)), 3),
+            "radiation_dose_msv": round(float(getattr(eng, "radiation_dose_msv", 0.0)), 1),
+            "fusion_pellets_kg": round(float(getattr(eng, "fusion_pellets_kg", 12.0)), 2),
             "water_kg": round(float(eng.water_kg), 1),
             "food_kg": round(float(eng.food_kg), 1),
             "medical_kg": round(float(getattr(eng, "medical_kg", 20.0)), 1),
@@ -957,6 +1074,64 @@ class CrewAndMaintenanceDirector:
             elif not enable and task in member.delegated_tasks:
                 member.delegated_tasks.remove(task)
             res = {"ok": True, "action": action, "ship_id": sid, "crew_member": member.to_dict()}
+            if self.on_mutated:
+                self.on_mutated(sid)
+            return self._store_idempotent(pid, cid_k, dig, res)
+
+        if action == "decontaminate_crew":
+            if not can_cmd and not can_eng:
+                return {"ok": False, "reason": "crew_role_required", "http_status": 403}
+            cur_rad = float(getattr(eng, "radiation_dose_msv", 0.0))
+            if cur_rad <= 0.1:
+                return self._store_idempotent(pid, cid_k, dig, {
+                    "ok": True,
+                    "action": action,
+                    "ship_id": sid,
+                    "radiation_dose_msv": 0.0,
+                    "scrubbed_msv": 0.0,
+                    "note": "No significant radiation dose aboard.",
+                })
+            docked_st = str(node.docked_station_id or "") if node.fidelity == "DOCKED" else ""
+            cost_minor = 0
+            if docked_st:
+                payer_wid = self._resolve_payer_wallet(sid, pid)
+                st_wid = f"wallet_station_{docked_st}"
+                self.world.trade.ensure_wallet(st_wid, owner_entity_id=docked_st)
+                fee = 5_000  # 50 Cr station medbay anti-rad chelation
+                sref = f"rad_decon:{self.world.trade.universe_id}:{sid}:{self._next_seq()}"
+                ok_p, err_p = self.world.trade._transfer_money(
+                    debit_wallet_id=payer_wid,
+                    credit_wallet_id=st_wid,
+                    amount_minor=fee,
+                    settlement_ref=sref,
+                    reason="crew_radiation_decontamination",
+                    epoch_ns=now_ns,
+                )
+                if not ok_p:
+                    return self._store_idempotent(pid, cid_k, dig, {"ok": False, "reason": err_p or "insufficient_funds", "http_status": 400})
+                cost_minor = fee
+                self._record_expense_hook(sid, "PROVISIONS", fee, f"Medbay radiation treatment at {docked_st}", now_ns)
+                scrubbed = cur_rad
+                eng.radiation_dose_msv = 0.0
+            else:
+                if float(eng.medical_kg) < 2.0:
+                    return self._store_idempotent(pid, cid_k, dig, {"ok": False, "reason": "insufficient_medical_supplies", "required_kg": 2.0, "http_status": 409})
+                eng.medical_kg = max(0.0, round(float(eng.medical_kg) - 2.0, 4))
+                scrubbed = min(cur_rad, 120.0)
+                eng.radiation_dose_msv = round(max(0.0, cur_rad - scrubbed), 3)
+            for cm in roster:
+                cm.health = min(1.0, cm.health + 0.12)
+                if cm.health >= 0.70 and cm.status == "MEDICAL_LEAVE":
+                    cm.status = "RESTING"
+            res = {
+                "ok": True,
+                "action": action,
+                "ship_id": sid,
+                "scrubbed_msv": round(scrubbed, 2),
+                "radiation_dose_msv": round(float(eng.radiation_dose_msv), 2),
+                "medical_kg": round(float(eng.medical_kg), 2),
+                "cost_minor": cost_minor,
+            }
             if self.on_mutated:
                 self.on_mutated(sid)
             return self._store_idempotent(pid, cid_k, dig, res)

@@ -122,6 +122,7 @@ class HybridPropagationScheduler:
         self._active_collisions: set[tuple[str, str]] = set()
         self._active_encounters: set[tuple[str, str]] = set()
         self.berth_reserved_by_fn: Callable[[str, str, str, int], str | None] | None = None
+        self.berth_size_check_fn: Callable[[str, str], dict[str, Any] | None] | None = None
         self.on_ship_docked: Callable[[str, str, str, int], None] | None = None
         self.on_ship_undocked: Callable[[str, str, str, int], None] | None = None
         self.on_ship_destroyed: Callable[[str, int, str], None] | None = None
@@ -237,6 +238,10 @@ class HybridPropagationScheduler:
         port = next((p for p in st.ports if p.berth_id == berth_id), None)
         if port is None:
             return {"ok": False, "reason": "unknown_berth"}
+        if self.berth_size_check_fn is not None:
+            size_refusal = self.berth_size_check_fn(ship_id, station_id)
+            if isinstance(size_refusal, dict) and not size_refusal.get("ok", True):
+                return size_refusal
 
         # Enforce exclusive berth occupancy before modifying ship pose or latch state
         occupant = next(

@@ -48,6 +48,7 @@ from .atmosphere import CockpitAtmosphereFeed
 from .career_opener import CAREER_OPENER_CONFIG_KEY, CareerOpenerTracker
 from .company import COMPANY_CONFIG_KEY, CompanyLogisticsDirector
 from .passengers import PASSENGER_CONFIG_KEY, PassengerServiceDirector
+from .fleet_ops_phase_b import PHASE_B_CONFIG_KEY, PhaseBFleetOpsDirector
 from .crew_ops import CREW_OPS_CONFIG_KEY, CrewAndMaintenanceDirector
 from .stealth_and_consequences import compute_ship_stealth_profile
 from .story_arcs import STORY_ARCS_CONFIG_KEY, StoryArcDirector
@@ -409,6 +410,10 @@ class CeresPersistentWorld:
             world=self,
             on_mutated=self._on_passengers_mutated,
         )
+        self.phase_b = PhaseBFleetOpsDirector(
+            world=self,
+            on_mutated=self._on_phase_b_mutated,
+        )
         self.atmosphere = CockpitAtmosphereFeed(self)
         self.recovery = OutageRecoveryManager(
             store, runtime.universe_id, expected_catalogue_hash=catalogue.catalogue_hash
@@ -497,6 +502,10 @@ class CeresPersistentWorld:
         self.runtime._passengers_ship_get_fn = self.get_ship_passengers
         self.runtime._passengers_ship_action_fn = self.ship_passenger_action
         self.runtime._passenger_ship_summary_fn = self.passengers.ship_passenger_summary_compact
+        self.runtime._phase_b_ship_get_fn = self.get_ship_fleet_ops
+        self.runtime._phase_b_ship_action_fn = self.ship_fleet_ops_action
+        self.runtime._phase_b_ship_summary_fn = self.phase_b.ship_summary_compact
+        self.scheduler.berth_size_check_fn = self.phase_b.check_ship_berth_size
         self.crew_ops.payer_wallet_fn = self.companies.ship_payer_wallet_id
         self.crew_ops.expense_hook_fn = self.companies.record_ship_expense
         self.crew_ops.passenger_count_fn = self.passengers.boarded_passenger_count
@@ -601,6 +610,8 @@ class CeresPersistentWorld:
             rt.config[COMPANY_CONFIG_KEY] = self.companies.export_state()
         if hasattr(self, "passengers"):
             rt.config[PASSENGER_CONFIG_KEY] = self.passengers.export_state()
+        if hasattr(self, "phase_b"):
+            rt.config[PHASE_B_CONFIG_KEY] = self.phase_b.export_state()
 
     def _on_plan_revoke(self, ship_id: str, account_id: str) -> None:
         self.autonomy.hold_plans_for_principal(ship_id, account_id, reason="grant_revoked")
@@ -1657,6 +1668,25 @@ class CeresPersistentWorld:
                 epoch_ns=int(self.runtime.clock.sim_time_ns),
             )
         return res
+
+    def _on_phase_b_mutated(self, ship_id: str | None = None) -> None:
+        if ship_id:
+            rec = self.runtime.registry.get(ship_id)
+            if rec is not None:
+                rec.revision += 1
+            self.sync_ship_actors_from_nodes([ship_id])
+        self.runtime.revision += 1
+        self._persist_or_defer()
+
+    def get_ship_fleet_ops(self, ship_id: str) -> dict[str, Any]:
+        self.materialize_all_nodes(int(self.runtime.clock.sim_time_ns))
+        return self.phase_b.build_ship_view(str(ship_id))
+
+    def ship_fleet_ops_action(self, ship_id: str, *, principal_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        self.materialize_all_nodes(int(self.runtime.clock.sim_time_ns))
+        return self.phase_b.handle_ship_action(
+            ship_id=str(ship_id), principal_id=str(principal_id), payload=dict(payload or {})
+        )
 
     def _on_ship_undocked(self, ship_id: str, station_id: str, berth_id: str, epoch_ns: int) -> None:
         self.trade.on_undocked(ship_id, station_id, berth_id, epoch_ns)
@@ -2905,6 +2935,11 @@ class CeresPersistentWorld:
             saved_px = new_rt.config.get(PASSENGER_CONFIG_KEY)
             if isinstance(saved_px, dict):
                 self.passengers.restore_state(saved_px)
+        if hasattr(self, "phase_b"):
+            self.phase_b.world = self
+            saved_pb = new_rt.config.get(PHASE_B_CONFIG_KEY)
+            if isinstance(saved_pb, dict):
+                self.phase_b.restore_state(saved_pb)
         self._bind_callbacks()
         self.sync_ship_actors_from_nodes()
 
@@ -3496,6 +3531,39 @@ class CeresPersistentWorld:
                         entity_id=px_ev.get("ship_id") or px_ev.get("manifest_id"),
                         payload=px_ev,
                     ))
+            if hasattr(self, "phase_b") and (not use_lazy or ((commit_tick % 10) == 0)):
+                for pb_ev in self.phase_b.advance_to(commit_ns):
+                    all_events.append(self.runtime._record_event(
+                        kind=str(pb_ev.get("kind", "pu_phase_b_event")),
+                        priority=19,
+                        entity_id=pb_ev.get("ship_id") or pb_ev.get("run_id") or pb_ev.get("escort_id"),
+                        payload=pb_ev,
+                    ))
+                    if hasattr(self, "atmosphere"):
+                        if pb_ev.get("kind") == "race_finished" and pb_ev.get("ship_id"):
+                            self.atmosphere.emit_payoff(
+                                str(pb_ev["ship_id"]),
+                                kind="PAYDAY",
+                                title=f"Slingshot Race · {pb_ev.get('medal', 'FINISH')}",
+                                subtitle=str(pb_ev.get("title", "Orbital Time Trial")),
+                                metrics=[
+                                    {"label": "TIME", "value": f"{float(pb_ev.get('elapsed_s', 0.0)):.1f} s"},
+                                    {"label": "PRIZE", "value": f"+{float(pb_ev.get('payout_minor', 0)) / 100.0:.0f} Cr"},
+                                ],
+                                epoch_ns=commit_ns,
+                            )
+                        elif pb_ev.get("kind") == "escort_completed" and pb_ev.get("ship_id"):
+                            self.atmosphere.emit_payoff(
+                                str(pb_ev["ship_id"]),
+                                kind="PAYDAY",
+                                title="Convoy Escort Completed",
+                                subtitle=str(pb_ev.get("title", "Convoy arrived safely")),
+                                metrics=[
+                                    {"label": "PAYOUT", "value": f"+{float(pb_ev.get('settled_minor', 0)) / 100.0:.0f} Cr"},
+                                    {"label": "STANDING", "value": "+5"},
+                                ],
+                                epoch_ns=commit_ns,
+                            )
             clk.advance_to_tick(commit_tick)
             now_ns = int(clk.sim_time_ns)
             if commit_ns > prev_ns:
@@ -4971,6 +5039,9 @@ def open_ceres_universe(
         saved_pax = rt.config.get(PASSENGER_CONFIG_KEY)
         if isinstance(saved_pax, dict):
             world.passengers.restore_state(saved_pax)
+        saved_pb = rt.config.get(PHASE_B_CONFIG_KEY)
+        if isinstance(saved_pb, dict):
+            world.phase_b.restore_state(saved_pb)
         return world
     except Exception:
         store.close()
