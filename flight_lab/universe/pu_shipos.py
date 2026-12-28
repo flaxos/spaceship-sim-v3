@@ -504,14 +504,15 @@ def _format_pu_fleet_ops(*, ship_id: str, world: Any) -> list[str]:
         f"Rad {env.get('radiation_dose_msv', 0):.1f} mSv · Fatigue {env.get('structural_fatigue', 0)*100:.0f}%",
     ]
     for sv in (st.get("surveys") or ())[:3]:
-        lines.append(f"  [SCIENCE/{sv['status']}] {sv['survey_id']} · {sv['title']} (T{sv['required_lab_tier']} · {sv['bounty_cr']:.0f} Cr)")
+        lines.append(f"  [SCIENCE/{sv['status']}] {sv['survey_id']} · {sv['title']} (T{sv['required_lab_tier']} · {sv['bounty_cr']:.0f} Cr · nav: `rendezvous {sv.get('rendezvous_target_id', '')}`)")
     if st.get("active_race"):
         ar = st["active_race"]
-        lines.append(f"  [ACTIVE RACE] {ar['circuit_id']} · Gate {ar['next_gate_index']} · {ar['elapsed_s']:.1f}s")
+        ng_hint = f" · nav: `rendezvous {ar['next_gate_target_id']}`" if ar.get("next_gate_target_id") else ""
+        lines.append(f"  [ACTIVE RACE] {ar['circuit_id']} · Gate {ar['next_gate_index']} · {ar['elapsed_s']:.1f}s{ng_hint}")
     for c in (st.get("circuits") or ())[:3]:
         lines.append(f"  [CIRCUIT] {c['circuit_id']} · {c['title']} ({c['race_class']} · Entry {c['entry_fee_cr']:.0f} Cr · Gold {c['gold_payout_cr']:.0f} Cr)")
     for e in (st.get("escorts") or ())[:3]:
-        lines.append(f"  [ESCORT/{e['status']}] {e['escort_id']} · {e['title']} ({e['reward_cr']:.0f} Cr)")
+        lines.append(f"  [ESCORT/{e['status']}] {e['escort_id']} · {e['title']} ({e['reward_cr']:.0f} Cr · nav: `rendezvous {e.get('rendezvous_target_id', '')}`)")
     return lines
 
 
@@ -771,9 +772,9 @@ def _translate_to_pu_commands(raw_line: str) -> tuple[str, list[dict[str, Any]],
     if cmd in ("arbitrage", "arb", "markets", "solmarkets"):
         q_filt = args[0].strip() if args else ""
         return "read", [{"read_kind": "arbitrage", "filter": q_filt}], None
-    if cmd in ("rendezvous", "approach", "rv"):
+    if cmd in ("rendezvous", "approach", "rv", "flyto"):
         if not args:
-            return "error", [], "usage: rendezvous <target_id> [skip]"
+            return "error", [], "usage: rendezvous <target_id|race_gate:...|tender:...|escort:...|survey:...> [skip]"
         do_adv = len(args) >= 2 and args[1].lower() in ("skip", "now", "fast", "advance")
         return "rendezvous", [{"target_id": args[0], "advance": do_adv}], None
     if cmd == "charter" and not args:

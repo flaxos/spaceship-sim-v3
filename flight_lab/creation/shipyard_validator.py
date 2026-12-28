@@ -34,6 +34,16 @@ ROLE_DEFAULT_VISUAL_MODEL = {
     "escort": "corvette_escort",
     "tug": "heavy_tug",
     "gunship": "bastion_gunship",
+    "mining": "heavy_tug",
+    "stealth": "kestrel_recon",
+    "research": "lab_courier",
+    "scout": "kestrel_recon",
+    "racing": "morrigan_patrol",
+    "transport_third": "heavy_tug",
+    "transport_second": "lab_courier",
+    "transport_first": "corvette_escort",
+    "destroyer": "bastion_gunship",
+    "cruiser": "bastion_gunship",
 }
 
 
@@ -149,7 +159,15 @@ def evaluate_shipyard_design(
 ) -> dict[str, Any]:
     """Validate & resolve a custom hull design (merging optional engine/railgun/pdc/ordnance IDs)
     and return live engineering, thermal, IR, Δv, and PDC coverage certification metrics."""
-    from ..hulls.schema import VALID_BRIDGE_CLASSES, VALID_ROLES, validate_hull
+    from ..hulls.schema import (
+        DEFAULT_CABIN_CLASS_BY_ROLE,
+        DEFAULT_HAB_BERTHS_BY_ROLE,
+        VALID_BERTH_SIZES,
+        VALID_BRIDGE_CLASSES,
+        VALID_CABIN_CLASSES,
+        VALID_ROLES,
+        validate_hull,
+    )
 
     if not isinstance(hull_input, dict):
         raise ValueError("hull_design_must_be_object")
@@ -222,7 +240,10 @@ def evaluate_shipyard_design(
     geom["dimensions_m"] = [round(L, 2), round(W, 2), round(H, 2)]
     min_bound_r = round(0.5 * math.hypot(L, max(W, H)), 2)
     geom["bounding_radius_m"] = round(max(min_bound_r, float(geom.get("bounding_radius_m") or min_bound_r)), 2)
-    bcls = str(geom.get("bridge_class") or ("SMALL_CANOPY" if role == "recon" else ("LARGE_CIC" if role in ("gunship", "tug") else "MEDIUM_DECK"))).upper()
+    bcls = str(geom.get("bridge_class") or (
+        "SMALL_CANOPY" if role in ("recon", "scout", "racing", "stealth")
+        else ("LARGE_CIC" if role in ("gunship", "tug", "mining", "destroyer", "cruiser", "transport_third", "transport_second", "transport_first") else "MEDIUM_DECK")
+    )).upper()
     if bcls not in VALID_BRIDGE_CLASSES:
         raise ValueError(f"invalid_bridge_class:{bcls}")
     geom["bridge_class"] = bcls
@@ -298,6 +319,61 @@ def evaluate_shipyard_design(
     data.setdefault("bus_split", {"drive": 0.52, "rcs": 0.14, "coolant": 0.14, "sensors": 0.10, "pd": 0.10})
     data.setdefault("enabled_seats", ["helm", "engineering", "ops", "command", "tactical"])
 
+    # Phase-A / Phase-B 16-Hull Role Capabilities & Certification Fields (ADR-169 / ADR-171)
+    default_cabin = DEFAULT_CABIN_CLASS_BY_ROLE.get(role, "SECOND_CLASS")
+    cabin_cls = str(data.get("cabin_class") or default_cabin).strip().upper()
+    if cabin_cls not in VALID_CABIN_CLASSES:
+        raise ValueError(f"invalid_cabin_class:{cabin_cls}")
+    data["cabin_class"] = cabin_cls
+
+    default_berths = int(DEFAULT_HAB_BERTHS_BY_ROLE.get(role, 4))
+    hab_berths = int(_bound(data.get("hab_berths", default_berths), 0, 120, "hab_berths"))
+    data["hab_berths"] = hab_berths
+
+    if data.get("berth_size_class"):
+        berth_sz = str(data["berth_size_class"]).strip().upper()
+        if berth_sz not in VALID_BERTH_SIZES:
+            raise ValueError(f"invalid_berth_size_class:{berth_sz}")
+    else:
+        if L >= 130.0 or dry_kg >= 25_000.0 or role in ("mining", "cruiser", "transport_third"):
+            berth_sz = "CAPITAL"
+        elif L >= 70.0 or dry_kg >= 5_000.0 or role in ("destroyer", "gunship", "tug", "transport_second", "transport_first"):
+            berth_sz = "LARGE"
+        elif L <= 35.0 and dry_kg <= 950.0 and role in ("recon", "scout", "racing", "stealth"):
+            berth_sz = "SMALL"
+        else:
+            berth_sz = "MEDIUM"
+    data["berth_size_class"] = berth_sz
+
+    default_sig = 0.35 if role == "stealth" else (0.70 if role in ("recon", "scout") else 1.0)
+    sig_mult = round(_bound(data.get("signature_multiplier", default_sig), 0.15, 3.0, "signature_multiplier"), 3)
+    data["signature_multiplier"] = sig_mult
+
+    default_sens = 1.85 if role in ("research", "scout") else (1.35 if role in ("recon", "stealth", "cruiser") else 1.0)
+    sens_mult = round(_bound(data.get("sensor_range_multiplier", default_sens), 0.5, 3.0, "sensor_range_multiplier"), 3)
+    data["sensor_range_multiplier"] = sens_mult
+
+    default_mine = 2.5 if role == "mining" else (1.5 if role == "tug" else 1.0)
+    mine_mult = round(_bound(data.get("mining_yield_multiplier", default_mine), 0.5, 5.0, "mining_yield_multiplier"), 3)
+    data["mining_yield_multiplier"] = mine_mult
+
+    default_lab = 2 if role == "research" else (1 if role == "scout" else 0)
+    lab_tier = int(_bound(data.get("science_lab_tier", default_lab), 0, 3, "science_lab_tier"))
+    data["science_lab_tier"] = lab_tier
+
+    default_min_crew = (
+        6 if role == "cruiser"
+        else (5 if role == "destroyer" else (4 if role in ("mining", "transport_third") else (3 if role in ("gunship", "transport_second", "research") else (1 if role in ("racing", "scout", "recon") else 2))))
+    )
+    min_crew = int(_bound(data.get("min_crew", default_min_crew), 1, 32, "min_crew"))
+    data["min_crew"] = min_crew
+
+    if "lore_summary" in data and data["lore_summary"] is not None:
+        lore_s = str(data["lore_summary"]).strip()
+        if len(lore_s) > 320:
+            lore_s = lore_s[:320]
+        data["lore_summary"] = lore_s
+
     if rail_doc is not None:
         data["weapon_mount"] = rail_doc["mount_type"]
         data["weapon_gimbal_deg"] = float(rail_doc["gimbal_deg"])
@@ -346,10 +422,10 @@ def evaluate_shipyard_design(
     peak_combat_draw_mw = avionics_mw + pdc_burst_mw + rail_avg_mw * 0.35
     reactor_margin_mw = reactor_mw - peak_combat_draw_mw
 
-    # IR signature approximation aligned with ShipSystems / SensorSuite
-    open_ir_kw = round(18.0 + reactor_mw * 2.2 + rad_area * 0.45, 1)
-    dark_ir_kw = round(max(6.0, open_ir_kw * 0.34), 1)
-    torch_ir_kw = round(open_ir_kw + (thrust_n / 1000.0) * 14.5, 1)
+    # IR signature approximation aligned with ShipSystems / SensorSuite & stealth hull baffles
+    open_ir_kw = round((18.0 + reactor_mw * 2.2 + rad_area * 0.45) * sig_mult, 1)
+    dark_ir_kw = round(max(3.0, open_ir_kw * 0.34), 1)
+    torch_ir_kw = round(open_ir_kw + (thrust_n / 1000.0) * 14.5 * max(0.55, sig_mult), 1)
     dark_detect_m = round(650.0 + 185.0 * math.sqrt(dark_ir_kw), 0)
     torch_detect_m = round(900.0 + 340.0 * math.sqrt(torch_ir_kw), 0)
 
@@ -372,6 +448,22 @@ def evaluate_shipyard_design(
         warnings.append(f"Tight reactor combat margin ({reactor_margin_mw:.2f} MW) under simultaneous PDC + railgun recharge.")
     if pd_n == 0 and rg_n == 0:
         warnings.append("Unarmed civilian frame (0 PDCs, 0 railguns) — ineligible for combat encounter objectives.")
+
+    role_certification = {
+        "role_class": role,
+        "cabin_class": cabin_cls,
+        "hab_berths": hab_berths,
+        "berth_size_class": berth_sz,
+        "signature_multiplier": sig_mult,
+        "sensor_range_multiplier": sens_mult,
+        "mining_yield_multiplier": mine_mult,
+        "science_lab_tier": lab_tier,
+        "min_crew": min_crew,
+        "max_mining_pulse_kg": round(120.0 * mine_mult, 1),
+        "prospect_range_m": round(5_000.0 * sens_mult, 0),
+        "racing_light_eligible": role in ("racing", "recon", "scout", "courier"),
+        "capital_tender_required_at_outposts": berth_sz in ("LARGE", "CAPITAL"),
+    }
 
     metrics = {
         "dry_mass_kg": round(dry_kg, 1),
@@ -398,10 +490,12 @@ def evaluate_shipyard_design(
         "pdc_overlap_pct": pdc_cov["multi_overlap_pct"],
         "pdc_blind_sectors": pdc_cov["blind_sectors"],
         "railgun_recoil_dv_mps": round(recoil_dv_mps, 4),
+        "role_certification": role_certification,
     }
     return {
         "valid": True,
         "resolved": data,
         "metrics": metrics,
+        "role_certification": role_certification,
         "warnings": warnings,
     }

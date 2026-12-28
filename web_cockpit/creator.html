@@ -1033,6 +1033,16 @@
                 <option value="recon">recon</option>
                 <option value="courier">courier</option>
                 <option value="tug">tug</option>
+                <option value="mining">mining</option>
+                <option value="stealth">stealth</option>
+                <option value="research">research</option>
+                <option value="scout">scout</option>
+                <option value="racing">racing</option>
+                <option value="transport_third">transport_third</option>
+                <option value="transport_second">transport_second</option>
+                <option value="transport_first">transport_first</option>
+                <option value="destroyer">destroyer</option>
+                <option value="cruiser">cruiser</option>
               </select>
             </div>
             <div class="field">
@@ -1149,6 +1159,51 @@
             <div class="field">
               <label for="hpTether">Magnetic Tether Winch [0–2]</label>
               <input id="hpTether" type="number" step="1" min="0" max="2" value="1">
+            </div>
+          </div>
+
+          <div class="section-divider">ROLE CAPABILITIES, CABIN CLASS &amp; BERTH SIZE</div>
+          <div class="form-grid">
+            <div class="field">
+              <label for="hullCabinClass">Passenger Cabin Class</label>
+              <select id="hullCabinClass">
+                <option value="THIRD_CLASS">THIRD_CLASS (Steerage)</option>
+                <option value="SECOND_CLASS" selected>SECOND_CLASS (Standard)</option>
+                <option value="FIRST_CLASS">FIRST_CLASS (Luxury VIP)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="hullHabBerths">Hab / Passenger Berths [0–120]</label>
+              <input id="hullHabBerths" type="number" step="1" min="0" max="120" value="6">
+            </div>
+            <div class="field">
+              <label for="hullBerthSize">Station Berth Size Class</label>
+              <select id="hullBerthSize">
+                <option value="SMALL">SMALL (Outpost Collar)</option>
+                <option value="MEDIUM" selected>MEDIUM (Standard Collar)</option>
+                <option value="LARGE">LARGE (Major Hub Collar)</option>
+                <option value="CAPITAL">CAPITAL (Shipyard / Orbital Tender)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="hullMinCrew">Minimum Safe Crew [1–32]</label>
+              <input id="hullMinCrew" type="number" step="1" min="1" max="32" value="2">
+            </div>
+            <div class="field">
+              <label for="hullSigMult">IR Signature Mult [0.15–3.0]</label>
+              <input id="hullSigMult" type="number" step="0.05" min="0.15" max="3.0" value="1.0">
+            </div>
+            <div class="field">
+              <label for="hullSensMult">Sensor Range Mult [0.5–3.0]</label>
+              <input id="hullSensMult" type="number" step="0.05" min="0.5" max="3.0" value="1.0">
+            </div>
+            <div class="field">
+              <label for="hullMineMult">Mining Yield Mult [0.5–5.0]</label>
+              <input id="hullMineMult" type="number" step="0.1" min="0.5" max="5.0" value="1.0">
+            </div>
+            <div class="field">
+              <label for="hullLabTier">Science Lab Tier [0–3]</label>
+              <input id="hullLabTier" type="number" step="1" min="0" max="3" value="0">
             </div>
           </div>
 
@@ -1445,6 +1500,10 @@
           <div class="metric-box">
             <div class="metric-lbl">RAIL RECOIL / SLUG</div>
             <div id="metricRecoilDv" class="metric-val">--</div>
+          </div>
+          <div class="metric-box">
+            <div class="metric-lbl">ROLE CERTIFICATION</div>
+            <div id="metricRoleCert" class="metric-val ok">--</div>
           </div>
         </div>
 
@@ -2379,6 +2438,7 @@
                 <option value="distress_vessel">Distress Mayday Vessel (O2 Leak)</option>
                 <option value="salvage_wreck">Adrift Salvage Wreck</option>
                 <option value="npc_freighter">Logistics NPC Freighter (PU)</option>
+                <option value="canton_convoy">Canton Ice Hauler Convoy + Escort Contract (PU)</option>
                 <option value="player_ship">Controllable Player Ship (Docked)</option>
               </select>
             </div>
@@ -2539,6 +2599,8 @@
             <button type="button" class="btn amber" data-ship-fault="coolant_leak">COOLANT &amp; RADIATOR TRIP</button>
             <button type="button" class="btn danger" data-ship-fault="hud_emp_blackout">HUD EMP BLACKOUT</button>
             <button type="button" class="btn amber" data-ship-fault="fuel_leak">FUEL FEEDLINE LEAK</button>
+            <button type="button" class="btn danger" data-ship-fault="radiation_storm">SOLAR RADIATION STORM</button>
+            <button type="button" class="btn amber" data-ship-fault="he3_pellet_depletion">HE-3 PELLET DEPLETION</button>
             <button type="button" id="dirClearFaultsBtn" class="btn teal" data-ship-fault="clear_all_faults">CLEAR / RESTORE ALL SHIP FAULTS</button>
           </div>
 

@@ -331,6 +331,14 @@ function collectHullPayload() {
     engine_profile_id: $("hullEngineSelect").value,
     railgun_id: $("hullRailgunSelect").value,
     pdc_id: $("hullPdcSelect").value,
+    cabin_class: $("hullCabinClass")?.value || "SECOND_CLASS",
+    hab_berths: Number($("hullHabBerths")?.value ?? 6),
+    berth_size_class: $("hullBerthSize")?.value || "MEDIUM",
+    min_crew: Number($("hullMinCrew")?.value ?? 2),
+    signature_multiplier: Number($("hullSigMult")?.value ?? 1.0),
+    sensor_range_multiplier: Number($("hullSensMult")?.value ?? 1.0),
+    mining_yield_multiplier: Number($("hullMineMult")?.value ?? 1.0),
+    science_lab_tier: Number($("hullLabTier")?.value ?? 0),
     hardpoints: {
       pd_turrets: Number($("hpPdc").value || 0),
       railguns: Number($("hpRail").value || 0),
@@ -443,6 +451,14 @@ function applyHullToForm(doc, cloneAsCustom = true) {
   $("hpTorp").value = hp.torpedo_tubes ?? 2;
   $("hpCm").value = hp.cm_racks ?? 12;
   $("hpTether").value = hp.tether_winch ?? 1;
+  if ($("hullCabinClass")) $("hullCabinClass").value = doc.cabin_class || "SECOND_CLASS";
+  if ($("hullHabBerths")) $("hullHabBerths").value = doc.hab_berths ?? 6;
+  if ($("hullBerthSize")) $("hullBerthSize").value = doc.berth_size_class || "MEDIUM";
+  if ($("hullMinCrew")) $("hullMinCrew").value = doc.min_crew ?? 2;
+  if ($("hullSigMult")) $("hullSigMult").value = doc.signature_multiplier ?? 1.0;
+  if ($("hullSensMult")) $("hullSensMult").value = doc.sensor_range_multiplier ?? 1.0;
+  if ($("hullMineMult")) $("hullMineMult").value = doc.mining_yield_multiplier ?? 1.0;
+  if ($("hullLabTier")) $("hullLabTier").value = doc.science_lab_tier ?? 0;
 
   const seats = new Set(doc.enabled_seats || ["helm"]);
   document.querySelectorAll(".hull-seat-cb").forEach((cb) => {
@@ -686,6 +702,11 @@ function updateHullMetricsUI(metrics, resolved, warnings) {
   const recoilNs = Number(resolved?.railgun_recoil_ns || 180);
   const rDv = Number(metrics.railgun_recoil_dv_mps || (recoilNs / Math.max(1, Number(metrics.wet_mass_kg || 2000)))).toFixed(3);
   $("metricRecoilDv").textContent = `${recoilNs.toFixed(0)} N·s (${rDv} m/s)`;
+
+  const rc = metrics.role_certification;
+  if ($("metricRoleCert") && rc) {
+    $("metricRoleCert").textContent = `${rc.berth_size_class} · ${rc.cabin_class.replace("_CLASS", "")} (${rc.hab_berths}b) · Lab T${rc.science_lab_tier} · Crew ${rc.min_crew}+`;
+  }
 
   const wList = $("certWarnings");
   wList.replaceChildren();

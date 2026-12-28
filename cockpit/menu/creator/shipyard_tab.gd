@@ -47,6 +47,18 @@ var _hp_pdc_edit: LineEdit
 var _hp_rail_edit: LineEdit
 var _hp_torp_edit: LineEdit
 var _hp_tether_edit: LineEdit
+var _role_opt: OptionButton
+var _role_ids: Array[String] = []
+var _cabin_opt: OptionButton
+var _cabin_ids: Array[String] = []
+var _berth_opt: OptionButton
+var _berth_ids: Array[String] = []
+var _hab_berths_edit: LineEdit
+var _min_crew_edit: LineEdit
+var _sig_mult_edit: LineEdit
+var _sens_mult_edit: LineEdit
+var _mine_mult_edit: LineEdit
+var _lab_tier_edit: LineEdit
 var _spec_json_edit: TextEdit
 
 var _cert_banner: Label
@@ -156,6 +168,34 @@ func _build_ui() -> void:
 	_hp_rail_edit = UI.mk_field_text(g2, "Rail Mounts", "1")
 	_hp_torp_edit = UI.mk_field_text(g2, "Torpedo Bays", "2")
 	_hp_tether_edit = UI.mk_field_text(g2, "Tether Winch", "1")
+
+	var g3 := GridContainer.new()
+	g3.columns = 3
+	g3.add_theme_constant_override("h_separation", 8)
+	g3.add_theme_constant_override("v_separation", 6)
+	_hull_fields_box.add_child(g3)
+	_role_opt = UI.mk_field_opt(g3, "Hull Role Class")
+	_role_ids = UI.populate_opt(_role_opt, [
+		["escort", "escort"], ["gunship", "gunship"], ["patrol", "patrol"], ["recon", "recon"],
+		["courier", "courier"], ["tug", "tug"], ["mining", "mining"], ["stealth", "stealth"],
+		["research", "research"], ["scout", "scout"], ["racing", "racing"],
+		["transport_third", "transport_third"], ["transport_second", "transport_second"],
+		["transport_first", "transport_first"], ["destroyer", "destroyer"], ["cruiser", "cruiser"],
+	], "escort")
+	_cabin_opt = UI.mk_field_opt(g3, "Cabin Class")
+	_cabin_ids = UI.populate_opt(_cabin_opt, [
+		["THIRD_CLASS", "THIRD_CLASS"], ["SECOND_CLASS", "SECOND_CLASS"], ["FIRST_CLASS", "FIRST_CLASS"],
+	], "SECOND_CLASS")
+	_berth_opt = UI.mk_field_opt(g3, "Berth Size Class")
+	_berth_ids = UI.populate_opt(_berth_opt, [
+		["SMALL", "SMALL"], ["MEDIUM", "MEDIUM"], ["LARGE", "LARGE"], ["CAPITAL", "CAPITAL"],
+	], "MEDIUM")
+	_hab_berths_edit = UI.mk_field_text(g3, "Hab Berths", "6")
+	_min_crew_edit = UI.mk_field_text(g3, "Min Crew", "2")
+	_lab_tier_edit = UI.mk_field_text(g3, "Science Lab Tier", "0")
+	_sig_mult_edit = UI.mk_field_text(g3, "IR Sig Mult", "1.0")
+	_sens_mult_edit = UI.mk_field_text(g3, "Sensor Mult", "1.0")
+	_mine_mult_edit = UI.mk_field_text(g3, "Mining Mult", "1.0")
 
 	_spec_json_edit = UI.mk_field_textarea(lp, "Component / Full Spec JSON (Engines, Weapons, PDCs, Loadouts & Advanced Fields)", 140.0)
 
@@ -502,6 +542,15 @@ func _apply_doc_to_ui() -> void:
 		_select_opt(_engine_opt, _engine_ids, str(current_doc.get("engine_profile_id", "epstein_torch")))
 		_select_opt(_weapon_opt, _weapon_ids, str(current_doc.get("weapon_id", "railgun_stock")))
 		_select_opt(_pdc_opt, _pdc_ids, str(current_doc.get("pdc_id", "pdc_40mm_stock")))
+		_select_opt(_role_opt, _role_ids, str(current_doc.get("role_class", "escort")))
+		_select_opt(_cabin_opt, _cabin_ids, str(current_doc.get("cabin_class", "SECOND_CLASS")))
+		_select_opt(_berth_opt, _berth_ids, str(current_doc.get("berth_size_class", "MEDIUM")))
+		_hab_berths_edit.text = str(current_doc.get("hab_berths", 6))
+		_min_crew_edit.text = str(current_doc.get("min_crew", 2))
+		_lab_tier_edit.text = str(current_doc.get("science_lab_tier", 0))
+		_sig_mult_edit.text = str(current_doc.get("signature_multiplier", 1.0))
+		_sens_mult_edit.text = str(current_doc.get("sensor_range_multiplier", 1.0))
+		_mine_mult_edit.text = str(current_doc.get("mining_yield_multiplier", 1.0))
 		_refresh_3d_model()
 	_spec_json_edit.text = JSON.stringify(current_doc, "  ")
 
@@ -556,6 +605,21 @@ func sync_doc_from_ui() -> Dictionary:
 	hp["torpedo_bays"] = int(_hp_torp_edit.text)
 	hp["tether_winch"] = int(_hp_tether_edit.text)
 	current_doc["hardpoints"] = hp
+	var rc_s := UI.opt_selected_id(_role_opt, _role_ids)
+	if not rc_s.is_empty():
+		current_doc["role_class"] = rc_s
+	var cc_s := UI.opt_selected_id(_cabin_opt, _cabin_ids)
+	if not cc_s.is_empty():
+		current_doc["cabin_class"] = cc_s
+	var bs_s := UI.opt_selected_id(_berth_opt, _berth_ids)
+	if not bs_s.is_empty():
+		current_doc["berth_size_class"] = bs_s
+	current_doc["hab_berths"] = int(_hab_berths_edit.text)
+	current_doc["min_crew"] = int(_min_crew_edit.text)
+	current_doc["science_lab_tier"] = int(_lab_tier_edit.text)
+	current_doc["signature_multiplier"] = float(_sig_mult_edit.text)
+	current_doc["sensor_range_multiplier"] = float(_sens_mult_edit.text)
+	current_doc["mining_yield_multiplier"] = float(_mine_mult_edit.text)
 	_spec_json_edit.text = JSON.stringify(current_doc, "  ")
 	return current_doc
 
@@ -577,13 +641,21 @@ func validate_current() -> Dictionary:
 	UI.set_banner_state(_cert_banner, "CERTIFIED · %s PASSES CONSERVATION LAWS" % active_category.to_upper(), false)
 	var m: Dictionary = data.get("metrics", {}) if data.get("metrics") is Dictionary else {}
 	if not m.is_empty():
-		_metrics_lbl.text = "dV: %.0f m/s (full %.0f) | TWR: %.2f G | Rad 100%%: %.0f K | Margin: %.1f MW | PDC Sky: %.1f%%" % [
-			float(m.get("dv_unloaded_mps", 0.0)),
-			float(m.get("dv_loaded_mps", 0.0)),
+		var rcert: Dictionary = m.get("role_certification", {}) if m.get("role_certification") is Dictionary else {}
+		var role_sfx := (" | Role: %s/%s/%db/T%d" % [
+			str(rcert.get("berth_size_class", "MED")),
+			str(rcert.get("cabin_class", "SECOND_CLASS")).replace("_CLASS", ""),
+			int(rcert.get("hab_berths", 0)),
+			int(rcert.get("science_lab_tier", 0)),
+		]) if not rcert.is_empty() else ""
+		_metrics_lbl.text = "dV: %.0f m/s (full %.0f) | TWR: %.2f G | Rad 100%%: %.0f K | Margin: %.1f MW | PDC Sky: %.1f%%%s" % [
+			float(m.get("delta_v_unloaded_mps", m.get("dv_unloaded_mps", 0.0))),
+			float(m.get("delta_v_loaded_mps", m.get("dv_loaded_mps", 0.0))),
 			float(m.get("twr_wet_g", 0.0)),
-			float(m.get("radiator_eq_100_k", 0.0)),
-			float(m.get("reactor_combat_margin_mw", 0.0)),
-			float(m.get("pdc_sky_coverage_pct", 0.0)),
+			float(m.get("steady_radiator_max_k", m.get("radiator_eq_100_k", 0.0))),
+			float(m.get("reactor_margin_mw", m.get("reactor_combat_margin_mw", 0.0))),
+			float(m.get("pdc_coverage_pct", m.get("pdc_sky_coverage_pct", 0.0))),
+			role_sfx,
 		]
 	else:
 		_metrics_lbl.text = "Validated %s '%s'." % [active_category, _doc_id_value(payload)]
