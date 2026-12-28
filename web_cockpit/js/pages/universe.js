@@ -1514,6 +1514,116 @@ function renderActiveMissionCard() {
       }
       return;
     }
+
+    // Track J: Active Phase-B Role Mission (Slingshot Race, Science Survey, Convoy Escort)
+    const foSum = latestState?.fleet_ops || {};
+    const actRace = latestFleetOps?.active_race || (foSum.active_race_run_id ? {
+      run_id: foSum.active_race_run_id,
+      circuit_id: foSum.active_race,
+      circuit_title: foSum.active_race_title || foSum.active_race,
+      next_gate_index: foSum.active_race_next_gate_idx || 0,
+      gate_count: foSum.active_race_gate_count || 3,
+      next_gate_label: foSum.active_race_next_gate_label || "Next Gate",
+      next_gate_target_id: foSum.active_race_next_gate_target_id || "",
+      body_id: foSum.active_race_body_id || "",
+    } : null);
+    if (actRace && actRace.next_gate_target_id) {
+      const gIdx = Number(actRace.next_gate_index || 0);
+      const gTot = Math.max(1, Number(actRace.gate_count || 3));
+      const gLbl = actRace.next_gate_label || `Gate ${gIdx + 1}`;
+      cardEl.dataset.missionState = "active";
+      if (badgeEl) { badgeEl.textContent = "ACTIVE MISSION · SLINGSHOT RACE"; badgeEl.className = "pill ok"; }
+      if (costPill) { costPill.textContent = `GATE ${gIdx + 1}/${gTot}`; costPill.hidden = false; }
+      if (payPill) { payPill.textContent = gLbl; payPill.hidden = false; }
+      if (warnEl) warnEl.hidden = true;
+      if (stepsEl) stepsEl.hidden = true;
+      if (cancelBtn) { cancelBtn.hidden = true; cancelBtn.dataset.contractId = ""; }
+      if (titleEl) titleEl.textContent = `${actRace.circuit_title || prettyToken(actRace.circuit_id)} — Fly through ${gLbl}`;
+      if (primaryBtn) {
+        primaryBtn.disabled = false;
+        primaryBtn.dataset.contractId = "";
+        primaryBtn.dataset.missionAction = "phase_b_rendezvous";
+        primaryBtn.dataset.rendezvousTarget = actRace.next_gate_target_id;
+        primaryBtn.textContent = "FLY TO NEXT GATE";
+      }
+      return;
+    }
+
+    const foSurveys = Array.isArray(latestFleetOps?.surveys) ? latestFleetOps.surveys : [];
+    const actSurvey = foSurveys.find((s) => s.assigned_ship_id === myShip && (s.status === "ACTIVE" || s.status === "SAMPLED"))
+      || (foSum.active_survey_id ? {
+        survey_id: foSum.active_survey_id,
+        title: foSum.active_survey,
+        status: foSum.active_survey_status,
+        sponsor_station_id: foSum.active_survey_sponsor_station_id,
+        bounty_cr: foSum.active_survey_bounty_cr || 0,
+        transmit_payout_cr: Number(foSum.active_survey_bounty_cr || 0) * 0.65,
+        rendezvous_target_id: foSum.active_survey_target_id,
+      } : null);
+    if (actSurvey) {
+      const svStatus = String(actSurvey.status || "ACTIVE").toUpperCase();
+      const svCr = Number(actSurvey.bounty_cr || 0);
+      const txCr = Number(actSurvey.transmit_payout_cr || svCr * 0.65);
+      cardEl.dataset.missionState = "active";
+      if (badgeEl) { badgeEl.textContent = "ACTIVE MISSION · SCIENCE SURVEY"; badgeEl.className = "pill ok"; }
+      if (costPill) { costPill.textContent = svStatus; costPill.hidden = false; }
+      if (payPill) { payPill.textContent = `+${svCr.toFixed(0)} Cr`; payPill.hidden = false; }
+      if (warnEl) warnEl.hidden = true;
+      if (stepsEl) stepsEl.hidden = true;
+      if (cancelBtn) { cancelBtn.hidden = true; cancelBtn.dataset.contractId = ""; }
+      if (titleEl) titleEl.textContent = `${actSurvey.title || "Science Survey"} · Sponsor ${stationLabel(actSurvey.sponsor_station_id)}`;
+      if (primaryBtn) {
+        primaryBtn.disabled = false;
+        primaryBtn.dataset.contractId = "";
+        if (svStatus === "ACTIVE") {
+          primaryBtn.dataset.missionAction = "phase_b_rendezvous";
+          primaryBtn.dataset.rendezvousTarget = actSurvey.rendezvous_target_id || `survey:${actSurvey.survey_id}`;
+          primaryBtn.textContent = "FLY TO SURVEY SITE";
+        } else if (dockSt && dockSt === actSurvey.sponsor_station_id) {
+          primaryBtn.dataset.missionAction = "phase_b_action";
+          primaryBtn.dataset.phaseBAction = "deliver_sample";
+          primaryBtn.dataset.phaseBId = actSurvey.survey_id;
+          primaryBtn.textContent = `DELIVER SAMPLE (+${svCr.toFixed(0)} Cr)`;
+        } else {
+          primaryBtn.dataset.missionAction = "phase_b_action";
+          primaryBtn.dataset.phaseBAction = "transmit_data";
+          primaryBtn.dataset.phaseBId = actSurvey.survey_id;
+          primaryBtn.textContent = `TRANSMIT DATA (+${txCr.toFixed(0)} Cr)`;
+        }
+      }
+      return;
+    }
+
+    const foEscorts = Array.isArray(latestFleetOps?.escorts) ? latestFleetOps.escorts : [];
+    const actEscort = foEscorts.find((e) => e.escort_ship_id === myShip && e.status === "ACTIVE")
+      || (foSum.active_escort_id ? {
+        escort_id: foSum.active_escort_id,
+        title: foSum.active_escort,
+        convoy_ship_id: foSum.active_escort_convoy_id,
+        dest_station_id: foSum.active_escort_dest_station_id,
+        reward_cr: foSum.active_escort_reward_cr || 0,
+        rendezvous_target_id: foSum.active_escort_target_id,
+      } : null);
+    if (actEscort) {
+      const escCr = Number(actEscort.reward_cr || 0);
+      cardEl.dataset.missionState = "active";
+      if (badgeEl) { badgeEl.textContent = "ACTIVE MISSION · CONVOY ESCORT"; badgeEl.className = "pill ok"; }
+      if (costPill) { costPill.textContent = "15 KM FORMATION"; costPill.hidden = false; }
+      if (payPill) { payPill.textContent = `+${escCr.toFixed(0)} Cr`; payPill.hidden = false; }
+      if (warnEl) warnEl.hidden = true;
+      if (stepsEl) stepsEl.hidden = true;
+      if (cancelBtn) { cancelBtn.hidden = true; cancelBtn.dataset.contractId = ""; }
+      if (titleEl) titleEl.textContent = `${actEscort.title || "Convoy Escort"} -> ${stationLabel(actEscort.dest_station_id)}`;
+      if (primaryBtn) {
+        primaryBtn.disabled = false;
+        primaryBtn.dataset.contractId = "";
+        primaryBtn.dataset.missionAction = "phase_b_rendezvous";
+        primaryBtn.dataset.rendezvousTarget = actEscort.rendezvous_target_id || `escort:${actEscort.escort_id}`;
+        primaryBtn.textContent = "FLY TO CONVOY";
+      }
+      return;
+    }
+
     const activeArc = latestStoryArcs?.active_arc || null;
     if (activeArc && activeArc.current_chapter) {
       const ch = activeArc.current_chapter;
@@ -2895,6 +3005,19 @@ function drawCeresMap() {
 
 
   // Moving stations positioned by authoritative server pose or catalogue Kepler orbit
+  const berthRankMap = { SMALL: 1, MEDIUM: 2, LARGE: 3, CAPITAL: 4 };
+  const berthShortMap = { SMALL: "SML", MEDIUM: "MED", LARGE: "LRG", CAPITAL: "CAP" };
+  const foMapSnap = latestState?.fleet_ops || {};
+  const shipBerthCls = String(latestFleetOps?.hull_berth_size || foMapSnap.hull_berth_size || "MEDIUM").toUpperCase();
+  const shipBerthRank = berthRankMap[shipBerthCls] || 2;
+  const stBerthClasses = Object.assign({}, foMapSnap.station_berth_classes || {});
+  if (Array.isArray(latestFleetOps?.station_berths)) {
+    for (const sb of latestFleetOps.station_berths) {
+      if (sb?.station_id && sb?.max_berth_size) stBerthClasses[sb.station_id] = sb.max_berth_size;
+    }
+  }
+  const tenderReadySid = String(latestFleetOps?.tender_ready_station?.station_id || "");
+
   localStations.forEach((st, idx) => {
     const col = palette[idx % palette.length];
     const isSel = st.station_id === selectedDestId;
@@ -2902,10 +3025,25 @@ function drawCeresMap() {
     const [sxM, syM] = resolveStationPose2d(st, bodyGm, simS);
     const px = cx + sxM * scale;
     const py = cy - syM * scale;
+    const stBCls = String(stBerthClasses[st.station_id] || "").toUpperCase();
+    const stBRank = berthRankMap[stBCls] || 4;
+    const needsTender = Boolean(stBCls) && shipBerthRank > stBRank;
+    const showTenderRing = needsTender || (tenderReadySid && tenderReadySid === st.station_id);
+    if (showTenderRing) {
+      const tRadPx = Math.max(15, 2500 * scale);
+      ctx.save();
+      ctx.strokeStyle = needsTender ? "rgba(255, 184, 77, 0.72)" : "rgba(98, 245, 168, 0.65)";
+      ctx.lineWidth = 1.4;
+      ctx.setLineDash([4, 3]);
+      ctx.beginPath();
+      ctx.arc(px, py, tRadPx, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
     const half = isSel || isHov ? 6 : 5;
-    ctx.fillStyle = col;
+    ctx.fillStyle = needsTender ? "#ffb84d" : col;
     ctx.fillRect(px - half, py - half, half * 2, half * 2);
-    ctx.strokeStyle = col;
+    ctx.strokeStyle = needsTender ? "#ffb84d" : col;
     ctx.globalAlpha = isSel || isHov ? 0.95 : 0.45;
     ctx.lineWidth = isSel || isHov ? 1.9 : 1.2;
     ctx.beginPath();
@@ -2914,6 +3052,7 @@ function drawCeresMap() {
     ctx.globalAlpha = 1.0;
     placedObstacles.push({ x: px - 12, y: py - 12, w: 24, h: 24 });
     const stLbl = String(st.name || st.station_id).toUpperCase();
+    const stDispLbl = stBCls ? `${stLbl} [${berthShortMap[stBCls] || stBCls}]` : stLbl;
     hitList.push({
       kind: "station",
       id: `station:${st.station_id}`,
@@ -2924,8 +3063,93 @@ function drawCeresMap() {
       label: stLbl,
     });
     const flipLbl = px > W * 0.62;
-    placeCanvasLabel(stLbl, px, py, "bold 11px monospace", col, flipLbl ? "right" : "left", 11, 4);
+    placeCanvasLabel(stDispLbl, px, py, "bold 11px monospace", needsTender ? "#ffb84d" : col, flipLbl ? "right" : "left", 11, 4);
   });
+
+  // Track J: Phase-B 2D Orbital Overlays (Slingshot Race Gates, Convoy Escort 15 km Umbrella, Science Survey Site)
+  let raceGatesDrawn = 0;
+  let escortUmbrellaDrawn = false;
+  const raceBodyId = String(latestFleetOps?.active_race?.body_id || foMapSnap.active_race_body_id || "").toLowerCase();
+  const raceGates = Array.isArray(latestFleetOps?.active_race?.gates)
+    ? latestFleetOps.active_race.gates
+    : (Array.isArray(foMapSnap.active_race_gates) ? foMapSnap.active_race_gates : []);
+  const raceNextIdx = Number(latestFleetOps?.active_race?.next_gate_index ?? foMapSnap.active_race_next_gate_idx ?? 0);
+  if (raceGates.length > 0 && (!raceBodyId || raceBodyId === primaryBodyId)) {
+    ctx.save();
+    ctx.strokeStyle = "rgba(255, 209, 92, 0.55)";
+    ctx.lineWidth = 1.6;
+    ctx.setLineDash([6, 4]);
+    ctx.beginPath();
+    raceGates.forEach((g, idx) => {
+      const pos = Array.isArray(g.position_bci_m) ? g.position_bci_m : [0, 0, 0];
+      const gx = cx + Number(pos[0] || 0) * scale;
+      const gy = cy - Number(pos[1] || 0) * scale;
+      if (idx === 0) ctx.moveTo(gx, gy);
+      else ctx.lineTo(gx, gy);
+    });
+    ctx.stroke();
+    ctx.restore();
+    raceGates.forEach((g, idx) => {
+      const pos = Array.isArray(g.position_bci_m) ? g.position_bci_m : [0, 0, 0];
+      const gx = cx + Number(pos[0] || 0) * scale;
+      const gy = cy - Number(pos[1] || 0) * scale;
+      const gr = Math.max(7.5, Math.min(22, Number(g.radius_m || 1800) * scale));
+      const isNext = idx === raceNextIdx;
+      const isDone = idx < raceNextIdx;
+      const gCol = isNext ? "#ffd15c" : (isDone ? "#62f5a8" : "rgba(255, 209, 92, 0.65)");
+      ctx.strokeStyle = gCol;
+      ctx.lineWidth = isNext ? 2.4 : 1.5;
+      ctx.beginPath();
+      ctx.arc(gx, gy, gr, 0, Math.PI * 2);
+      ctx.stroke();
+      if (isNext) {
+        ctx.strokeStyle = "rgba(255, 209, 92, 0.45)";
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.arc(gx, gy, gr + 5, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      placeCanvasLabel(`G${idx + 1}${isNext ? " NEXT" : ""}`, gx, gy, "bold 10px monospace", gCol, gx > W * 0.65 ? "right" : "left", gr + 5, 3);
+      raceGatesDrawn += 1;
+    });
+  }
+
+  const escBodyId = String(foMapSnap.active_escort_body_id || "").toLowerCase();
+  const escConvPos = Array.isArray(foMapSnap.active_escort_convoy_pos_m) ? foMapSnap.active_escort_convoy_pos_m : null;
+  if (escConvPos && (!escBodyId || escBodyId === primaryBodyId)) {
+    const ex = cx + Number(escConvPos[0] || 0) * scale;
+    const ey = cy - Number(escConvPos[1] || 0) * scale;
+    const er = Math.max(16, 15000 * scale);
+    ctx.save();
+    ctx.strokeStyle = "rgba(98, 245, 168, 0.72)";
+    ctx.fillStyle = "rgba(98, 245, 168, 0.08)";
+    ctx.lineWidth = 1.6;
+    ctx.setLineDash([5, 4]);
+    ctx.beginPath();
+    ctx.arc(ex, ey, er, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+    placeCanvasLabel("ESCORT 15KM", ex, ey, "bold 10px monospace", "#62f5a8", ex > W * 0.65 ? "right" : "left", er + 4, -4);
+    escortUmbrellaDrawn = true;
+  }
+
+  const svBodyId = String(foMapSnap.active_survey_body_id || "").toLowerCase();
+  const svPos = Array.isArray(foMapSnap.active_survey_pos_m) ? foMapSnap.active_survey_pos_m : null;
+  if (svPos && (!svBodyId || svBodyId === primaryBodyId)) {
+    const vx = cx + Number(svPos[0] || 0) * scale;
+    const vy = cy - Number(svPos[1] || 0) * scale;
+    ctx.strokeStyle = "#d49eff";
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.moveTo(vx, vy - 7);
+    ctx.lineTo(vx + 7, vy);
+    ctx.lineTo(vx, vy + 7);
+    ctx.lineTo(vx - 7, vy);
+    ctx.closePath();
+    ctx.stroke();
+    placeCanvasLabel("SURVEY", vx, vy, "bold 10px monospace", "#d49eff", vx > W * 0.65 ? "right" : "left", 10, 4);
+  }
 
   // Active or selected trajectory arc in active local frame
   let flipDrawnLocal = false;
@@ -3135,6 +3359,8 @@ function drawCeresMap() {
     nearbyShipsDrawn: drawnNearLoc,
     outOfRangeShipsDrawn: drawnOorLoc,
     nearbyShipsTruncated: truncLoc,
+    raceGatesDrawn,
+    escortUmbrellaDrawn,
   };
   if (Math.abs(mapZoom - 1.0) > 0.02 || Math.hypot(mapPanX, mapPanY) > 2 || truncLoc > 0) {
     ctx.fillStyle = truncLoc > 0 ? "#ffb84d" : "rgba(141, 228, 221, 0.78)";
@@ -7706,7 +7932,7 @@ async function sendFleetOpsAction(payload, label) {
   } else {
     setStatusMsg(`${label || "FLEET OPS"} DENIED: ${prettyToken(res.data?.reason || res.data?.error || `HTTP ${res.status}`)}`, true);
   }
-  await refreshAll({ forceState: true });
+  await refreshAll({ forceState: true, includeSecondary: true });
 }
 
 if ($("puRefuelHe3Btn")) {
@@ -7767,6 +7993,11 @@ function renderFleetOps() {
           b.addEventListener("click", () => sendFleetOpsAction({ action: "accept_survey", survey_id: sv.survey_id }, "SURVEY ACCEPTED"));
           row.appendChild(b);
         } else if (sv.status === "ACTIVE" && sv.assigned_ship_id === activeShipId) {
+          if (sv.rendezvous_target_id) {
+            const navB = mkEl("button", { className: "btn teal", type: "button", textContent: "FLY TO SITE" });
+            navB.addEventListener("click", () => runShipRendezvous(sv.rendezvous_target_id, { advance: true }));
+            row.appendChild(navB);
+          }
           const b = mkEl("button", { className: "btn green", type: "button", textContent: "COLLECT SAMPLE" });
           b.addEventListener("click", () => sendFleetOpsAction({ action: "collect_sample", survey_id: sv.survey_id }, "SAMPLE COLLECTED"));
           row.appendChild(b);
@@ -7792,6 +8023,11 @@ function renderFleetOps() {
     if (ar) {
       const rRow = mkEl("div", { style: "display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:4px;color:#62f5a8;" });
       rRow.appendChild(mkEl("span", { textContent: `[ACTIVE RACE] ${ar.circuit_id} · Gate ${ar.next_gate_index} · ${Number(ar.elapsed_s || 0).toFixed(1)}s · Peak ${Number(ar.peak_g || 0).toFixed(2)}G` }));
+      if (ar.next_gate_target_id) {
+        const flyG = mkEl("button", { className: "btn green", type: "button", textContent: "FLY TO NEXT GATE" });
+        flyG.addEventListener("click", () => runShipRendezvous(ar.next_gate_target_id, { advance: true }));
+        rRow.appendChild(flyG);
+      }
       const ab = mkEl("button", { className: "btn danger", type: "button", textContent: "ABANDON RACE" });
       ab.addEventListener("click", () => sendFleetOpsAction({ action: "abandon_race", run_id: ar.run_id }, "RACE ABANDONED"));
       rRow.appendChild(ab);
@@ -7822,6 +8058,11 @@ function renderFleetOps() {
         b.addEventListener("click", () => sendFleetOpsAction({ action: "accept_escort", escort_id: e.escort_id }, "ESCORT ACCEPTED"));
         row.appendChild(b);
       } else if (e.status === "ACTIVE" || e.status === "OFFERED") {
+        if (e.status === "ACTIVE" && e.rendezvous_target_id) {
+          const flyE = mkEl("button", { className: "btn teal", type: "button", textContent: "FLY TO CONVOY" });
+          flyE.addEventListener("click", () => runShipRendezvous(e.rendezvous_target_id, { advance: true }));
+          row.appendChild(flyE);
+        }
         const b = mkEl("button", { className: "btn danger", type: "button", textContent: "CANCEL" });
         b.addEventListener("click", () => sendFleetOpsAction({ action: "cancel_escort", escort_id: e.escort_id }, "ESCORT CANCELLED"));
         row.appendChild(b);
@@ -7833,6 +8074,8 @@ function renderFleetOps() {
     rows.push(postBtn);
     escEl.replaceChildren(...rows);
   }
+  renderActiveMissionCard();
+  drawCeresMap();
 }
 
 if ($("puLoadoutRefitForm")) {
@@ -8086,6 +8329,21 @@ if ($("puMissionPrimaryBtn")) {
       const destSid = btn.dataset.destSid || "";
       if (destSid) {
         plotCourseToStation(destSid, "", `Course set for passenger transfer: ${stationLabel(destSid)}.`);
+      }
+      return;
+    }
+    if (action === "phase_b_rendezvous") {
+      const rvTarget = btn.dataset.rendezvousTarget || "";
+      if (rvTarget) {
+        await runShipRendezvous(rvTarget, { advance: true });
+      }
+      return;
+    }
+    if (action === "phase_b_action") {
+      const pbAct = btn.dataset.phaseBAction || "";
+      const pbId = btn.dataset.phaseBId || "";
+      if (pbAct && pbId) {
+        await sendFleetOpsAction({ action: pbAct, survey_id: pbId }, prettyToken(pbAct).toUpperCase());
       }
       return;
     }

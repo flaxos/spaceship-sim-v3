@@ -123,8 +123,119 @@ def _resolve_reference_target(
     scheduler_nodes: dict[str, HybridShipNode] | None = None,
     registry_records: dict[str, Any] | None = None,
     mining: Any | None = None,
+    phase_b: Any | None = None,
 ) -> dict[str, Any] | None:
     """Resolve authoritative BCI target pose & velocity for local bridge assist."""
+    if target_id and target_id.startswith("tender:"):
+        st_id = target_id.split(":", 1)[1].strip()
+        if st_id in catalogue.stations:
+            st = catalogue.stations[st_id]
+            if st.public_visible and st.parent_body_id == node.primary_body_id:
+                st_sv = catalogue.station_state_bci(st_id, now_ns)
+                return {
+                    "kind": "ship",
+                    "entity_kind": "tender_standoff",
+                    "target_id": target_id,
+                    "station_id": st_id,
+                    "position_m": st_sv.position_m,
+                    "velocity_mps": st_sv.velocity_mps,
+                    "q_wxyz": st_sv.q_wxyz,
+                    "omega_rad_s": st_sv.omega_rad_s,
+                    "station_position_m": st_sv.position_m,
+                    "station_velocity_mps": st_sv.velocity_mps,
+                }
+        return None
+
+    if target_id and phase_b is not None and target_id.startswith("race_gate:"):
+        parts = target_id.split(":")
+        if len(parts) == 3:
+            circ_id = parts[1].strip()
+            try:
+                gate_idx = int(parts[2])
+            except ValueError:
+                gate_idx = -1
+            circuits = phase_b._circuits_for_catalogue() if hasattr(phase_b, "_circuits_for_catalogue") else {}
+            circ = circuits.get(circ_id)
+            if circ is not None and circ.body_id == node.primary_body_id and 0 <= gate_idx < len(circ.gates):
+                gate = circ.gates[gate_idx]
+                return {
+                    "kind": "ship",
+                    "entity_kind": "race_gate",
+                    "target_id": target_id,
+                    "circuit_id": circ_id,
+                    "gate_index": gate_idx,
+                    "gate_radius_m": float(gate.radius_m),
+                    "position_m": tuple(float(c) for c in gate.position_bci_m),
+                    "velocity_mps": ZERO,
+                    "q_wxyz": (1.0, 0.0, 0.0, 0.0),
+                    "omega_rad_s": ZERO,
+                }
+        return None
+
+    if target_id and phase_b is not None and target_id.startswith("escort:"):
+        esc_id = target_id.split(":", 1)[1].strip()
+        esc = getattr(phase_b, "escorts", {}).get(esc_id)
+        if esc is not None and scheduler_nodes and esc.convoy_ship_id in scheduler_nodes:
+            conv = scheduler_nodes[esc.convoy_ship_id]
+            if conv.ship_id != node.ship_id and conv.fidelity != "DESTROYED" and conv.primary_body_id == node.primary_body_id:
+                return {
+                    "kind": "ship",
+                    "entity_kind": "escort_convoy",
+                    "target_id": target_id,
+                    "escort_id": esc_id,
+                    "convoy_ship_id": conv.ship_id,
+                    "position_m": conv.position_m,
+                    "velocity_mps": conv.velocity_mps,
+                    "q_wxyz": conv.q_wxyz,
+                    "omega_rad_s": conv.omega_rad_s,
+                }
+        return None
+
+    if target_id and phase_b is not None and target_id.startswith("survey:"):
+        sv_id = target_id.split(":", 1)[1].strip()
+        sv = getattr(phase_b, "surveys", {}).get(sv_id)
+        if sv is not None and sv.target_body_id == node.primary_body_id:
+            if sv.target_deposit_id and mining is not None and hasattr(mining, "get_deposit_state_bci"):
+                dep_st = mining.get_deposit_state_bci(sv.target_deposit_id, now_ns)
+                if dep_st is not None:
+                    dep_obj, d_pos, d_vel = dep_st
+                    if dep_obj.parent_body_id == node.primary_body_id:
+                        return {
+                            "kind": "ship",
+                            "entity_kind": "science_survey",
+                            "target_id": target_id,
+                            "survey_id": sv_id,
+                            "position_m": d_pos,
+                            "velocity_mps": d_vel,
+                            "q_wxyz": (1.0, 0.0, 0.0, 0.0),
+                            "omega_rad_s": ZERO,
+                        }
+            # Open-orbit science survey point around target body (deterministic circular orbit)
+            body = catalogue.bodies.get(sv.target_body_id)
+            if sv.sponsor_station_id in catalogue.stations and catalogue.stations[sv.sponsor_station_id].parent_body_id == node.primary_body_id:
+                st_sv = catalogue.station_state_bci(sv.sponsor_station_id, now_ns)
+                v_dir = normalize(st_sv.velocity_mps, fallback=(0.0, 1.0, 0.0))
+                s_pos = add(st_sv.position_m, scale(v_dir, 22_000.0))
+                s_vel = tuple(st_sv.velocity_mps)
+            elif body is not None:
+                r_orb = float(body.radius_m) * 1.85 + 180_000.0
+                v_orb = math.sqrt(float(body.gm_m3_s2) / max(1.0, r_orb)) if float(body.gm_m3_s2) > 0.0 else 0.0
+                s_pos = (r_orb, 0.0, 0.0)
+                s_vel = (0.0, v_orb, 0.0)
+            else:
+                return None
+            return {
+                "kind": "ship",
+                "entity_kind": "science_survey",
+                "target_id": target_id,
+                "survey_id": sv_id,
+                "position_m": s_pos,
+                "velocity_mps": s_vel,
+                "q_wxyz": (1.0, 0.0, 0.0, 0.0),
+                "omega_rad_s": ZERO,
+            }
+        return None
+
     if target_id and target_id in catalogue.stations:
         st = catalogue.stations[target_id]
         if st.public_visible and st.parent_body_id == node.primary_body_id:
@@ -236,6 +347,7 @@ def compute_pu_local_assist(
     scheduler_nodes: dict[str, HybridShipNode] | None = None,
     registry_records: dict[str, Any] | None = None,
     mining: Any | None = None,
+    phase_b: Any | None = None,
     crew_g_band: str = DEFAULT_CREW_G_BAND,
     max_crew_g: float | None = None,
     countdown_remaining_s: float = 0.0,
@@ -277,7 +389,7 @@ def compute_pu_local_assist(
     ref = _resolve_reference_target(
         node, catalogue, now_ns,
         target_id=target_id, berth_id=berth_id, scheduler_nodes=scheduler_nodes,
-        registry_records=registry_records, mining=mining,
+        registry_records=registry_records, mining=mining, phase_b=phase_b,
     )
 
     if mode_u == "ALIGN_TARGET":
@@ -391,6 +503,14 @@ def compute_pu_local_assist(
             standoff_m = 80.0   # Inside <= 150 m grapple & salvage envelope
         elif ent_kind == "station":
             standoff_m = 250.0  # Safe approach point ready for DOCK_ALIGN
+        elif ent_kind == "tender_standoff":
+            standoff_m = 1_200.0  # Inside <= 2.5 km Orbital Tender shuttle standoff envelope
+        elif ent_kind == "escort_convoy":
+            standoff_m = 2_000.0  # Inside <= 15 km Convoy Escort formation umbrella
+        elif ent_kind == "science_survey":
+            standoff_m = 1_500.0  # Inside >= 10 km Deep-Sol Science Survey range
+        elif ent_kind == "race_gate":
+            standoff_m = 0.0  # High-speed fly-through checkpoint gate!
         else:
             rec_t = registry_records.get(str(target_id)) if registry_records else None
             if rec_t is not None and str(getattr(rec_t, "faction", "")).lower() == "pallas_syndicate":
@@ -399,13 +519,39 @@ def compute_pu_local_assist(
         rel_v_t = sub(node.velocity_mps, tgt_vel)
         v_rel_mag = norm(rel_v_t)
         u_to_tgt = normalize(rel_p, fallback=(1.0, 0.0, 0.0))
+
+        # High-speed fly-through arrival for 3D Slingshot Race Gates (zero dead-stop needed!)
+        if ent_kind == "race_gate":
+            gate_r = max(400.0, float(ref.get("gate_radius_m", 1_800.0)))
+            if dist_m <= 0.72 * gate_r:
+                omega_b, _ = _slew_nose_to_dir_body_omega(q_cur, u_to_tgt)
+                return AssistCommand(omega_body=omega_b, phase="ON_STATION")
+
         # Desired hover point at `standoff_m` along the line from target back toward our ship
-        wp_pos = sub(tgt_pos, scale(u_to_tgt, standoff_m))
+        wp_pos = tgt_pos if standoff_m <= 0.0 else sub(tgt_pos, scale(u_to_tgt, standoff_m))
+
+        # Planetoid collision-avoidance clearance: arc smoothly around primary body if chord dips below 1.15 R
+        body_obj = catalogue.bodies.get(node.primary_body_id)
+        if body_obj is not None and float(body_obj.radius_m) > 0.0 and dist_m > 5_000.0:
+            min_safe_r = float(body_obj.radius_m) * 1.16
+            seg = sub(wp_pos, node.position_m)
+            seg_len2 = dot(seg, seg)
+            if seg_len2 > 1.0:
+                t_closest = clamp(-dot(node.position_m, seg) / seg_len2, 0.0, 1.0)
+                if 0.02 < t_closest < 0.98:
+                    closest_pt = add(node.position_m, scale(seg, t_closest))
+                    if norm(closest_pt) < min_safe_r:
+                        r_mid = add(node.position_m, wp_pos)
+                        side_dir = normalize(r_mid, fallback=(0.0, 0.0, 1.0))
+                        if norm(r_mid) < 1.0:
+                            side_dir = normalize(cross(seg, (0.0, 0.0, 1.0)), fallback=(0.0, 1.0, 0.0))
+                        wp_pos = scale(side_dir, float(body_obj.radius_m) * 1.32)
+
         err_p = sub(wp_pos, node.position_m)
         err_d = norm(err_p)
 
         # Already safely on station!
-        if abs(dist_m - standoff_m) <= max(45.0, 0.15 * standoff_m) and v_rel_mag <= 1.2:
+        if ent_kind != "race_gate" and abs(dist_m - standoff_m) <= max(45.0, 0.15 * standoff_m) and v_rel_mag <= 1.2:
             omega_b, _ = _slew_nose_to_dir_body_omega(q_cur, u_to_tgt)
             if v_rel_mag <= 0.18 and err_d <= 20.0:
                 return AssistCommand(omega_body=omega_b, phase="ON_STATION")
@@ -419,8 +565,11 @@ def compute_pu_local_assist(
 
         # Newtonian flip-and-burn closing speed profile with safe crew-G braking margin
         a_brake = max(0.15, 0.35 * a_crew_max)
-        v_max_close = min(650.0, max(12.0, 0.30 * err_d))
-        v_cap = clamp(math.sqrt(max(0.0, 2.0 * a_brake * err_d)), 0.0, v_max_close)
+        if ent_kind == "race_gate":
+            v_cap = clamp(max(120.0, 0.55 * err_d), 0.0, 2_200.0)
+        else:
+            v_max_close = min(650.0, max(12.0, 0.30 * err_d))
+            v_cap = clamp(math.sqrt(max(0.0, 2.0 * a_brake * err_d)), 0.0, v_max_close)
         v_des_rel = scale(normalize(err_p, fallback=u_to_tgt), v_cap) if err_d > 1.0 else ZERO
         dv_vec = sub(v_des_rel, rel_v_t)
         dv_mag = norm(dv_vec)
@@ -446,6 +595,8 @@ def compute_pu_local_assist(
             frac = clamp(a_cmd / a_rcs_max, 0.0, 1.0)
             rcs_body = rotate_inv(q_cur, scale(dv_vec, frac / dv_mag))
             return AssistCommand(rcs_body=rcs_body, omega_body=omega_b, phase="RENDEZVOUS_RCS")
+        if ent_kind == "race_gate" or abs(dist_m - standoff_m) > max(45.0, 0.15 * standoff_m) or v_rel_mag > 1.2:
+            return AssistCommand(omega_body=omega_b, phase="RENDEZVOUS_COAST")
         return AssistCommand(omega_body=omega_b, phase="ON_STATION")
 
     # DOCK_ALIGN: station-center-relative predictive intercept + rotating-port corridor alignment

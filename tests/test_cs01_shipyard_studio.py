@@ -169,8 +169,8 @@ class TestCs01ShipyardStudio(unittest.TestCase):
                 q_files = {q["file"] for q in cat["quarantined"]}
                 self.assertIn("corrupt_hull.json", q_files)
                 self.assertIn("symlink_hull.json", q_files)
-                # Stock 6 hulls remain completely intact
-                self.assertEqual(len(all_hull_geometries(include_custom=False)), 6)
+                # All 16 stock hulls remain completely intact
+                self.assertEqual(len(all_hull_geometries(include_custom=False)), 16)
 
     def test_custom_ship_engine_railgun_pdc_in_standalone_simulation(self) -> None:
         with tempfile.TemporaryDirectory() as td:

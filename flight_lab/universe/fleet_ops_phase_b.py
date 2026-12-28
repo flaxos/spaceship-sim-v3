@@ -1560,6 +1560,7 @@ class PhaseBFleetOpsDirector:
                     "max_berth_size": st_cls,
                     "direct_dock_allowed": fits,
                     "tender_in_range": ok_st and node.fidelity != "DOCKED",
+                    "tender_target_id": f"tender:{st_id}",
                     "distance_m": round(dist_m, 1) if math.isfinite(dist_m) else None,
                     "rel_speed_mps": round(vrel_mps, 2) if math.isfinite(vrel_mps) else None,
                     "status_reason": st_reason,
@@ -1571,7 +1572,49 @@ class PhaseBFleetOpsDirector:
         r_dist = math.sqrt(sum(float(x) * float(x) for x in node.position_m)) if node is not None else 1_000_000.0
         amb_rad = ambient_radiation_msv_per_hr(node.primary_body_id, r_dist) if node is not None else 0.0
         active_run = next((r for r in self.race_runs.values() if r.ship_id == sid and r.status == "ACTIVE"), None)
-        circuits = [c.to_dict() for c in self._circuits_for_catalogue().values()]
+        circuits_map = self._circuits_for_catalogue()
+        circuits = [c.to_dict() for c in circuits_map.values()]
+        active_race_dict: dict[str, Any] | None = None
+        if active_run is not None:
+            active_race_dict = active_run.to_dict(now_ns=now_ns)
+            circ_a = circuits_map.get(active_run.circuit_id)
+            if circ_a is not None:
+                active_race_dict["circuit_title"] = circ_a.title
+                active_race_dict["body_id"] = circ_a.body_id
+                active_race_dict["gate_count"] = len(circ_a.gates)
+                active_race_dict["gates"] = [g.to_dict() for g in circ_a.gates]
+                if 0 <= int(active_run.next_gate_index) < len(circ_a.gates):
+                    ng = circ_a.gates[int(active_run.next_gate_index)]
+                    active_race_dict["next_gate_label"] = ng.label
+                    active_race_dict["next_gate_target_id"] = f"race_gate:{circ_a.circuit_id}:{ng.gate_index}"
+                    active_race_dict["next_gate_position_bci_m"] = [round(float(v), 2) for v in ng.position_bci_m]
+                    active_race_dict["next_gate_radius_m"] = float(ng.radius_m)
+
+        surveys_out: list[dict[str, Any]] = []
+        for s in sorted(self.surveys.values(), key=lambda x: (x.created_ns, x.survey_id)):
+            if s.status not in ("OFFERED", "ACTIVE", "SAMPLED"):
+                continue
+            sd = s.to_dict()
+            sd["rendezvous_target_id"] = f"survey:{s.survey_id}"
+            if node is not None and s.target_body_id == node.primary_body_id and s.target_deposit_id and hasattr(self.world, "mining"):
+                dep_st = self.world.mining.get_deposit_state_bci(s.target_deposit_id, now_ns)
+                if dep_st is not None:
+                    sd["position_bci_m"] = [round(float(v), 1) for v in dep_st[1]]
+            surveys_out.append(sd)
+
+        escorts_out: list[dict[str, Any]] = []
+        for e in sorted(self.escorts.values(), key=lambda x: (x.created_ns, x.escort_id)):
+            if e.status not in ("OFFERED", "ACTIVE"):
+                continue
+            ed = e.to_dict()
+            ed["rendezvous_target_id"] = f"escort:{e.escort_id}"
+            ed["formation_radius_m"] = float(ESCORT_FORMATION_MAX_M)
+            conv_n = self.world.scheduler.nodes.get(e.convoy_ship_id) if self.world is not None else None
+            if conv_n is not None and conv_n.fidelity != "DESTROYED":
+                ed["convoy_body_id"] = conv_n.primary_body_id
+                ed["convoy_position_bci_m"] = [round(float(v), 1) for v in conv_n.position_m]
+            escorts_out.append(ed)
+
         return {
             "ok": True,
             "ship_id": sid,
@@ -1593,11 +1636,11 @@ class PhaseBFleetOpsDirector:
             },
             "station_berths": station_berths[:12],
             "tender_ready_station": tender_target,
-            "surveys": [s.to_dict() for s in sorted(self.surveys.values(), key=lambda x: (x.created_ns, x.survey_id)) if s.status in ("OFFERED", "ACTIVE", "SAMPLED")],
+            "surveys": surveys_out,
             "circuits": circuits,
-            "active_race": active_run.to_dict(now_ns=now_ns) if active_run is not None else None,
+            "active_race": active_race_dict,
             "race_leaderboard": list(self.race_leaderboard[:12]),
-            "escorts": [e.to_dict() for e in sorted(self.escorts.values(), key=lambda x: (x.created_ns, x.escort_id)) if e.status in ("OFFERED", "ACTIVE")],
+            "escorts": escorts_out,
             "recent_tenders": list(self.tender_receipts[-6:]),
         }
 
@@ -1605,12 +1648,35 @@ class PhaseBFleetOpsDirector:
         sid = str(ship_id)
         if self.world is None or sid not in self.world.scheduler.nodes:
             return {}
+        now_ns = int(self.world.runtime.clock.sim_time_ns)
         node = self.world.scheduler.nodes[sid]
         eng = node.engineering
         readiness = self.world.crew_ops.crew_readiness_for_ship(sid) if hasattr(self.world, "crew_ops") else {}
         act_sv = next((s for s in self.surveys.values() if s.assigned_ship_id == sid and s.status in ("ACTIVE", "SAMPLED")), None)
         act_rc = next((r for r in self.race_runs.values() if r.ship_id == sid and r.status == "ACTIVE"), None)
         act_es = next((e for e in self.escorts.values() if e.escort_ship_id == sid and e.status == "ACTIVE"), None)
+        circuits_map = self._circuits_for_catalogue()
+        rc_circ = circuits_map.get(act_rc.circuit_id) if act_rc is not None else None
+        rc_next_tid = ""
+        rc_next_lbl = ""
+        rc_gates: list[dict[str, Any]] = []
+        if act_rc is not None and rc_circ is not None:
+            rc_gates = [g.to_dict() for g in rc_circ.gates]
+            if 0 <= int(act_rc.next_gate_index) < len(rc_circ.gates):
+                ng = rc_circ.gates[int(act_rc.next_gate_index)]
+                rc_next_tid = f"race_gate:{rc_circ.circuit_id}:{ng.gate_index}"
+                rc_next_lbl = ng.label
+        es_conv = self.world.scheduler.nodes.get(act_es.convoy_ship_id) if (act_es is not None) else None
+        st_berth_map = {
+            st_id: station_max_berth_size_class(st)
+            for st_id, st in sorted(self.world.catalogue.stations.items())
+            if st.public_visible and st.parent_body_id == node.primary_body_id
+        }
+        sv_pos: list[float] | None = None
+        if act_sv is not None and act_sv.target_body_id == node.primary_body_id and act_sv.target_deposit_id and hasattr(self.world, "mining"):
+            dep_st = self.world.mining.get_deposit_state_bci(act_sv.target_deposit_id, now_ns)
+            if dep_st is not None:
+                sv_pos = [round(float(v), 1) for v in dep_st[1]]
         return {
             "hull_berth_size": self.ship_berth_size_class(sid),
             "min_crew": int(readiness.get("min_crew", 2)),
@@ -1619,9 +1685,33 @@ class PhaseBFleetOpsDirector:
             "fusion_pellets_kg": round(float(getattr(eng, "fusion_pellets_kg", 12.0)), 2),
             "radiation_dose_msv": round(float(getattr(eng, "radiation_dose_msv", 0.0)), 1),
             "structural_fatigue": round(float(getattr(eng, "structural_fatigue", 0.0)), 3),
+            "station_berth_classes": st_berth_map,
             "active_survey": act_sv.title if act_sv else "",
+            "active_survey_id": act_sv.survey_id if act_sv else "",
+            "active_survey_status": act_sv.status if act_sv else "",
+            "active_survey_target_id": f"survey:{act_sv.survey_id}" if act_sv else "",
+            "active_survey_body_id": act_sv.target_body_id if act_sv else "",
+            "active_survey_sponsor_station_id": act_sv.sponsor_station_id if act_sv else "",
+            "active_survey_bounty_cr": round(int(act_sv.bounty_minor) / float(CURRENCY_MINOR_PER_CR), 2) if act_sv else 0.0,
+            "active_survey_pos_m": sv_pos,
             "active_race": act_rc.circuit_id if act_rc else "",
+            "active_race_run_id": act_rc.run_id if act_rc else "",
+            "active_race_title": rc_circ.title if rc_circ else "",
+            "active_race_body_id": rc_circ.body_id if rc_circ else "",
+            "active_race_next_gate_idx": int(act_rc.next_gate_index) if act_rc else 0,
+            "active_race_gate_count": len(rc_circ.gates) if rc_circ else 0,
+            "active_race_next_gate_label": rc_next_lbl,
+            "active_race_next_gate_target_id": rc_next_tid,
+            "active_race_gates": rc_gates,
             "active_escort": act_es.title if act_es else "",
+            "active_escort_id": act_es.escort_id if act_es else "",
+            "active_escort_target_id": f"escort:{act_es.escort_id}" if act_es else "",
+            "active_escort_convoy_id": act_es.convoy_ship_id if act_es else "",
+            "active_escort_dest_station_id": act_es.dest_station_id if act_es else "",
+            "active_escort_reward_cr": round(int(act_es.reward_minor) / float(CURRENCY_MINOR_PER_CR), 2) if act_es else 0.0,
+            "active_escort_distance_m": round(float(act_es.last_distance_m), 1) if act_es else 0.0,
+            "active_escort_body_id": es_conv.primary_body_id if es_conv is not None else "",
+            "active_escort_convoy_pos_m": [round(float(v), 1) for v in es_conv.position_m] if es_conv is not None else None,
         }
 
     def export_state(self) -> dict[str, Any]:

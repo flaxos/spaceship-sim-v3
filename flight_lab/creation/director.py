@@ -42,6 +42,7 @@ VALID_SPAWN_KINDS = frozenset({
     "salvage_wreck",
     "npc_freighter",
     "player_ship",
+    "canton_convoy",
 })
 
 VALID_SHIP_FAULTS = frozenset({
@@ -51,6 +52,8 @@ VALID_SHIP_FAULTS = frozenset({
     "coolant_leak",
     "hud_emp_blackout",
     "fuel_leak",
+    "radiation_storm",
+    "he3_pellet_depletion",
     "clear_all_faults",
 })
 
@@ -409,7 +412,11 @@ class PersistentLiveDirector:
             return 400, {"ok": False, "error": f"invalid_entity_kind:{kind}"}
 
         reg = get_content_registry()
-        hull_id = str(data.get("hull_id") or ("heavy_tug" if kind == "salvage_wreck" else "corvette_escort")).strip().lower()
+        default_hull = (
+            "canton_ice_hauler" if kind == "canton_convoy"
+            else ("heavy_tug" if kind == "salvage_wreck" else "corvette_escort")
+        )
+        hull_id = str(data.get("hull_id") or default_hull).strip().lower()
         if not reg.has_hull(hull_id):
             return 400, {"ok": False, "error": f"unknown_hull:{hull_id}"}
 
@@ -542,9 +549,9 @@ class PersistentLiveDirector:
         hostile_default = (kind == "pirate_ambush")
         hostile = bool(data.get("hostile", hostile_default))
         # Strict A21 FoW: pirate ambushes spawn DARK by default (`broadcast_transponder=False`)!
-        transponder_default = (kind in ("distress_vessel", "patrol_escort", "salvage_wreck"))
+        transponder_default = (kind in ("distress_vessel", "patrol_escort", "salvage_wreck", "canton_convoy"))
         broadcast_transponder = bool(data.get("broadcast_transponder", transponder_default))
-        faction = str(data.get("faction") or ("pallas_syndicate" if hostile else "coalition_navy"))
+        faction = str(data.get("faction") or ("pallas_syndicate" if hostile else ("ceres_combine" if kind == "canton_convoy" else "coalition_navy")))
         label = str(data.get("label") or f"{kind.replace('_', ' ').title()} ({raw_id})").strip()
 
         drive_specs = starter_engineering_specs_for_drive(drive_id)
@@ -598,6 +605,54 @@ class PersistentLiveDirector:
             "broadcast_transponder": broadcast_transponder,
             "order": "INTERCEPT" if closing_mps > 0 else "HOLD_ORBIT",
         }
+        created_escort: dict[str, Any] | None = None
+        if kind == "canton_convoy" and hasattr(self.world, "phase_b"):
+            from ..universe.fleet_ops_phase_b import EscortContract
+            from ..universe.trade import CURRENCY_MINOR_PER_CR
+
+            pb = self.world.phase_b
+            same_body_sts = [
+                sid for sid, st in sorted(self.world.catalogue.stations.items())
+                if st.public_visible and st.parent_body_id == body_id
+            ]
+            dest_st = str(data.get("dest_station_id") or (same_body_sts[-1] if same_body_sts else "ceres_high_depot")).strip()
+            if dest_st not in self.world.catalogue.stations:
+                dest_st = same_body_sts[-1] if same_body_sts else next(iter(sorted(self.world.catalogue.stations.keys())), "ceres_low_depot")
+            orig_st = str(data.get("origin_station_id") or (same_body_sts[0] if same_body_sts else dest_st)).strip()
+            rew_cr = max(100.0, min(5_000.0, float(data.get("reward_cr") or 420.0)))
+            rew_minor = int(round(rew_cr * CURRENCY_MINOR_PER_CR))
+            fund_wid = pb._funding_wallet_id(dest_st)
+            esc_wid = pb._ensure_escrow_wallet()
+            eid = f"esc_gm_{pb._next_seq()}"
+            ok_e, _err_e = self.world.trade._transfer_money(
+                debit_wallet_id=fund_wid,
+                credit_wallet_id=esc_wid,
+                amount_minor=rew_minor,
+                settlement_ref=f"director_escort:{self.world.trade.universe_id}:{eid}",
+                reason=f"director_canton_convoy_escrow:{raw_id}",
+                epoch_ns=now_ns,
+            )
+            if ok_e:
+                esc = EscortContract(
+                    escort_id=eid,
+                    code=f"ESC-GM-{pb._seq}",
+                    title=str(data.get("escort_title") or f"Escort Ice Convoy {raw_id} -> {dest_st}").strip()[:80],
+                    issuer_kind="DIRECTOR_CONVOY",
+                    issuer_account_id=admin_principal_id,
+                    issuer_wallet_id=fund_wid,
+                    convoy_ship_id=raw_id,
+                    origin_station_id=orig_st,
+                    dest_station_id=dest_st,
+                    reward_minor=rew_minor,
+                    escrow_minor=rew_minor,
+                    standing_faction=faction,
+                    created_ns=now_ns,
+                    updated_ns=now_ns,
+                )
+                pb.escorts[eid] = esc
+                created_escort = esc.to_dict()
+                meta["escort_id"] = eid
+
         self.spawned_entities[raw_id] = meta
         self._record_audit(
             principal_id=admin_principal_id,
@@ -606,7 +661,7 @@ class PersistentLiveDirector:
             summary=f"Spawned {kind} '{raw_id}' ({hull_id}, transponder={'PUBLIC' if broadcast_transponder else 'DARK_FOW'}) in BCI:{body_id}.",
             payload=meta,
         )
-        return 200, {
+        out_sp: dict[str, Any] = {
             "ok": True,
             "entity_id": raw_id,
             "entity_kind": kind,
@@ -616,6 +671,9 @@ class PersistentLiveDirector:
             "broadcast_transponder": broadcast_transponder,
             "hostile": hostile,
         }
+        if created_escort is not None:
+            out_sp["escort"] = created_escort
+        return 200, out_sp
 
     def inject_hail_or_contract(self, data: dict[str, Any], *, admin_principal_id: str = "acc_admin") -> tuple[int, dict[str, Any]]:
         from ..universe.astrodynamics import light_delay_ns
@@ -626,6 +684,57 @@ class PersistentLiveDirector:
 
         action_kind = str(data.get("action_kind") or "radio_hail").strip().lower()
         now_ns = int(self.world.runtime.clock.sim_time_ns)
+
+        if action_kind == "science_anomaly":
+            if not hasattr(self.world, "phase_b"):
+                return 400, {"ok": False, "error": "phase_b_unavailable"}
+            from ..universe.fleet_ops_phase_b import ScienceSurveyContract
+
+            pb = self.world.phase_b
+            body_id = str(data.get("target_body_id") or "ceres").strip().lower()
+            if body_id not in self.world.catalogue.bodies:
+                return 400, {"ok": False, "error": f"unknown_body:{body_id}"}
+            same_sts = [
+                sid for sid, st in sorted(self.world.catalogue.stations.items())
+                if st.public_visible and st.parent_body_id == body_id
+            ]
+            sponsor_st = str(data.get("sponsor_station_id") or (same_sts[0] if same_sts else next(iter(sorted(self.world.catalogue.stations.keys())), "ceres_low_depot"))).strip()
+            if sponsor_st not in self.world.catalogue.stations:
+                return 400, {"ok": False, "error": f"unknown_sponsor_station:{sponsor_st}"}
+            dep_id = str(data.get("target_deposit_id") or "").strip() or None
+            if dep_id and dep_id not in getattr(self.world.mining, "deposits", {}):
+                dep_id = None
+            req_lab = max(0, min(3, int(data.get("required_lab_tier", 1))))
+            bounty_cr = max(50.0, min(5_000.0, float(data.get("bounty_cr", 450.0))))
+            bounty_minor = int(round(bounty_cr * CURRENCY_MINOR_PER_CR))
+            sv_range_m = max(2_500.0, min(50_000.0, float(data.get("survey_range_m", 12_000.0))))
+            title = str(data.get("title") or f"Deep-Sol Anomaly Spectroscopy ({body_id.title()})").strip()[:96]
+            sv_id = f"sci_gm_{pb._next_seq()}"
+            sv = ScienceSurveyContract(
+                survey_id=sv_id,
+                code=f"SCI-GM-{pb._seq}",
+                title=title,
+                target_body_id=body_id,
+                target_deposit_id=dep_id,
+                sponsor_station_id=sponsor_st,
+                required_lab_tier=req_lab,
+                survey_range_m=sv_range_m,
+                sample_mass_kg=float(data.get("sample_mass_kg", 30.0)),
+                bounty_minor=bounty_minor,
+                escrow_minor=0,
+                standing_faction=str(data.get("standing_faction") or "tycho_union").strip().lower(),
+                created_ns=now_ns,
+                updated_ns=now_ns,
+            )
+            pb.surveys[sv_id] = sv
+            self._record_audit(
+                principal_id=admin_principal_id,
+                action="inject_science_anomaly",
+                target_id=sv_id,
+                summary=f"Injected Science Anomaly '{sv.title}' at {body_id} (Lab T{req_lab}, {bounty_cr:.0f} Cr).",
+                payload=sv.to_dict(),
+            )
+            return 200, {"ok": True, "action_kind": "science_anomaly", "survey": sv.to_dict()}
 
         if action_kind == "contract":
             src_st = str(data.get("source_station_id") or "").strip()
@@ -890,6 +999,19 @@ class PersistentLiveDirector:
             loss_kg = round(eng.main_fuel_kg * (0.15 + 0.45 * severity), 2)
             eng.main_fuel_kg = max(0.0, round(eng.main_fuel_kg - loss_kg, 3))
             detail = f"Main tank feedline leak (-{loss_kg:.1f} kg -> {eng.main_fuel_kg:.1f} kg remaining)"
+        elif fault_kind == "radiation_storm":
+            dose_msv = round(45.0 + 195.0 * severity, 1)
+            eng.radiation_dose_msv = round(float(getattr(eng, "radiation_dose_msv", 0.0)) + dose_msv, 2)
+            if hasattr(self.world, "crew_ops") and hasattr(self.world.crew_ops, "rosters"):
+                for m in self.world.crew_ops.rosters.get(sid, ()):
+                    if getattr(m, "active", True) and eng.radiation_dose_msv >= 150.0:
+                        m.medical_state = "RADIATION_SICKNESS"
+            detail = f"Solar particle radiation storm (+{dose_msv:.1f} mSv -> {eng.radiation_dose_msv:.1f} mSv cumulative; seek clinic decontamination)"
+        elif fault_kind == "he3_pellet_depletion":
+            cur_he3 = float(getattr(eng, "fusion_pellets_kg", 12.0))
+            loss_he3 = round(cur_he3 * (0.35 + 0.50 * severity), 3)
+            eng.fusion_pellets_kg = max(0.05, round(cur_he3 - loss_he3, 3))
+            detail = f"D-He3 fusion pellet injector loss (-{loss_he3:.2f} kg -> {eng.fusion_pellets_kg:.2f} kg remaining)"
         else:  # clear_all_faults
             from ..universe.propulsion import starter_engineering_specs_for_drive
 
@@ -902,6 +1024,9 @@ class PersistentLiveDirector:
             eng.o2_kg = eng.o2_cap_kg
             eng.hull_integrity = 1.0
             eng.wear = 0.0
+            eng.radiation_dose_msv = 0.0
+            eng.structural_fatigue = 0.0
+            eng.fusion_pellets_kg = float(getattr(eng, "fusion_pellets_cap_kg", 12.0))
             eng.battery_j = eng.battery_cap_j
             eng.reactor_power_w = float(base_specs.get("reactor_power_w", max(500_000.0, eng.reactor_power_w)))
             eng.crew_stress = 0.0
@@ -909,7 +1034,7 @@ class PersistentLiveDirector:
             rec_clr = self.world.runtime.registry.get(sid)
             if rec_clr is not None and hasattr(rec_clr.actor, "systems"):
                 rec_clr.actor.systems.hud_bus_online = True
-            detail = "Cleared all ship faults (hull 100%, HUD bus online, O2 leak sealed, thermal 310 K, battery & reactor nominal)"
+            detail = "Cleared all ship faults (hull 100%, HUD bus online, O2 leak sealed, thermal 310 K, radiation 0 mSv, He-3 topped, battery & reactor nominal)"
 
         self.world.sync_ship_actors_from_nodes(ship_ids={sid})
         self._record_audit(

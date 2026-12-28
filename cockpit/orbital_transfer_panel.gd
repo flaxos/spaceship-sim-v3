@@ -215,6 +215,7 @@ var _fleet_ops_lbl: Label
 var _fleet_ops_row: HFlowContainer
 var _fleet_ops_opt: OptionButton
 var _fleet_ops_primary_btn: Button
+var _fleet_ops_nav_btn: Button
 var _refuel_he3_btn: Button
 var _tender_refuel_btn: Button
 var _fleet_ops_items: Array[Dictionary] = []
@@ -340,6 +341,8 @@ var _mission_return_btn: Button
 var _mission_return_contract_id: String = ""
 var _mission_action: String = "browse_jobs"
 var _mission_contract_id: String = ""
+var _mission_phase_b_target_id: String = ""
+var _mission_phase_b_payload: Dictionary = {}
 var _spot_toggle_btn: Button
 var _spot_trade_box: VBoxContainer
 # PU-47 Godot Parity: Burn Timeline, Cargo/Refinery Progress Bars & Audio Bridge Cues
@@ -1063,6 +1066,22 @@ class CeresOrbitCanvas extends Control:
 			draw_string(font, center + Vector2(-78, 4), "LOADING CATALOGUE...", HORIZONTAL_ALIGNMENT_LEFT, -1, _font_size(12), Color(0.55, 0.82, 0.90))
 
 		# Draw stations using server authoritative poses when available, else Kepler from paged catalogue
+		var berth_ranks := {"SMALL": 1, "MEDIUM": 2, "LARGE": 3, "CAPITAL": 4}
+		var berth_short := {"SMALL": "SML", "MEDIUM": "MED", "LARGE": "LRG", "CAPITAL": "CAP"}
+		var fo_d_map: Dictionary = st.get("fleet_ops", {}) if st.get("fleet_ops") is Dictionary else {}
+		var pb_d_map: Dictionary = st.get("phase_b_summary", {}) if st.get("phase_b_summary") is Dictionary else {}
+		var hull_b_cls := str(fo_d_map.get("hull_berth_size", pb_d_map.get("hull_berth_size", "MEDIUM"))).to_upper()
+		var hull_b_rank := int(berth_ranks.get(hull_b_cls, 2))
+		var st_berth_cls_map: Dictionary = {}
+		if pb_d_map.get("station_berth_classes") is Dictionary:
+			st_berth_cls_map = (pb_d_map.get("station_berth_classes") as Dictionary).duplicate()
+		for sbv in Array(fo_d_map.get("station_berths", [])):
+			if sbv is Dictionary:
+				var sb_sid := str((sbv as Dictionary).get("station_id", ""))
+				if not sb_sid.is_empty():
+					st_berth_cls_map[sb_sid] = str((sbv as Dictionary).get("max_berth_size", "LARGE")).to_upper()
+		var tender_ready_sid := str((fo_d_map.get("tender_ready_station", {}) as Dictionary).get("station_id", "")) if fo_d_map.get("tender_ready_station") is Dictionary else ""
+
 		for idx in range(local_stations.size()):
 			var s_dict := local_stations[idx]
 			var sid := str(s_dict.get("station_id", ""))
@@ -1079,11 +1098,19 @@ class CeresOrbitCanvas extends Control:
 			if not has_pose:
 				pos_2d = owner_panel._station_orbit_pos_2d(s_dict, body_gm, sim_s)
 			var p := center + Vector2(pos_2d.x, -pos_2d.y) * px_per_m
+			var st_b_cls := str(st_berth_cls_map.get(sid, "")).to_upper()
+			var st_b_rank := int(berth_ranks.get(st_b_cls, 4))
+			var needs_tender := (not st_b_cls.is_empty()) and (hull_b_rank > st_b_rank)
+			if needs_tender or (not tender_ready_sid.is_empty() and tender_ready_sid == sid):
+				var tr_px := maxf(15.0, 2500.0 * px_per_m)
+				draw_arc(p, tr_px, 0.0, TAU, 28, Color(1.0, 0.72, 0.30, 0.70) if needs_tender else Color(0.38, 0.96, 0.66, 0.65), 1.4, true)
+			var st_col := Color(1.0, 0.72, 0.30) if needs_tender else col
 			var half_b := 6.5 if (is_sel or is_hov) else 5.0
-			draw_rect(Rect2(p - Vector2(half_b, half_b), Vector2(half_b * 2.0, half_b * 2.0)), col, true)
-			draw_arc(p, 12.0 if (is_sel or is_hov) else 8.5, 0.0, TAU, 20, Color(col.r, col.g, col.b, 0.95 if (is_sel or is_hov) else 0.45), 1.9 if (is_sel or is_hov) else 1.2, true)
+			draw_rect(Rect2(p - Vector2(half_b, half_b), Vector2(half_b * 2.0, half_b * 2.0)), st_col, true)
+			draw_arc(p, 12.0 if (is_sel or is_hov) else 8.5, 0.0, TAU, 20, Color(st_col.r, st_col.g, st_col.b, 0.95 if (is_sel or is_hov) else 0.45), 1.9 if (is_sel or is_hov) else 1.2, true)
 			var sname := str(s_dict.get("name", sid)).to_upper()
-			draw_string(font, p + Vector2(11, 4), sname, HORIZONTAL_ALIGNMENT_LEFT, -1, _font_size(11), col)
+			var disp_sname := ("%s [%s]" % [sname, str(berth_short.get(st_b_cls, st_b_cls))]) if not st_b_cls.is_empty() else sname
+			draw_string(font, p + Vector2(11, 4), disp_sname, HORIZONTAL_ALIGNMENT_LEFT, -1, _font_size(11), st_col)
 			hit_list.push_back({
 				"kind": "station",
 				"id": "station:" + sid,
@@ -1092,6 +1119,53 @@ class CeresOrbitCanvas extends Control:
 				"radius": 15.0,
 				"label": sname,
 			})
+
+		# Track J: Slingshot Race Gates, Convoy Escort 15 km Umbrella & Active Science Survey Markers
+		var ar_map: Dictionary = fo_d_map.get("active_race", {}) if fo_d_map.get("active_race") is Dictionary else {}
+		var race_gates: Array = Array(ar_map.get("gates", pb_d_map.get("active_race_gates", [])))
+		var race_body := str(ar_map.get("body_id", pb_d_map.get("active_race_body_id", ""))).to_lower()
+		var race_next_i := int(ar_map.get("next_gate_index", pb_d_map.get("active_race_next_gate_idx", 0)))
+		if not race_gates.is_empty() and (race_body.is_empty() or race_body == pbody_id):
+			var gate_pts := PackedVector2Array()
+			for g_idx in range(race_gates.size()):
+				var gv: Variant = race_gates[g_idx]
+				if gv is Dictionary:
+					var gpos: Array = Array((gv as Dictionary).get("position_bci_m", [0.0, 0.0, 0.0]))
+					if gpos.size() >= 2:
+						gate_pts.append(center + Vector2(float(gpos[0]), -float(gpos[1])) * px_per_m)
+			if gate_pts.size() >= 2:
+				draw_polyline(gate_pts, Color(1.0, 0.82, 0.36, 0.55), 1.6, true)
+			for g_idx in range(race_gates.size()):
+				var gv2: Variant = race_gates[g_idx]
+				if gv2 is Dictionary and g_idx < gate_pts.size():
+					var gp := gate_pts[g_idx]
+					var gr := clampf(float((gv2 as Dictionary).get("radius_m", 1800.0)) * px_per_m, 7.5, 22.0)
+					var is_next_g := (g_idx == race_next_i)
+					var is_done_g := (g_idx < race_next_i)
+					var gcol := Color(1.0, 0.84, 0.30, 0.96) if is_next_g else (Color(0.38, 0.96, 0.66, 0.85) if is_done_g else Color(1.0, 0.82, 0.36, 0.65))
+					draw_arc(gp, gr, 0.0, TAU, 24, gcol, 2.3 if is_next_g else 1.5, true)
+					if is_next_g:
+						draw_arc(gp, gr + 5.0, 0.0, TAU, 24, Color(1.0, 0.84, 0.30, 0.42), 1.2, true)
+					draw_string(font, gp + Vector2(gr + 5.0, 3.0), "G%d%s" % [g_idx + 1, " NEXT" if is_next_g else ""], HORIZONTAL_ALIGNMENT_LEFT, -1, _font_size(10), gcol)
+
+		var esc_body := str(pb_d_map.get("active_escort_body_id", "")).to_lower()
+		var esc_cpos_v: Variant = pb_d_map.get("active_escort_convoy_pos_m")
+		if esc_cpos_v is Array and (esc_cpos_v as Array).size() >= 2 and (esc_body.is_empty() or esc_body == pbody_id):
+			var ec_arr: Array = esc_cpos_v
+			var ep := center + Vector2(float(ec_arr[0]), -float(ec_arr[1])) * px_per_m
+			var er := maxf(16.0, 15000.0 * px_per_m)
+			draw_circle(ep, er, Color(0.38, 0.96, 0.66, 0.08))
+			draw_arc(ep, er, 0.0, TAU, 36, Color(0.38, 0.96, 0.66, 0.72), 1.6, true)
+			draw_string(font, ep + Vector2(er + 4.0, -4.0), "ESCORT 15KM", HORIZONTAL_ALIGNMENT_LEFT, -1, _font_size(10), Color(0.38, 0.96, 0.66))
+
+		var sv_body := str(pb_d_map.get("active_survey_body_id", "")).to_lower()
+		var sv_pos_v: Variant = pb_d_map.get("active_survey_pos_m")
+		if sv_pos_v is Array and (sv_pos_v as Array).size() >= 2 and (sv_body.is_empty() or sv_body == pbody_id):
+			var sv_arr: Array = sv_pos_v
+			var svp := center + Vector2(float(sv_arr[0]), -float(sv_arr[1])) * px_per_m
+			var sv_poly := PackedVector2Array([svp + Vector2(0, -7), svp + Vector2(7, 0), svp + Vector2(0, 7), svp + Vector2(-7, 0), svp + Vector2(0, -7)])
+			draw_polyline(sv_poly, Color(0.83, 0.62, 1.0, 0.95), 1.8, true)
+			draw_string(font, svp + Vector2(10.0, 4.0), "SURVEY", HORIZONTAL_ALIGNMENT_LEFT, -1, _font_size(10), Color(0.83, 0.62, 1.0))
 
 		# Draw transfer trajectory samples, Brachistochrone phases & burn/flip nodes if present in active local frame
 		if samples.size() > 1 and (traj_frame.is_empty() or traj_frame == ("BCI:" + pbody_id)):
@@ -2961,6 +3035,19 @@ func _ready() -> void:
 				fleet_ops_action_requested.emit(pay)
 	)
 	_fleet_ops_row.add_child(_fleet_ops_primary_btn)
+	_fleet_ops_nav_btn = Button.new()
+	_fleet_ops_nav_btn.name = "PuFleetOpsNavBtn"
+	_fleet_ops_nav_btn.text = "FLY TO TARGET"
+	_fleet_ops_nav_btn.add_theme_color_override("font_color", Color("8de4dd"))
+	_fleet_ops_nav_btn.disabled = true
+	_fleet_ops_nav_btn.pressed.connect(func() -> void:
+		var idx := _fleet_ops_opt.selected if _fleet_ops_opt != null else -1
+		if idx >= 0 and idx < _fleet_ops_items.size():
+			var nav_tid := str(_fleet_ops_items[idx].get("nav_target_id", ""))
+			if not nav_tid.is_empty():
+				rendezvous_requested.emit(nav_tid, true)
+	)
+	_fleet_ops_row.add_child(_fleet_ops_nav_btn)
 	_refuel_he3_btn = Button.new()
 	_refuel_he3_btn.name = "PuRefuelHe3Btn"
 	_refuel_he3_btn.text = "REFUEL HE-3"
@@ -3959,6 +4046,10 @@ func _on_mission_primary_pressed() -> void:
 		if not _mobile_decks.is_empty():
 			mobile_deck_requested.emit("VOYAGE")
 		plan_compute_requested.emit(_mission_pax_dest_sid)
+	elif _mission_action == "phase_b_rendezvous" and not _mission_phase_b_target_id.is_empty():
+		rendezvous_requested.emit(_mission_phase_b_target_id, true)
+	elif _mission_action == "phase_b_action" and not _mission_phase_b_payload.is_empty():
+		fleet_ops_action_requested.emit(_mission_phase_b_payload)
 	elif _mission_action == "open_story":
 		if not _mobile_decks.is_empty():
 			mobile_deck_requested.emit("CAREER")
@@ -4082,6 +4173,83 @@ func _refresh_active_mission_card() -> void:
 				_mission_action = "pax_plot"
 				_mission_pax_dest_sid = p_dst
 				_mission_primary_btn.text = "PLOT COURSE TO %s" % _pretty_station(p_dst).to_upper()
+			return
+		# Track J: Active Phase-B Role Ops (Slingshot Race, Science Survey, Convoy Escort)
+		_mission_phase_b_target_id = ""
+		_mission_phase_b_payload = {}
+		var fo_card: Dictionary = _state.get("fleet_ops", {}) if _state.get("fleet_ops") is Dictionary else {}
+		var pb_card: Dictionary = _state.get("phase_b_summary", {}) if _state.get("phase_b_summary") is Dictionary else {}
+		var ar_c: Dictionary = fo_card.get("active_race", {}) if fo_card.get("active_race") is Dictionary else {}
+		var ng_tid := str(ar_c.get("next_gate_target_id", pb_card.get("active_race_next_gate_target_id", "")))
+		if not ng_tid.is_empty():
+			var g_idx := int(ar_c.get("next_gate_index", pb_card.get("active_race_next_gate_idx", 0)))
+			var g_tot := maxi(1, int(ar_c.get("gate_count", pb_card.get("active_race_gate_count", 3))))
+			var g_lbl := str(ar_c.get("next_gate_label", pb_card.get("active_race_next_gate_label", "Next Gate")))
+			var r_title := str(ar_c.get("circuit_title", pb_card.get("active_race_title", "Slingshot Circuit")))
+			_mission_phase_b_target_id = ng_tid
+			_mission_action = "phase_b_rendezvous"
+			_mission_card_sb.border_color = Color(1.0, 0.84, 0.30, 0.90)
+			_mission_badge_lbl.text = "ACTIVE MISSION · SLINGSHOT RACE"
+			_mission_badge_lbl.add_theme_color_override("font_color", Color("ffd166"))
+			_mission_cost_lbl.visible = true
+			_mission_cost_lbl.text = "GATE %d/%d · %s" % [g_idx + 1, g_tot, g_lbl]
+			_mission_cost_lbl.add_theme_color_override("font_color", Color("ffd166"))
+			_mission_warn_lbl.visible = false
+			_mission_steps_box.visible = false
+			_mission_cancel_btn.visible = false
+			_mission_title_lbl.text = "%s — Fly through %s" % [r_title, g_lbl]
+			_mission_primary_btn.text = "FLY TO NEXT GATE"
+			_mission_primary_btn.disabled = false
+			return
+		var sv_id_c := str(pb_card.get("active_survey_id", ""))
+		var sv_st_c := str(pb_card.get("active_survey_status", "")).to_upper()
+		if not sv_id_c.is_empty():
+			var sv_title := str(pb_card.get("active_survey", "Science Survey"))
+			var sv_spon := str(pb_card.get("active_survey_sponsor_station_id", ""))
+			var sv_cr := float(pb_card.get("active_survey_bounty_cr", 0.0))
+			_mission_card_sb.border_color = Color(0.83, 0.62, 1.0, 0.88)
+			_mission_badge_lbl.text = "ACTIVE MISSION · SCIENCE SURVEY"
+			_mission_badge_lbl.add_theme_color_override("font_color", Color("d49eff"))
+			_mission_cost_lbl.visible = true
+			_mission_cost_lbl.text = "%s · +%.0f Cr" % [sv_st_c, sv_cr]
+			_mission_cost_lbl.add_theme_color_override("font_color", Color("d49eff"))
+			_mission_warn_lbl.visible = false
+			_mission_steps_box.visible = false
+			_mission_cancel_btn.visible = false
+			_mission_title_lbl.text = "%s · Sponsor %s" % [sv_title, _pretty_station(sv_spon)]
+			_mission_primary_btn.disabled = false
+			if sv_st_c == "ACTIVE":
+				_mission_action = "phase_b_rendezvous"
+				_mission_phase_b_target_id = str(pb_card.get("active_survey_target_id", "survey:" + sv_id_c))
+				_mission_primary_btn.text = "FLY TO SURVEY SITE"
+			elif not dock_st.is_empty() and dock_st == sv_spon:
+				_mission_action = "phase_b_action"
+				_mission_phase_b_payload = {"action": "deliver_sample", "survey_id": sv_id_c}
+				_mission_primary_btn.text = "DELIVER SAMPLE (+%.0f Cr)" % sv_cr
+			else:
+				_mission_action = "phase_b_action"
+				_mission_phase_b_payload = {"action": "transmit_data", "survey_id": sv_id_c}
+				_mission_primary_btn.text = "TRANSMIT DATA (+%.0f Cr)" % (sv_cr * 0.65)
+			return
+		var esc_id_c := str(pb_card.get("active_escort_id", ""))
+		if not esc_id_c.is_empty():
+			var esc_title := str(pb_card.get("active_escort", "Convoy Escort"))
+			var esc_dst := str(pb_card.get("active_escort_dest_station_id", ""))
+			var esc_cr := float(pb_card.get("active_escort_reward_cr", 0.0))
+			_mission_action = "phase_b_rendezvous"
+			_mission_phase_b_target_id = str(pb_card.get("active_escort_target_id", "escort:" + esc_id_c))
+			_mission_card_sb.border_color = Color(0.38, 0.96, 0.66, 0.88)
+			_mission_badge_lbl.text = "ACTIVE MISSION · CONVOY ESCORT"
+			_mission_badge_lbl.add_theme_color_override("font_color", Color("62f5a8"))
+			_mission_cost_lbl.visible = true
+			_mission_cost_lbl.text = "15 KM FORMATION · +%.0f Cr" % esc_cr
+			_mission_cost_lbl.add_theme_color_override("font_color", Color("62f5a8"))
+			_mission_warn_lbl.visible = false
+			_mission_steps_box.visible = false
+			_mission_cancel_btn.visible = false
+			_mission_title_lbl.text = "%s -> %s" % [esc_title, _pretty_station(esc_dst)]
+			_mission_primary_btn.text = "FLY TO CONVOY"
+			_mission_primary_btn.disabled = false
 			return
 		var sa_v: Variant = _state.get("story_arcs", {})
 		var act_v: Variant = (sa_v as Dictionary).get("active_arc", {}) if sa_v is Dictionary else {}
@@ -6293,19 +6461,19 @@ func _refresh_fleet_ops_controls() -> void:
 			elif st == "SAMPLED" and str(sv.get("assigned_ship_id", "")) == cur_sid:
 				act_lbl = "DELIVER SAMPLE"
 				pay = {"action": "deliver_sample", "survey_id": sid_s}
-			items.push_back({"label": "[SCI/%s] %s (+%.0f Cr)" % [st, str(sv.get("title", "")), float(sv.get("bounty_cr", 0.0))], "btn": act_lbl, "payload": pay})
+			items.push_back({"label": "[SCI/%s] %s (+%.0f Cr)" % [st, str(sv.get("title", "")), float(sv.get("bounty_cr", 0.0))], "btn": act_lbl, "payload": pay, "nav_target_id": str(sv.get("rendezvous_target_id", "")) if st == "ACTIVE" else ""})
 			sig_p.push_back("SV:%s:%s:%d" % [sid_s, st, lab_t])
 	var ar_v: Variant = fo.get("active_race")
 	if ar_v is Dictionary and not (ar_v as Dictionary).is_empty():
 		var ar: Dictionary = ar_v
-		items.push_back({"label": "[RACE ACTIVE] %s · Gate %d" % [str(ar.get("circuit_id", "")), int(ar.get("next_gate_index", 0))], "btn": "ABANDON RACE", "payload": {"action": "abandon_race", "run_id": str(ar.get("run_id", ""))}})
+		items.push_back({"label": "[RACE ACTIVE] %s · Gate %d" % [str(ar.get("circuit_id", "")), int(ar.get("next_gate_index", 0))], "btn": "ABANDON RACE", "payload": {"action": "abandon_race", "run_id": str(ar.get("run_id", ""))}, "nav_target_id": str(ar.get("next_gate_target_id", ""))})
 		sig_p.push_back("AR:%s:%d" % [str(ar.get("run_id", "")), int(ar.get("next_gate_index", 0))])
 	else:
 		for cv in Array(fo.get("circuits", [])):
 			if cv is Dictionary:
 				var c: Dictionary = cv
 				var cid := str(c.get("circuit_id", ""))
-				items.push_back({"label": "[RACE] %s (Gold +%.0f Cr)" % [str(c.get("title", "")), float(c.get("gold_payout_cr", 0.0))], "btn": "ENTER RACE", "payload": {"action": "enter_race", "circuit_id": cid}})
+				items.push_back({"label": "[RACE] %s (Gold +%.0f Cr)" % [str(c.get("title", "")), float(c.get("gold_payout_cr", 0.0))], "btn": "ENTER RACE", "payload": {"action": "enter_race", "circuit_id": cid}, "nav_target_id": ""})
 				sig_p.push_back("RC:%s" % cid)
 	for evv in Array(fo.get("escorts", [])):
 		if evv is Dictionary:
@@ -6313,7 +6481,7 @@ func _refresh_fleet_ops_controls() -> void:
 			var eid := str(e.get("escort_id", ""))
 			var st_e := str(e.get("status", "OFFERED")).to_upper()
 			var pay_e: Dictionary = {"action": "accept_escort", "escort_id": eid} if (st_e == "OFFERED" and str(e.get("convoy_ship_id", "")) != cur_sid) else {}
-			items.push_back({"label": "[ESCORT/%s] %s (+%.0f Cr)" % [st_e, str(e.get("title", "")), float(e.get("reward_cr", 0.0))], "btn": "ACCEPT ESCORT" if not pay_e.is_empty() else st_e, "payload": pay_e})
+			items.push_back({"label": "[ESCORT/%s] %s (+%.0f Cr)" % [st_e, str(e.get("title", "")), float(e.get("reward_cr", 0.0))], "btn": "ACCEPT ESCORT" if not pay_e.is_empty() else st_e, "payload": pay_e, "nav_target_id": str(e.get("rendezvous_target_id", "")) if st_e == "ACTIVE" else ""})
 			sig_p.push_back("ES:%s:%s" % [eid, st_e])
 	var new_sig := "|".join(sig_p)
 	if new_sig != _fleet_ops_sig:
@@ -6339,11 +6507,16 @@ func _sync_fleet_ops_buttons() -> void:
 	if idx < 0 or idx >= _fleet_ops_items.size():
 		_fleet_ops_primary_btn.text = "RUN ROLE OP"
 		_fleet_ops_primary_btn.disabled = true
+		if _fleet_ops_nav_btn != null:
+			_fleet_ops_nav_btn.disabled = true
 		return
 	var it: Dictionary = _fleet_ops_items[idx]
 	_fleet_ops_primary_btn.text = str(it.get("btn", "RUN ROLE OP"))
 	var pay: Variant = it.get("payload", {})
 	_fleet_ops_primary_btn.disabled = not (pay is Dictionary and not (pay as Dictionary).is_empty())
+	if _fleet_ops_nav_btn != null:
+		var ntid := str(it.get("nav_target_id", ""))
+		_fleet_ops_nav_btn.disabled = ntid.is_empty()
 
 
 func _refresh_candidate_highlights() -> void:

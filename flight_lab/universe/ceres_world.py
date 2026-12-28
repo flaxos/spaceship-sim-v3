@@ -829,6 +829,26 @@ class CeresPersistentWorld:
                 if mode_u == "DOCK_ALIGN":
                     return {"ok": False, "reason": "dock_align_requires_station"}
                 resolved_tid, resolved_bid = dep_obj.deposit_id, None
+            elif target_id.startswith(("race_gate:", "tender:", "escort:", "survey:")):
+                from .local_assist import _resolve_reference_target
+
+                pb_ref = _resolve_reference_target(
+                    node,
+                    self.catalogue,
+                    now_ns,
+                    target_id=target_id,
+                    scheduler_nodes=self.scheduler.nodes,
+                    registry_records=self.runtime.registry._records,
+                    mining=self.mining,
+                    phase_b=getattr(self, "phase_b", None),
+                )
+                if pb_ref is None or str(pb_ref.get("target_id", "")) != target_id:
+                    return {"ok": False, "reason": "not_visible"}
+                if norm(sub(pb_ref["position_m"], node.position_m)) > MAX_RENDEZVOUS_RANGE_M:
+                    return {"ok": False, "reason": "target_too_far_for_rendezvous"}
+                if mode_u == "DOCK_ALIGN":
+                    return {"ok": False, "reason": "dock_align_requires_station"}
+                resolved_tid, resolved_bid = target_id, None
             else:
                 return {"ok": False, "reason": "not_visible"}
         elif mode_u == "ALIGN_TARGET":
@@ -3156,6 +3176,7 @@ class CeresPersistentWorld:
                     scheduler_nodes=self.scheduler.nodes,
                     registry_records=self.runtime.registry._records,
                     mining=self.mining,
+                    phase_b=getattr(self, "phase_b", None),
                     crew_g_band=str(ast_orders.get("crew_g_band", "COMFORT")),
                     max_crew_g=ast_orders.get("max_crew_g"),
                     countdown_remaining_s=cd_rem_s,
@@ -3763,6 +3784,18 @@ class CeresPersistentWorld:
                 break
             now_ns = int(self.runtime.clock.sim_time_ns)
             node.epoch_ns = now_ns
+            # Keep moving target ships (bounties, allies, escort convoys) synchronized along their real orbits
+            tracked_ship_id: str | None = None
+            if target_id in self.scheduler.nodes:
+                tracked_ship_id = target_id
+            elif target_id.startswith("escort:") and hasattr(self, "phase_b"):
+                esc_t = self.phase_b.escorts.get(target_id.split(":", 1)[1].strip())
+                if esc_t is not None and esc_t.convoy_ship_id in self.scheduler.nodes:
+                    tracked_ship_id = str(esc_t.convoy_ship_id)
+            if tracked_ship_id and tracked_ship_id != ship_id:
+                t_node = self.scheduler.nodes[tracked_ship_id]
+                if int(t_node.epoch_ns) < now_ns and t_node.fidelity != "DESTROYED":
+                    self.scheduler._advance_single_node(t_node, now_ns)
             ref = _resolve_reference_target(
                 node,
                 self.catalogue,
@@ -3771,6 +3804,7 @@ class CeresPersistentWorld:
                 scheduler_nodes=self.scheduler.nodes,
                 registry_records=self.runtime.registry._records,
                 mining=self.mining,
+                phase_b=getattr(self, "phase_b", None),
             )
             if ref is None or str(ref.get("target_id", "")) != target_id:
                 actor.assist.abort("no_rendezvous_target")
@@ -3789,6 +3823,7 @@ class CeresPersistentWorld:
                 scheduler_nodes=self.scheduler.nodes,
                 registry_records=self.runtime.registry._records,
                 mining=self.mining,
+                phase_b=getattr(self, "phase_b", None),
                 crew_g_band=str(ast_orders.get("crew_g_band", "COMFORT")),
                 max_crew_g=ast_orders.get("max_crew_g"),
             )
@@ -3804,7 +3839,7 @@ class CeresPersistentWorld:
                 break
 
             # Adaptive physical step size: 1.0 s far out, 0.25 s mid-range, exact 1/60 s close-in
-            if last_dist_m > 12_000.0 and ast_cmd.phase in ("RENDEZVOUS_BURN", "RENDEZVOUS_BRAKE", "RENDEZVOUS_SLEW"):
+            if last_dist_m > 12_000.0 and ast_cmd.phase in ("RENDEZVOUS_BURN", "RENDEZVOUS_BRAKE", "RENDEZVOUS_SLEW", "RENDEZVOUS_COAST"):
                 dt_ticks = 60 if last_dist_m > 25_000.0 else 30
             elif last_dist_m > 1_500.0:
                 dt_ticks = 15
@@ -3882,10 +3917,18 @@ class CeresPersistentWorld:
             node.last_delivered_thrust_n = f_main_eff
             step_counter += 1
 
-            # Keep combat, comms & ambient events synchronized periodically during transit
+            # Keep combat, comms, Phase-B race/escort & ambient events synchronized periodically during transit
             if (step_counter % 15) == 0:
                 self.combat.advance_step(dt_s, next_ns)
                 self.comms.advance_to(next_ns)
+                if hasattr(self, "phase_b"):
+                    for pb_ev in self.phase_b.advance_to(next_ns):
+                        self.runtime._record_event(
+                            kind=str(pb_ev.get("kind", "phase_b_event")),
+                            priority=10,
+                            entity_id=str(pb_ev.get("ship_id") or ship_id),
+                            payload=pb_ev,
+                        )
                 if hasattr(self, "ambient_events"):
                     self.ambient_events.advance_to(next_ns)
                 if node.engineering.thermal_tripped:
@@ -3898,6 +3941,18 @@ class CeresPersistentWorld:
             self.runtime.clock.set_rate(1, 1, reason="advance_milestone:rendezvous", update_requested=False)
         self.runtime.clock.reanchor_now()
         final_ns = int(self.runtime.clock.sim_time_ns)
+        if hasattr(self, "phase_b"):
+            if final_ns <= int(self.phase_b.last_step_ns):
+                self.runtime.clock.advance_to_tick(int(self.runtime.clock.tick_index) + 1)
+                final_ns = int(self.runtime.clock.sim_time_ns)
+                node.epoch_ns = final_ns
+            for pb_ev in self.phase_b.advance_to(final_ns):
+                self.runtime._record_event(
+                    kind=str(pb_ev.get("kind", "phase_b_event")),
+                    priority=10,
+                    entity_id=str(pb_ev.get("ship_id") or ship_id),
+                    payload=pb_ev,
+                )
         self.materialize_all_nodes(final_ns)
         self.sync_ship_actors_from_nodes()
         if not self.store.read_only:
