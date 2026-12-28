@@ -99,7 +99,7 @@ In the Android companion, tap **Orbital** for the live map, then **Plan route** 
 
 For each sideload update, increment `version/code` and change `version/name` in `cockpit/export_presets.cfg`. Match `application/config/version` in `cockpit/project.godot` to the Android version name. Run `make android-apk ARGS='--upgrade-from /path/to/previous-delivered.apk'` to compare against the previous APK. The exporter checks the signing certificate, opens Orbital from the packaged Helm scene in headless Godot and verifies the cockpit version label. Install over the existing app and confirm **Android 1.1.0** on the Cockpit tab.
 
-See [PU_OPERATIONS_RUNBOOK.md](docs/persistent/PU_OPERATIONS_RUNBOOK.md), [TRACK_F_HARDENING_AUDIT.md](docs/TRACK_F_HARDENING_AUDIT.md), [FLIGHT_AUDIT_3692872.md](docs/FLIGHT_AUDIT_3692872.md), [openapi_v2.json](docs/openapi_v2.json), and [asyncapi_v2.json](docs/asyncapi_v2.json) for operations, opt-in `--public-hardening` / `create-invite` / `backup-rotate` / `upgrade-check`, flight-dynamics invariants (`ADR-097`), and Wire `v=4` / REST `v2` schemas.
+See [PU_OPERATIONS_RUNBOOK.md](docs/persistent/PU_OPERATIONS_RUNBOOK.md), [FLEET_ROLES_AND_SHIP_CLASSES.md](docs/FLEET_ROLES_AND_SHIP_CLASSES.md), [TRACK_F_HARDENING_AUDIT.md](docs/TRACK_F_HARDENING_AUDIT.md), [FLIGHT_AUDIT_3692872.md](docs/FLIGHT_AUDIT_3692872.md), [openapi_v2.json](docs/openapi_v2.json), and [asyncapi_v2.json](docs/asyncapi_v2.json) for operations, the 16-hull fleet taxonomy & mapped systems (`ADR-169`), opt-in `--public-hardening` / `create-invite` / `backup-rotate` / `upgrade-check`, flight-dynamics invariants (`ADR-097`), and Wire `v=4` / REST `v2` schemas.
 
 ## Verification & release hardening (`v1.0.0` + GitHub Actions CI)
 

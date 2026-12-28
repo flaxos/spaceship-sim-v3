@@ -46,18 +46,94 @@ LOADOUT_PRESETS = {
         "avionics_mw_delta": 0.0,
     },
     "passenger_cabins": {
-        "title": "Pressurized Passenger Cabin Module",
+        "title": "Pressurized Passenger Cabin Module (2nd Class)",
         "dry_mass_delta_kg": 160.0,
         "inertia_scale": 1.07,
         "main_fuel_cap_delta_kg": 0.0,
         "rcs_fuel_cap_delta_kg": 0.0,
         "cargo_cap_delta_kg": -300.0,
         "hab_berths_delta": 8,
+        "cabin_class_override": "SECOND_CLASS",
         "railgun_ammo_cap_delta": 0,
         "torpedo_ammo_cap_delta": 0,
         "torpedo_tubes_delta": 0,
         "cm_racks_delta": 0,
         "avionics_mw_delta": 0.05,
+    },
+    "steerage_bunks": {
+        "title": "Bulk Steerage Bunk Module (3rd Class)",
+        "dry_mass_delta_kg": 220.0,
+        "inertia_scale": 1.10,
+        "main_fuel_cap_delta_kg": 0.0,
+        "rcs_fuel_cap_delta_kg": 0.0,
+        "cargo_cap_delta_kg": -450.0,
+        "hab_berths_delta": 16,
+        "cabin_class_override": "THIRD_CLASS",
+        "railgun_ammo_cap_delta": 0,
+        "torpedo_ammo_cap_delta": 0,
+        "torpedo_tubes_delta": 0,
+        "cm_racks_delta": 0,
+        "avionics_mw_delta": 0.06,
+    },
+    "luxury_staterooms": {
+        "title": "Executive First-Class Stateroom Suite (1st Class)",
+        "dry_mass_delta_kg": 240.0,
+        "inertia_scale": 1.09,
+        "main_fuel_cap_delta_kg": 0.0,
+        "rcs_fuel_cap_delta_kg": 0.0,
+        "cargo_cap_delta_kg": -350.0,
+        "hab_berths_delta": 4,
+        "cabin_class_override": "FIRST_CLASS",
+        "railgun_ammo_cap_delta": 0,
+        "torpedo_ammo_cap_delta": 0,
+        "torpedo_tubes_delta": 0,
+        "cm_racks_delta": 0,
+        "avionics_mw_delta": 0.10,
+    },
+    "mining_laser_rig": {
+        "title": "Multi-Beam Industrial Mining Laser Rig",
+        "dry_mass_delta_kg": 210.0,
+        "inertia_scale": 1.09,
+        "main_fuel_cap_delta_kg": 0.0,
+        "rcs_fuel_cap_delta_kg": 0.0,
+        "cargo_cap_delta_kg": 0.0,
+        "mining_yield_delta": 1.0,
+        "railgun_ammo_cap_delta": 0,
+        "torpedo_ammo_cap_delta": 0,
+        "torpedo_tubes_delta": 0,
+        "cm_racks_delta": 0,
+        "avionics_mw_delta": 0.35,
+    },
+    "cryo_stealth_baffles": {
+        "title": "Cryo-Sink & Radar-Absorbent Stealth Baffles",
+        "dry_mass_delta_kg": 150.0,
+        "inertia_scale": 1.06,
+        "main_fuel_cap_delta_kg": 0.0,
+        "rcs_fuel_cap_delta_kg": 0.0,
+        "cargo_cap_delta_kg": -100.0,
+        "signature_scale": 0.55,
+        "heatsink_max_k_delta": 120.0,
+        "railgun_ammo_cap_delta": 0,
+        "torpedo_ammo_cap_delta": 0,
+        "torpedo_tubes_delta": 0,
+        "cm_racks_delta": 2,
+        "avionics_mw_delta": 0.10,
+    },
+    "survey_sensor_pod": {
+        "title": "Deep-Sol Multi-Spectral Survey & Probe Pod",
+        "dry_mass_delta_kg": 120.0,
+        "inertia_scale": 1.05,
+        "main_fuel_cap_delta_kg": 0.0,
+        "rcs_fuel_cap_delta_kg": 0.0,
+        "cargo_cap_delta_kg": -80.0,
+        "sensor_range_scale": 1.45,
+        "probe_ammo_cap_delta": 4,
+        "science_lab_tier_delta": 1,
+        "railgun_ammo_cap_delta": 0,
+        "torpedo_ammo_cap_delta": 0,
+        "torpedo_tubes_delta": 0,
+        "cm_racks_delta": 0,
+        "avionics_mw_delta": 0.18,
     },
     "jammer_pod": {
         "title": "Wideband EM/IR EW Pod",
@@ -217,8 +293,40 @@ def apply_loadout_to_hull(hull_dict: dict, loadout_id: str | None) -> dict:
     out["main_fuel_cap_kg"] = round(float(out.get("main_fuel_cap_kg", 120.0)) + float(preset["main_fuel_cap_delta_kg"]), 2)
     out["rcs_fuel_cap_kg"] = round(float(out.get("rcs_fuel_cap_kg", 30.0)) + float(preset["rcs_fuel_cap_delta_kg"]), 2)
     out["cargo_cap_kg"] = round(max(50.0, float(out.get("cargo_cap_kg", 200.0)) + float(preset["cargo_cap_delta_kg"])), 2)
-    from .schema import hull_hab_berths
+    from .schema import (
+        CABIN_CLASS_RANK,
+        hull_cabin_class,
+        hull_hab_berths,
+        hull_mining_yield_multiplier,
+        hull_sensor_range_multiplier,
+        hull_signature_multiplier,
+    )
     out["hab_berths"] = max(0, int(hull_hab_berths(out)) + int(preset.get("hab_berths_delta", 0)))
+    base_cls = hull_cabin_class(out)
+    ov_cls = str(preset.get("cabin_class_override") or "").strip().upper()
+    if ov_cls in CABIN_CLASS_RANK:
+        # Fitting a cabin module sets the ship's certified cabin class (never downgrades a luxury yacht unless explicitly fitting steerage)
+        out["cabin_class"] = ov_cls
+    else:
+        out["cabin_class"] = base_cls
+    out["signature_multiplier"] = round(
+        max(0.15, min(3.0, hull_signature_multiplier(out) * float(preset.get("signature_scale", 1.0)))),
+        3,
+    )
+    out["sensor_range_multiplier"] = round(
+        max(0.5, min(3.0, hull_sensor_range_multiplier(out) * float(preset.get("sensor_range_scale", 1.0)))),
+        3,
+    )
+    out["mining_yield_multiplier"] = round(
+        max(0.5, min(5.0, hull_mining_yield_multiplier(out) + float(preset.get("mining_yield_delta", 0.0)))),
+        3,
+    )
+    if float(preset.get("heatsink_max_k_delta", 0.0)):
+        out["heatsink_max_k"] = round(float(out.get("heatsink_max_k", 550.0)) + float(preset["heatsink_max_k_delta"]), 1)
+    if int(preset.get("probe_ammo_cap_delta", 0)):
+        out["probe_ammo_cap"] = max(0, int(out.get("probe_ammo_cap", 2)) + int(preset["probe_ammo_cap_delta"]))
+    if int(preset.get("science_lab_tier_delta", 0)):
+        out["science_lab_tier"] = max(0, int(out.get("science_lab_tier", 0)) + int(preset["science_lab_tier_delta"]))
     out["railgun_ammo_cap"] = max(0, int(out.get("railgun_ammo_cap", 0)) + int(preset["railgun_ammo_cap_delta"]))
     out["torpedo_ammo_cap"] = max(0, int(out.get("torpedo_ammo_cap", 0)) + int(preset["torpedo_ammo_cap_delta"]))
 

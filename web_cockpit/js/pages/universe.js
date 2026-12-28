@@ -7218,39 +7218,58 @@ function renderVisualShipyardAndRange(dd) {
   )));
 
   const hulls = Array.isArray(dd.shipyard_hulls) ? dd.shipyard_hulls : [];
+  const cabinShortMap = {
+    THIRD_CLASS: "3rd Class",
+    SECOND_CLASS: "2nd Class",
+    FIRST_CLASS: "1st Class",
+  };
   shipGrid.replaceChildren(...hulls.map((h) => {
     const elig = Boolean(h.eligible);
     const lockTxt = h.refusal_reason ? prettyToken(h.refusal_reason) : "";
-    return mkEl("div", { className: "pu-shipyard-card" },
+    const cabinTag = cabinShortMap[String(h.cabin_class || "SECOND_CLASS")] || "2nd Class";
+    const traitParts = [
+      `Berths ${Number(h.hab_berths || 0)} (${cabinTag})`,
+      `Min Crew ${Number(h.min_crew || 1)}`,
+    ];
+    if (Number(h.mining_yield_multiplier || 1) > 1.05) traitParts.push(`Mining ${Number(h.mining_yield_multiplier).toFixed(1)}x`);
+    if (Number(h.signature_multiplier || 1) < 0.95) traitParts.push(`Stealth ${Number(h.signature_multiplier).toFixed(2)}x IR`);
+    if (Number(h.sensor_range_multiplier || 1) > 1.05) traitParts.push(`Sensors ${Number(h.sensor_range_multiplier).toFixed(2)}x`);
+    if (Number(h.science_lab_tier || 0) > 0) traitParts.push(`Science Lab T${Number(h.science_lab_tier)}`);
+    const cardKids = [
       mkEl("div", { style: "display:flex;justify-content:space-between;align-items:center;gap:6px;" },
         mkEl("strong", { textContent: String(h.name || h.hull_id), style: "font-size:12px;color:#eef4ff;" }),
         mkEl("span", { className: `pill ${elig ? "ok" : "muted"}`, textContent: `${Number(h.cost_cr || 0).toFixed(0)} Cr` })
       ),
       mkEl("div", { className: "mono", style: "font-size:11px;color:#8de4dd;", textContent: String(h.recommended_role || prettyToken(h.role_class)) }),
       mkEl("div", { className: "mono", style: "font-size:11px;color:#b8d7ee;", textContent: `Cargo ${Number(h.cargo_cap_kg || 0).toFixed(0)} kg · Fuel ${Number(h.fuel_cap_kg || 0).toFixed(0)} kg · Mass ${Number(h.dry_mass_kg || 0).toFixed(0)} kg` }),
+      mkEl("div", { className: "mono", style: "font-size:11px;color:#a9d8c4;", textContent: traitParts.join(" · ") }),
       mkEl("div", { className: "mono", style: "font-size:11px;color:#9ab6d1;", textContent: `Weapons: ${h.weapons_summary || "Standard"}` }),
-      mkEl("button", {
-        className: "btn green",
-        type: "button",
-        disabled: !elig,
-        textContent: elig ? `BUY ${String(h.name || h.hull_id).toUpperCase()}` : `LOCKED (${lockTxt})`,
-        onClick: async () => {
-          if (!activeShipId) return;
-          const drv = $("puBuyDriveSelect")?.value || selProfId || "epstein_torch";
-          const res = await api(`/api/v2/ships/${activeShipId}/drydock/purchase-ship`, {
-            method: "POST",
-            body: { hull_id: String(h.hull_id), drive_profile: String(drv), command_id: `web-visbuy-${h.hull_id}-${Date.now()}` },
-          });
-          if (res.status === 200 && res.data?.ok) {
-            setStatusMsg(`Purchased ${prettyToken(res.data.new_ship_id)} docked at ${stationLabel(res.data.station_id)}!`);
-            await refreshFleetShipsList();
-          } else {
-            setStatusMsg(`Purchase failed: ${prettyToken(res.data?.reason || res.status)}`, true);
-          }
-          await refreshAll({ forceState: true });
-        },
-      })
-    );
+    ];
+    if (h.lore_summary) {
+      cardKids.push(mkEl("div", { style: "font-size:11px;color:#96adc7;line-height:1.3;", textContent: String(h.lore_summary) }));
+    }
+    cardKids.push(mkEl("button", {
+      className: "btn green",
+      type: "button",
+      disabled: !elig,
+      textContent: elig ? `BUY ${String(h.name || h.hull_id).toUpperCase()}` : `LOCKED (${lockTxt})`,
+      onClick: async () => {
+        if (!activeShipId) return;
+        const drv = $("puBuyDriveSelect")?.value || selProfId || "epstein_torch";
+        const res = await api(`/api/v2/ships/${activeShipId}/drydock/purchase-ship`, {
+          method: "POST",
+          body: { hull_id: String(h.hull_id), drive_profile: String(drv), command_id: `web-visbuy-${h.hull_id}-${Date.now()}` },
+        });
+        if (res.status === 200 && res.data?.ok) {
+          setStatusMsg(`Purchased ${prettyToken(res.data.new_ship_id)} docked at ${stationLabel(res.data.station_id)}!`);
+          await refreshFleetShipsList();
+        } else {
+          setStatusMsg(`Purchase failed: ${prettyToken(res.data?.reason || res.status)}`, true);
+        }
+        await refreshAll({ forceState: true });
+      },
+    }));
+    return mkEl("div", { className: "pu-shipyard-card" }, ...cardKids);
   }));
 }
 
@@ -7569,8 +7588,14 @@ function renderPassengers() {
     return;
   }
   const dockSt = px.docked_station_id || "";
+  const cabinRankMap = { THIRD_CLASS: 1, SECOND_CLASS: 2, FIRST_CLASS: 3 };
+  const shipCabinCls = String(px.cabin_class || "SECOND_CLASS");
+  const shipCabinRank = cabinRankMap[shipCabinCls] || 2;
+  const shipCabinLbl = String(px.cabin_class_label || "2nd Class (Standard)");
+  const shipComfortG = Number(px.comfort_g_limit || 1.1);
   rdEl.textContent =
     `CABIN BERTHS: ${px.boarded_pax}/${px.hab_berths} occupied (${px.free_berths} free) · ` +
+    `${shipCabinLbl} (<= ${shipComfortG.toFixed(2)}G) · ` +
     `PAX MASS ${Number(px.passenger_mass_kg || 0).toFixed(0)} kg · ` +
     `${dockSt ? `Docked at ${stationLabel(dockSt)}` : "In flight"}`;
 
@@ -7581,8 +7606,9 @@ function renderPassengers() {
     } else {
       boardedEl.replaceChildren(...act.map((m) => {
         const row = mkEl("div", { style: "display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:4px;" });
+        const clsLbl = String(m.cabin_class_label || "2nd Class");
         row.appendChild(mkEl("span", {
-          textContent: `[${m.status}] ${m.title} · ${m.pax_count} pax (${stationLabel(m.origin_station_id)} -> ${stationLabel(m.dest_station_id)}) · ${Number(m.fare_cr || 0).toFixed(0)} Cr`,
+          textContent: `[${m.status} · ${clsLbl}] ${m.title} · ${m.pax_count} pax (${stationLabel(m.origin_station_id)} -> ${stationLabel(m.dest_station_id)}) · ${Number(m.fare_cr || 0).toFixed(0)} Cr`,
         }));
         if (m.status === "ACCEPTED" && dockSt === (m.current_station_id || m.origin_station_id)) {
           const bBtn = mkEl("button", { className: "btn green", type: "button", textContent: "BOARD" });
@@ -7624,13 +7650,23 @@ function renderPassengers() {
       }
       rows.push(row);
     }
-    for (const m of avail.slice(0, 6)) {
+    for (const m of avail.slice(0, 8)) {
       const row = mkEl("div", { style: "display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:4px;" });
+      const reqCls = String(m.cabin_class || "SECOND_CLASS");
+      const reqRank = cabinRankMap[reqCls] || 2;
+      const clsLbl = String(m.cabin_class_label || "2nd Class");
+      const gLim = Number(m.comfort_g_limit || 1.1);
       row.appendChild(mkEl("span", {
-        textContent: `[SCHEDULED] ${m.title} · ${m.pax_count} pax (${stationLabel(m.origin_station_id)} -> ${stationLabel(m.dest_station_id)}) · +${Number(m.fare_cr || 0).toFixed(0)} Cr`,
+        textContent: `[${clsLbl} · <=${gLim.toFixed(2)}G] ${m.title} · ${m.pax_count} pax (${stationLabel(m.origin_station_id)} -> ${stationLabel(m.dest_station_id)}) · +${Number(m.fare_cr || 0).toFixed(0)} Cr`,
       }));
-      const aBtn = mkEl("button", { className: "btn teal", type: "button", textContent: "ACCEPT" });
-      aBtn.disabled = Number(px.free_berths || 0) < Number(m.pax_count || 1);
+      const berthOk = Number(px.free_berths || 0) >= Number(m.pax_count || 1);
+      const clsOk = shipCabinRank >= reqRank;
+      const aBtn = mkEl("button", {
+        className: "btn teal",
+        type: "button",
+        textContent: !clsOk ? (reqCls === "FIRST_CLASS" ? "NEED 1ST CLASS" : "NEED 2ND CLASS") : (!berthOk ? `NEED ${Number(m.pax_count || 1)} BERTHS` : "ACCEPT"),
+      });
+      aBtn.disabled = !berthOk || !clsOk;
       aBtn.addEventListener("click", () => sendPassengerAction({ action: "accept", manifest_id: m.manifest_id, expected_revision: m.revision }, "PASSENGER SERVICE ACCEPTED"));
       row.appendChild(aBtn);
       rows.push(row);

@@ -26,12 +26,22 @@ from flight_lab.simulation import Simulation
 
 class Sprint81ScaleRegistryAndGeometryTests(unittest.TestCase):
     EXPECTED_LENGTHS_M = {
+        "zephyr_racer": 24.0,
         "kestrel_recon": 28.0,
         "lab_courier": 32.0,
         "morrigan_patrol": 36.0,
+        "horizon_scout": 38.0,
         "corvette_escort": 46.0,
+        "umbra_stealth": 52.0,
         "heavy_tug": 58.0,
+        "kepler_research": 64.0,
+        "helios_yacht": 68.0,
+        "belter_ferry": 86.0,
+        "sol_clipper": 92.0,
         "bastion_gunship": 108.0,
+        "halberd_destroyer": 136.0,
+        "canton_ice_hauler": 185.0,
+        "aegis_cruiser": 185.0,
     }
 
     def test_all_six_hull_manifests_have_canonical_1to1_geometry(self):

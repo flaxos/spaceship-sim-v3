@@ -1,0 +1,71 @@
+{
+  "hull_id": "aegis_cruiser",
+  "title": "Aegis-Class Fleet Cruiser & C2 Flagship",
+  "role_class": "cruiser",
+  "visual_model": "bastion_gunship",
+  "berth_size_class": "CAPITAL",
+  "dry_mass_kg": 11200.0,
+  "cargo_cap_kg": 2200.0,
+  "hab_berths": 12,
+  "cabin_class": "SECOND_CLASS",
+  "min_crew": 10,
+  "signature_multiplier": 2.1,
+  "sensor_range_multiplier": 1.45,
+  "mining_yield_multiplier": 1.0,
+  "science_lab_tier": 1,
+  "lore_summary": "Armored capital command cruiser with triple spinal railguns, layered eight-turret point defense, squadron C2 flagship bus, and company-scale logistics overhead.",
+  "inertia_diag_kg_m2": [7600.0, 22000.0, 22000.0],
+  "main_fuel_cap_kg": 1950.0,
+  "rcs_fuel_cap_kg": 420.0,
+  "main_max_n": 148000.0,
+  "main_ve": 35000.0,
+  "rcs_max_n": 2800.0,
+  "rcs_torque_nm": 4800.0,
+  "rcs_ve": 1550.0,
+  "max_safe_g": 1.25,
+  "reactor_max_mw": 68.0,
+  "heatsink_max_k": 740.0,
+  "radiator_area_m2": 96.0,
+  "weapon_mount": "FIXED_FORWARD",
+  "weapon_gimbal_deg": 0.0,
+  "railgun_ammo_cap": 120,
+  "torpedo_ammo_cap": 36,
+  "probe_ammo_cap": 12,
+  "bus_split": {
+    "drive": 0.40,
+    "rcs": 0.12,
+    "coolant": 0.16,
+    "sensors": 0.12,
+    "pd": 0.20
+  },
+  "banks": {
+    "a": {"rated_fraction": 0.5, "heat_multiplier": 1.0},
+    "b": {"rated_fraction": 0.5, "heat_multiplier": 1.0}
+  },
+  "hardpoints": {
+    "pd_turrets": 8,
+    "railguns": 3,
+    "torpedo_tubes": 8,
+    "cm_racks": 48,
+    "tether_winch": 1
+  },
+  "geometry": {
+    "dimensions_m": [185.0, 40.0, 34.0],
+    "bounding_radius_m": 98.0,
+    "bridge_class": "LARGE_CIC",
+    "bridge_eye_offset_m": [32.0, 0.0, 14.0],
+    "dock_collar_offset_m": [92.5, 0.0, 0.0],
+    "drive_bell_offset_m": [-92.5, 0.0, 0.0],
+    "tether_hardpoint_m": [82.0, 0.0, -8.5],
+    "muzzle_offsets_m": {
+      "railgun": [[88.0, 0.0, -4.0], [86.0, 7.2, -3.5], [86.0, -7.2, -3.5]],
+      "pdc": [
+        [44.0, 13.5, 11.0], [44.0, -13.5, 11.0],
+        [10.0, 15.0, 11.5], [10.0, -15.0, -11.5],
+        [-18.0, 15.0, 11.5], [-18.0, -15.0, -11.5],
+        [-42.0, 13.5, -11.0], [-42.0, -13.5, -11.0]
+      ]
+    }
+  },
+  "enabled_seats": ["helm", "engineering", "ops", "command", "tactical"]
+}

@@ -1,0 +1,59 @@
+{
+  "hull_id": "horizon_scout",
+  "title": "Horizon-Class Deep-Sol Long-Range Scout",
+  "role_class": "scout",
+  "visual_model": "kestrel_recon",
+  "berth_size_class": "SMALL",
+  "dry_mass_kg": 1120.0,
+  "cargo_cap_kg": 400.0,
+  "hab_berths": 2,
+  "cabin_class": "SECOND_CLASS",
+  "min_crew": 2,
+  "signature_multiplier": 0.65,
+  "sensor_range_multiplier": 1.55,
+  "mining_yield_multiplier": 1.0,
+  "science_lab_tier": 1,
+  "lore_summary": "High propellant-fraction outer-Sol scout and telemetry courier built for long-legs Jovian and Saturnian reconnaissance without tanker support.",
+  "inertia_diag_kg_m2": [560.0, 1280.0, 1280.0],
+  "main_fuel_cap_kg": 640.0,
+  "rcs_fuel_cap_kg": 160.0,
+  "main_max_n": 24000.0,
+  "main_ve": 36000.0,
+  "rcs_max_n": 680.0,
+  "rcs_torque_nm": 980.0,
+  "rcs_ve": 1550.0,
+  "max_safe_g": 2.0,
+  "reactor_max_mw": 14.0,
+  "heatsink_max_k": 590.0,
+  "radiator_area_m2": 22.0,
+  "weapon_mount": "FIXED_FORWARD",
+  "weapon_gimbal_deg": 0.0,
+  "railgun_ammo_cap": 0,
+  "torpedo_ammo_cap": 0,
+  "probe_ammo_cap": 8,
+  "banks": {
+    "a": {"rated_fraction": 0.5, "heat_multiplier": 1.0},
+    "b": {"rated_fraction": 0.5, "heat_multiplier": 1.0}
+  },
+  "hardpoints": {
+    "pd_turrets": 1,
+    "railguns": 0,
+    "torpedo_tubes": 0,
+    "cm_racks": 10,
+    "tether_winch": 1
+  },
+  "geometry": {
+    "dimensions_m": [38.0, 10.0, 8.0],
+    "bounding_radius_m": 20.5,
+    "bridge_class": "SMALL_CANOPY",
+    "bridge_eye_offset_m": [8.2, 0.0, 3.6],
+    "dock_collar_offset_m": [19.0, 0.0, 0.0],
+    "drive_bell_offset_m": [-19.0, 0.0, 0.0],
+    "tether_hardpoint_m": [17.0, 0.0, -1.6],
+    "muzzle_offsets_m": {
+      "railgun": [],
+      "pdc": [[7.0, 3.2, 2.8]]
+    }
+  },
+  "enabled_seats": ["helm", "engineering", "ops", "command", "tactical"]
+}

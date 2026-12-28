@@ -5106,13 +5106,15 @@ func _refresh_trade_controls() -> void:
 			var pxd: Dictionary = pxs_v
 			var b_n := int(pxd.get("boarded_pax", 0))
 			var cap_n := int(pxd.get("hab_berths", 4))
+			var cls_lbl := str(pxd.get("cabin_class_label", "2nd Class (Standard)"))
+			var g_lim := float(pxd.get("comfort_g_limit", 1.1))
 			var l_title := str(pxd.get("lead_title", ""))
 			var l_st := str(pxd.get("lead_status", "IDLE"))
 			var l_dst := str(pxd.get("lead_dest", ""))
 			var resc_n := int(pxd.get("diverted_rescues_count", 0))
 			var lead_txt := ("%s [%s -> %s]" % [l_title, l_st, _pretty_station(l_dst)]) if not l_title.is_empty() else "No active rotation"
 			var resc_txt := (" · %d RESCUE WAITING" % resc_n) if resc_n > 0 else ""
-			_pax_lbl.text = "PASSENGERS · %d/%d Berths · %s%s" % [b_n, cap_n, lead_txt, resc_txt]
+			_pax_lbl.text = "PASSENGERS · %d/%d Berths · %s (<=%.2fG) · %s%s" % [b_n, cap_n, cls_lbl, g_lim, lead_txt, resc_txt]
 		else:
 			_pax_lbl.text = "PASSENGERS · 0/4 Berths · Scheduled rotations ready"
 	_refresh_passenger_controls()
@@ -6057,6 +6059,9 @@ func _refresh_passenger_controls() -> void:
 	var px: Dictionary = px_v if px_v is Dictionary else {}
 	var dock_st := str(_state.get("docked_station_id", ""))
 	var free_b := int(px.get("free_berths", 0))
+	var cls_rank_map := {"THIRD_CLASS": 1, "SECOND_CLASS": 2, "FIRST_CLASS": 3}
+	var ship_cls := str(px.get("cabin_class", "SECOND_CLASS"))
+	var ship_cls_rank := int(cls_rank_map.get(ship_cls, 2))
 	var items: Array[Dictionary] = []
 	var sig_parts: PackedStringArray = []
 
@@ -6113,17 +6118,27 @@ func _refresh_passenger_controls() -> void:
 			var mid := str(m.get("manifest_id", ""))
 			var cnt := int(m.get("pax_count", 1))
 			var dst := str(m.get("dest_station_id", ""))
-			var fits := free_b >= cnt
+			var req_cls := str(m.get("cabin_class", "SECOND_CLASS"))
+			var req_rank := int(cls_rank_map.get(req_cls, 2))
+			var cls_lbl := str(m.get("cabin_class_label", "2nd Class"))
+			var cls_ok := ship_cls_rank >= req_rank
+			var berth_ok := free_b >= cnt
+			var fits := cls_ok and berth_ok
+			var act_lbl := "ACCEPT PAX"
+			if not cls_ok:
+				act_lbl = "NEED 1ST CLASS" if req_cls == "FIRST_CLASS" else "NEED 2ND CLASS"
+			elif not berth_ok:
+				act_lbl = "NEED %d BERTHS" % cnt
 			items.push_back({
 				"manifest_id": mid,
 				"revision": int(m.get("revision", 1)),
-				"label": "[SCHEDULED] %s (%d pax -> %s · +%.0f Cr)" % [str(m.get("title", "")), cnt, _pretty_station(dst), float(m.get("fare_cr", 0.0))],
+				"label": "[%s] %s (%d pax -> %s · +%.0f Cr)" % [cls_lbl, str(m.get("title", "")), cnt, _pretty_station(dst), float(m.get("fare_cr", 0.0))],
 				"primary_action": "accept" if fits else "",
-				"primary_label": "ACCEPT PAX" if fits else "NEED %d BERTHS" % cnt,
+				"primary_label": act_lbl,
 				"can_divert": false,
 				"can_cancel": false,
 			})
-			sig_parts.push_back("S:%s:%s" % [mid, str(fits)])
+			sig_parts.push_back("S:%s:%s:%s" % [mid, str(fits), req_cls])
 
 	var new_sig := "|".join(sig_parts)
 	if new_sig != _pax_sig:
@@ -6472,11 +6487,24 @@ func _refresh_visual_shipyard_and_range(dd: Dictionary) -> void:
 		sv.add_child(sh_role)
 
 		var sh_spec := Label.new()
-		sh_spec.text = "Cargo %.0f kg · Fuel %.0f kg · Mass %.0f kg" % [
-			float(hd.get("cargo_cap_kg", 0.0)),
-			float(hd.get("fuel_cap_kg", 0.0)),
-			float(hd.get("dry_mass_kg", 0.0)),
-		]
+		var cabin_short_map := {"THIRD_CLASS": "3rd Class", "SECOND_CLASS": "2nd Class", "FIRST_CLASS": "1st Class"}
+		var cab_tag := str(cabin_short_map.get(str(hd.get("cabin_class", "SECOND_CLASS")), "2nd Class"))
+		var trait_bits := PackedStringArray([
+			"Cargo %.0f kg" % float(hd.get("cargo_cap_kg", 0.0)),
+			"Fuel %.0f kg" % float(hd.get("fuel_cap_kg", 0.0)),
+			"Mass %.0f kg" % float(hd.get("dry_mass_kg", 0.0)),
+			"Berths %d (%s)" % [int(hd.get("hab_berths", 0)), cab_tag],
+			"Min Crew %d" % int(hd.get("min_crew", 1)),
+		])
+		if float(hd.get("mining_yield_multiplier", 1.0)) > 1.05:
+			trait_bits.push_back("Mining %.1fx" % float(hd.get("mining_yield_multiplier", 1.0)))
+		if float(hd.get("signature_multiplier", 1.0)) < 0.95:
+			trait_bits.push_back("Stealth %.2fx IR" % float(hd.get("signature_multiplier", 1.0)))
+		if float(hd.get("sensor_range_multiplier", 1.0)) > 1.05:
+			trait_bits.push_back("Sensors %.2fx" % float(hd.get("sensor_range_multiplier", 1.0)))
+		if int(hd.get("science_lab_tier", 0)) > 0:
+			trait_bits.push_back("Science Lab T%d" % int(hd.get("science_lab_tier", 0)))
+		sh_spec.text = " · ".join(trait_bits)
 		sh_spec.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		sh_spec.add_theme_font_override("font", ExpanseTheme.mono_font())
 		sh_spec.add_theme_font_size_override("font_size", sm_sz)
@@ -6484,7 +6512,8 @@ func _refresh_visual_shipyard_and_range(dd: Dictionary) -> void:
 		sv.add_child(sh_spec)
 
 		var sh_wep := Label.new()
-		sh_wep.text = "Weapons: %s" % str(hd.get("weapons_summary", "Standard"))
+		var lore_s := str(hd.get("lore_summary", ""))
+		sh_wep.text = ("Weapons: %s — %s" % [str(hd.get("weapons_summary", "Standard")), lore_s]) if not lore_s.is_empty() else ("Weapons: %s" % str(hd.get("weapons_summary", "Standard")))
 		sh_wep.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		sh_wep.add_theme_font_size_override("font_size", sm_sz)
 		sh_wep.add_theme_color_override("font_color", Color("9ab6d1"))

@@ -444,12 +444,55 @@ class BeltMiningEngine:
                 return sid
         return "ceres_low_depot"
 
-    def _max_pulse_kg_for_ship(self, rec: Any) -> tuple[float, bool]:
-        hull_id = str(rec.manifest.get("hull_id", "lab_courier")) if rec is not None else "lab_courier"
+    def _hull_id_for_ship(self, rec: Any) -> str:
+        if rec is None:
+            return "lab_courier"
+        man = getattr(rec, "manifest", None)
+        man_hid = str(man.get("hull_id") or "") if isinstance(man, dict) else ""
+        sys_o = getattr(getattr(rec, "actor", None), "systems", None)
+        sys_hid = str(getattr(sys_o, "hull_id", "") or "") if sys_o is not None else ""
+        if man_hid and (man_hid != "lab_courier" or not sys_hid):
+            return man_hid
+        if sys_hid:
+            return sys_hid
+        if getattr(rec, "hull_id", None):
+            return str(rec.hull_id)
+        return "lab_courier"
+
+    def _fitted_hull_for_ship(self, rec: Any) -> dict[str, Any]:
+        from ..hulls.loadouts import apply_loadout_to_hull
+        from ..hulls.schema import load_hull
+
+        hull_id = self._hull_id_for_ship(rec)
         sys_o = getattr(getattr(rec, "actor", None), "systems", None)
         loadout_id = str(getattr(sys_o, "loadout_id", "standard")) if sys_o is not None else "standard"
-        bonus = (hull_id == "heavy_tug") or (loadout_id == "cargo_pod")
-        return (EXTRACT_INDUSTRIAL_MAX_PULSE_KG if bonus else EXTRACT_BASE_MAX_PULSE_KG), bonus
+        try:
+            return apply_loadout_to_hull(load_hull(hull_id), loadout_id)
+        except Exception:
+            return {}
+
+    def _max_pulse_kg_for_ship(self, rec: Any) -> tuple[float, bool]:
+        from ..hulls.schema import hull_mining_yield_multiplier
+
+        hull_id = self._hull_id_for_ship(rec)
+        sys_o = getattr(getattr(rec, "actor", None), "systems", None)
+        loadout_id = str(getattr(sys_o, "loadout_id", "standard")) if sys_o is not None else "standard"
+        fitted = self._fitted_hull_for_ship(rec)
+        mult = hull_mining_yield_multiplier(fitted) if fitted else 1.0
+        if loadout_id == "cargo_pod" and mult < 1.5:
+            mult = 1.5
+        if hull_id == "heavy_tug" and mult < 1.5:
+            mult = 1.5
+        max_kg = round(EXTRACT_BASE_MAX_PULSE_KG * mult, 1)
+        bonus = mult > 1.05
+        return max_kg, bonus
+
+    def _prospect_max_range_m_for_ship(self, rec: Any) -> float:
+        from ..hulls.schema import hull_sensor_range_multiplier
+
+        fitted = self._fitted_hull_for_ship(rec)
+        mult = hull_sensor_range_multiplier(fitted) if fitted else 1.0
+        return round(PROSPECT_MAX_RANGE_M * mult, 1)
 
     def _format_deposit_view(
         self,
@@ -461,6 +504,7 @@ class BeltMiningEngine:
         ship_vel: tuple[float, float, float],
         now_ns: int,
         occluded: bool,
+        prospect_max_range_m: float = PROSPECT_MAX_RANGE_M,
     ) -> dict[str, Any]:
         pos, vel = dep.position_and_velocity(int(now_ns), self.catalogue)
         rel_p = sub(pos, ship_pos)
@@ -473,7 +517,7 @@ class BeltMiningEngine:
         rem_kg = round(dep.remaining_minor * kg_per, 2)
         init_kg = round(dep.initial_minor * kg_per, 2)
         depleted = dep.remaining_minor <= 0
-        prospect_ready = bool((not occluded) and dist_m <= PROSPECT_MAX_RANGE_M)
+        prospect_ready = bool((not occluded) and dist_m <= prospect_max_range_m)
         extract_ready = bool(
             surveyed
             and (not depleted)
@@ -585,6 +629,9 @@ class BeltMiningEngine:
             )
         items.sort(key=lambda d: (float(d["range_m"]), str(d["deposit_id"])))
         max_pulse_kg, ind_bonus = self._max_pulse_kg_for_ship(rec)
+        prospect_range_m = self._prospect_max_range_m_for_ship(rec)
+        for it in items:
+            it["prospect_ready"] = bool((not bool(it.get("occluded", False))) and float(it.get("range_m", 1e12)) <= prospect_range_m)
         sys_o = getattr(getattr(rec, "actor", None), "systems", None)
         cap_mj = float(getattr(sys_o, "pd_capacitor_mj", 0.0)) if sys_o is not None else 0.0
         cap_max_mj = float(getattr(sys_o, "pd_capacitor_max_mj", 12.0)) if sys_o is not None else 12.0
@@ -595,11 +642,11 @@ class BeltMiningEngine:
             "ship_id": str(ship_id),
             "primary_body_id": str(node.primary_body_id),
             "docked": bool(node.fidelity == "DOCKED"),
-            "hull_id": str(rec.manifest.get("hull_id", "lab_courier")),
+            "hull_id": self._hull_id_for_ship(rec),
             "loadout_id": str(getattr(sys_o, "loadout_id", "standard")) if sys_o is not None else "standard",
             "max_pulse_kg": round(max_pulse_kg, 1),
             "industrial_bonus": bool(ind_bonus),
-            "prospect_max_range_m": PROSPECT_MAX_RANGE_M,
+            "prospect_max_range_m": prospect_range_m,
             "prospect_cap_cost_mj": PROSPECT_CAP_COST_MJ,
             "extract_max_range_m": EXTRACT_MAX_RANGE_M,
             "extract_max_rel_speed_mps": EXTRACT_MAX_REL_SPEED_MPS,
@@ -663,13 +710,14 @@ class BeltMiningEngine:
         dist_m = norm(sub(pos, node.position_m))
         if body is not None and _segment_occluded_by_sphere(node.position_m, pos, ZERO, float(body.radius_m) * 1.005):
             return {"ok": False, "reason": "deposit_occluded", "deposit_id": dep.deposit_id, "http_status": 400}
-        if dist_m > PROSPECT_MAX_RANGE_M:
+        prospect_range_m = self._prospect_max_range_m_for_ship(rec)
+        if dist_m > prospect_range_m:
             return {
                 "ok": False,
                 "reason": "outside_prospect_range",
                 "deposit_id": dep.deposit_id,
                 "range_m": round(dist_m, 2),
-                "max_range_m": PROSPECT_MAX_RANGE_M,
+                "max_range_m": prospect_range_m,
                 "http_status": 400,
             }
 
@@ -724,6 +772,7 @@ class BeltMiningEngine:
             "remaining_kg": round(dep.remaining_minor * kg_per, 2),
             "initial_kg": round(dep.initial_minor * kg_per, 2),
             "range_m": round(dist_m, 2),
+            "prospect_max_range_m": round(prospect_range_m, 1),
             "rel_speed_mps": round(norm(sub(vel, node.velocity_mps)), 3),
             "capacitor_spent_mj": PROSPECT_CAP_COST_MJ,
             "pd_capacitor_mj": round(float(sys_o.pd_capacitor_mj), 2),

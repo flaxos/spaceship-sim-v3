@@ -33,8 +33,18 @@ class Sprint82AssetsAndDrydockTests(unittest.TestCase):
 
     def test_all_six_playable_hulls_match_manifest_length_and_named_sockets(self) -> None:
         hulls = all_hull_geometries()
-        self.assertEqual(len(hulls), 6)
-        for hid, spec in hulls.items():
+        core_glb_hulls = (
+            "bastion_gunship",
+            "corvette_escort",
+            "heavy_tug",
+            "kestrel_recon",
+            "lab_courier",
+            "morrigan_patrol",
+        )
+        self.assertGreaterEqual(len(hulls), 6)
+        for hid in core_glb_hulls:
+            self.assertIn(hid, hulls)
+            spec = hulls[hid]
             target_len = float(spec["dimensions_m"][0])
             st = parse_glb_stats(MODELS_DIR / f"{hid}.glb")
             # Axial length is Godot/glTF Z axis
@@ -55,6 +65,13 @@ class Sprint82AssetsAndDrydockTests(unittest.TestCase):
             self.assertAlmostEqual(got_eye[2], -ex, delta=0.05)
             if spec.get("muzzle_offsets_m", {}).get("railgun"):
                 self.assertIn("Socket_RailMuzzle", st["sockets"])
+        # Extended role hulls must resolve `visual_model` cleanly to a validated core .glb with sockets
+        for hid, spec in hulls.items():
+            vis = str(spec.get("visual_model", hid))
+            self.assertTrue((MODELS_DIR / f"{vis}.glb").exists(), f"{hid} visual_model {vis}.glb missing")
+            vis_st = parse_glb_stats(MODELS_DIR / f"{vis}.glb")
+            for req_sock in ("Socket_BridgeEye", "Socket_DockCollar", "Socket_DriveBell", "Socket_TetherWinch"):
+                self.assertIn(req_sock, vis_st["sockets"], f"{hid} visual_model {vis}.glb missing {req_sock}")
 
     def test_exterior_structures_and_three_class_bridges_monotonic_scale(self) -> None:
         for sid in ("freighter_hull", "wreck_hulk", "salvage_pod"):

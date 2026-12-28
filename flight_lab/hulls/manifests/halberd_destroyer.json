@@ -1,0 +1,70 @@
+{
+  "hull_id": "halberd_destroyer",
+  "title": "Halberd-Class Fleet Destroyer",
+  "role_class": "destroyer",
+  "visual_model": "bastion_gunship",
+  "berth_size_class": "LARGE",
+  "dry_mass_kg": 5800.0,
+  "cargo_cap_kg": 900.0,
+  "hab_berths": 6,
+  "cabin_class": "SECOND_CLASS",
+  "min_crew": 6,
+  "signature_multiplier": 1.75,
+  "sensor_range_multiplier": 1.35,
+  "mining_yield_multiplier": 1.0,
+  "science_lab_tier": 0,
+  "lore_summary": "Armored naval destroyer pairing dual heavy keel railguns, six point-defense arcs, and deep torpedo magazines for fleet escort and capital hunting.",
+  "inertia_diag_kg_m2": [3400.0, 8800.0, 8800.0],
+  "main_fuel_cap_kg": 920.0,
+  "rcs_fuel_cap_kg": 240.0,
+  "main_max_n": 88000.0,
+  "main_ve": 34000.0,
+  "rcs_max_n": 1850.0,
+  "rcs_torque_nm": 2800.0,
+  "rcs_ve": 1550.0,
+  "max_safe_g": 1.5,
+  "reactor_max_mw": 42.0,
+  "heatsink_max_k": 680.0,
+  "radiator_area_m2": 64.0,
+  "weapon_mount": "FIXED_FORWARD",
+  "weapon_gimbal_deg": 0.0,
+  "railgun_ammo_cap": 72,
+  "torpedo_ammo_cap": 24,
+  "probe_ammo_cap": 8,
+  "bus_split": {
+    "drive": 0.42,
+    "rcs": 0.12,
+    "coolant": 0.16,
+    "sensors": 0.12,
+    "pd": 0.18
+  },
+  "banks": {
+    "a": {"rated_fraction": 0.5, "heat_multiplier": 1.0},
+    "b": {"rated_fraction": 0.5, "heat_multiplier": 1.0}
+  },
+  "hardpoints": {
+    "pd_turrets": 6,
+    "railguns": 2,
+    "torpedo_tubes": 6,
+    "cm_racks": 32,
+    "tether_winch": 1
+  },
+  "geometry": {
+    "dimensions_m": [136.0, 32.0, 28.0],
+    "bounding_radius_m": 72.0,
+    "bridge_class": "LARGE_CIC",
+    "bridge_eye_offset_m": [24.0, 0.0, 11.5],
+    "dock_collar_offset_m": [68.0, 0.0, 0.0],
+    "drive_bell_offset_m": [-68.0, 0.0, 0.0],
+    "tether_hardpoint_m": [60.0, 0.0, -7.0],
+    "muzzle_offsets_m": {
+      "railgun": [[64.0, 5.2, -3.4], [64.0, -5.2, -3.4]],
+      "pdc": [
+        [28.0, 11.0, 8.8], [28.0, -11.0, 8.8],
+        [0.0, 12.0, 9.0], [0.0, -12.0, -9.0],
+        [-22.0, 11.0, -8.8], [-22.0, -11.0, -8.8]
+      ]
+    }
+  },
+  "enabled_seats": ["helm", "engineering", "ops", "command", "tactical"]
+}

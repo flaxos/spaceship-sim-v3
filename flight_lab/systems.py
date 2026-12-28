@@ -27,12 +27,22 @@ CAM_WALL_ALIASES = {
 }
 HULL_BRIDGE_CLASS = {
     "kestrel_recon": "SMALL_CANOPY",
+    "horizon_scout": "SMALL_CANOPY",
+    "zephyr_racer": "SMALL_CANOPY",
     "corvette_escort": "MEDIUM_DECK",
     "morrigan_patrol": "MEDIUM_DECK",
     "lab_courier": "MEDIUM_DECK",
     "lab_ship": "MEDIUM_DECK",
+    "umbra_stealth": "MEDIUM_DECK",
+    "sol_clipper": "MEDIUM_DECK",
+    "helios_yacht": "MEDIUM_DECK",
     "bastion_gunship": "LARGE_CIC",
     "heavy_tug": "LARGE_CIC",
+    "canton_ice_hauler": "LARGE_CIC",
+    "kepler_research": "LARGE_CIC",
+    "belter_ferry": "LARGE_CIC",
+    "halberd_destroyer": "LARGE_CIC",
+    "aegis_cruiser": "LARGE_CIC",
 }
 
 
@@ -42,9 +52,9 @@ def bridge_class_for_hull(hull_id: str, role_class: str = "") -> str:
     if hid in HULL_BRIDGE_CLASS:
         return HULL_BRIDGE_CLASS[hid]
     role = str(role_class or "").lower()
-    if role == "recon":
+    if role in ("recon", "scout", "racing"):
         return "SMALL_CANOPY"
-    if role in ("gunship", "tug"):
+    if role in ("gunship", "tug", "mining", "research", "transport_third", "destroyer", "cruiser"):
         return "LARGE_CIC"
     return "MEDIUM_DECK"
 
@@ -154,6 +164,10 @@ class ShipSystems:
     visual_model: str = ""
     bridge_class_override: str = ""
     loadout_id: str = "standard"
+    cabin_class: str = "SECOND_CLASS"
+    signature_multiplier: float = 1.0
+    sensor_range_multiplier: float = 1.0
+    mining_yield_multiplier: float = 1.0
     cargo_cap_kg: float = 200.0
     cargo_kg: float = 0.0
     main_fuel_cap_kg: float = 120.0
@@ -337,11 +351,12 @@ class ShipSystems:
         self.pd_capacitor_mj = clamp(self.pd_capacitor_mj + pd_mw * dt, 0.0, self.pd_capacitor_max_mj)
 
     def ir_signature_kw(self, delivered_drive=0.0):
-        """Approximate thermal emission in kW for passive IR visibility."""
+        """Approximate thermal emission in kW for passive IR visibility (scaled by hull stealth coating)."""
+        sig_m = max(0.15, min(3.0, float(getattr(self, "signature_multiplier", 1.0) or 1.0)))
         plume_kw = max(0.0, delivered_drive) * self.main_max_n * 0.015
         rad_excess = max(0.0, self.drive_temp_k - self.ambient_k)
-        rad_kw = rad_excess * (0.28 if self.radiator_deployed else 0.012)
-        idle_kw = 0.8 * self.reactor_cap * (1.0 if self.radiator_deployed else 0.35)
+        rad_kw = rad_excess * (0.28 if self.radiator_deployed else 0.012) * sig_m
+        idle_kw = 0.8 * self.reactor_cap * (1.0 if self.radiator_deployed else 0.35) * sig_m
         jam_kw = 18.0 if self.jammer_active() else 0.0
         return round(plume_kw + rad_kw + idle_kw + jam_kw, 3)
 
