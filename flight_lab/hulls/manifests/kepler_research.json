@@ -1,0 +1,59 @@
+{
+  "hull_id": "kepler_research",
+  "title": "Kepler-Class Deep-Sol Research Vessel",
+  "role_class": "research",
+  "visual_model": "heavy_tug",
+  "berth_size_class": "LARGE",
+  "dry_mass_kg": 2600.0,
+  "cargo_cap_kg": 1400.0,
+  "hab_berths": 6,
+  "cabin_class": "SECOND_CLASS",
+  "min_crew": 3,
+  "signature_multiplier": 1.15,
+  "sensor_range_multiplier": 1.85,
+  "mining_yield_multiplier": 1.4,
+  "science_lab_tier": 2,
+  "lore_summary": "Radiation-shielded deep-Sol survey and core-sampling platform carrying extended multi-spectral sensor arrays, 12 recon probes, and an onboard planetary laboratory.",
+  "inertia_diag_kg_m2": [1550.0, 3600.0, 3600.0],
+  "main_fuel_cap_kg": 720.0,
+  "rcs_fuel_cap_kg": 160.0,
+  "main_max_n": 28000.0,
+  "main_ve": 34000.0,
+  "rcs_max_n": 820.0,
+  "rcs_torque_nm": 1150.0,
+  "rcs_ve": 1500.0,
+  "max_safe_g": 1.0,
+  "reactor_max_mw": 20.0,
+  "heatsink_max_k": 580.0,
+  "radiator_area_m2": 36.0,
+  "weapon_mount": "FIXED_FORWARD",
+  "weapon_gimbal_deg": 0.0,
+  "railgun_ammo_cap": 0,
+  "torpedo_ammo_cap": 0,
+  "probe_ammo_cap": 12,
+  "banks": {
+    "a": {"rated_fraction": 0.5, "heat_multiplier": 1.0},
+    "b": {"rated_fraction": 0.5, "heat_multiplier": 1.0}
+  },
+  "hardpoints": {
+    "pd_turrets": 1,
+    "railguns": 0,
+    "torpedo_tubes": 0,
+    "cm_racks": 6,
+    "tether_winch": 1
+  },
+  "geometry": {
+    "dimensions_m": [64.0, 20.0, 16.0],
+    "bounding_radius_m": 35.0,
+    "bridge_class": "LARGE_CIC",
+    "bridge_eye_offset_m": [14.0, 0.0, 6.8],
+    "dock_collar_offset_m": [32.0, 0.0, 0.0],
+    "drive_bell_offset_m": [-32.0, 0.0, 0.0],
+    "tether_hardpoint_m": [29.5, 0.0, -2.5],
+    "muzzle_offsets_m": {
+      "railgun": [],
+      "pdc": [[12.0, 6.2, 5.4]]
+    }
+  },
+  "enabled_seats": ["helm", "engineering", "ops", "command", "tactical"]
+}

@@ -1,0 +1,59 @@
+{
+  "hull_id": "zephyr_racer",
+  "title": "Zephyr-Class Slingshot Racing Pinnace",
+  "role_class": "racing",
+  "visual_model": "kestrel_recon",
+  "berth_size_class": "SMALL",
+  "dry_mass_kg": 540.0,
+  "cargo_cap_kg": 60.0,
+  "hab_berths": 1,
+  "cabin_class": "THIRD_CLASS",
+  "min_crew": 1,
+  "signature_multiplier": 0.85,
+  "sensor_range_multiplier": 1.15,
+  "mining_yield_multiplier": 0.5,
+  "science_lab_tier": 0,
+  "lore_summary": "Stripped carbon-composite slingshot racing pinnace with extreme thrust-to-weight ratio, razor-thin fuel reserves, and brutal high-G thermal stress.",
+  "inertia_diag_kg_m2": [210.0, 460.0, 460.0],
+  "main_fuel_cap_kg": 160.0,
+  "rcs_fuel_cap_kg": 55.0,
+  "main_max_n": 42000.0,
+  "main_ve": 32000.0,
+  "rcs_max_n": 760.0,
+  "rcs_torque_nm": 1400.0,
+  "rcs_ve": 1500.0,
+  "max_safe_g": 4.5,
+  "reactor_max_mw": 16.0,
+  "heatsink_max_k": 640.0,
+  "radiator_area_m2": 14.0,
+  "weapon_mount": "FIXED_FORWARD",
+  "weapon_gimbal_deg": 0.0,
+  "railgun_ammo_cap": 0,
+  "torpedo_ammo_cap": 0,
+  "probe_ammo_cap": 2,
+  "banks": {
+    "a": {"rated_fraction": 0.5, "heat_multiplier": 1.15},
+    "b": {"rated_fraction": 0.5, "heat_multiplier": 1.15}
+  },
+  "hardpoints": {
+    "pd_turrets": 0,
+    "railguns": 0,
+    "torpedo_tubes": 0,
+    "cm_racks": 2,
+    "tether_winch": 0
+  },
+  "geometry": {
+    "dimensions_m": [24.0, 6.5, 5.0],
+    "bounding_radius_m": 13.0,
+    "bridge_class": "SMALL_CANOPY",
+    "bridge_eye_offset_m": [5.0, 0.0, 2.3],
+    "dock_collar_offset_m": [12.0, 0.0, 0.0],
+    "drive_bell_offset_m": [-12.0, 0.0, 0.0],
+    "tether_hardpoint_m": [10.5, 0.0, -1.0],
+    "muzzle_offsets_m": {
+      "railgun": [],
+      "pdc": []
+    }
+  },
+  "enabled_seats": ["helm", "engineering", "ops", "command", "tactical"]
+}

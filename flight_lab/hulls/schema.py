@@ -4,7 +4,15 @@ import math
 from pathlib import Path
 
 MANIFEST_DIR = Path(__file__).resolve().parent / "manifests"
-VALID_ROLES = frozenset({"courier", "tug", "escort", "recon", "patrol", "gunship"})
+VALID_ROLES = frozenset({
+    "courier", "tug", "escort", "recon", "patrol", "gunship",
+    "mining", "stealth", "research", "scout", "racing",
+    "transport_third", "transport_second", "transport_first",
+    "destroyer", "cruiser",
+})
+VALID_CABIN_CLASSES = frozenset({"THIRD_CLASS", "SECOND_CLASS", "FIRST_CLASS"})
+CABIN_CLASS_RANK: dict[str, int] = {"THIRD_CLASS": 1, "SECOND_CLASS": 2, "FIRST_CLASS": 3}
+VALID_BERTH_SIZES = frozenset({"SMALL", "MEDIUM", "LARGE", "CAPITAL"})
 VALID_SEATS = frozenset({"helm", "engineering", "ops", "command", "tactical"})
 VALID_BRIDGE_CLASSES = frozenset({"SMALL_CANOPY", "MEDIUM_DECK", "LARGE_CIC"})
 REQUIRED_FIELDS = (
@@ -106,6 +114,22 @@ def validate_hull(data):
         raise ValueError("invalid hull cargo_cap_kg")
     if "hab_berths" in data and (type(data["hab_berths"]) is not int or data["hab_berths"] < 0):
         raise ValueError("invalid hull hab_berths")
+    if "cabin_class" in data and str(data["cabin_class"]).upper() not in VALID_CABIN_CLASSES:
+        raise ValueError(f"invalid hull cabin_class {data['cabin_class']!r}")
+    if "berth_size_class" in data and str(data["berth_size_class"]).upper() not in VALID_BERTH_SIZES:
+        raise ValueError(f"invalid hull berth_size_class {data['berth_size_class']!r}")
+    if "signature_multiplier" in data and not _pos_num(data["signature_multiplier"]):
+        raise ValueError("invalid hull signature_multiplier")
+    if "sensor_range_multiplier" in data and not _pos_num(data["sensor_range_multiplier"]):
+        raise ValueError("invalid hull sensor_range_multiplier")
+    if "mining_yield_multiplier" in data and not _pos_num(data["mining_yield_multiplier"]):
+        raise ValueError("invalid hull mining_yield_multiplier")
+    if "science_lab_tier" in data and (type(data["science_lab_tier"]) is not int or data["science_lab_tier"] < 0):
+        raise ValueError("invalid hull science_lab_tier")
+    if "min_crew" in data and (type(data["min_crew"]) is not int or data["min_crew"] < 1):
+        raise ValueError("invalid hull min_crew")
+    if "lore_summary" in data and not isinstance(data["lore_summary"], str):
+        raise ValueError("invalid hull lore_summary")
     if "default_loadout" in data and not isinstance(data["default_loadout"], str):
         raise ValueError("invalid hull default_loadout")
     if "visual_model" in data and (not isinstance(data["visual_model"], str) or not data["visual_model"].strip()):
@@ -131,10 +155,27 @@ def validate_hull(data):
 DEFAULT_HAB_BERTHS_BY_ROLE: dict[str, int] = {
     "courier": 4,
     "tug": 4,
+    "mining": 8,
     "escort": 6,
     "gunship": 4,
     "recon": 2,
+    "scout": 2,
     "patrol": 2,
+    "stealth": 2,
+    "research": 6,
+    "racing": 1,
+    "transport_third": 24,
+    "transport_second": 16,
+    "transport_first": 8,
+    "destroyer": 6,
+    "cruiser": 12,
+}
+
+DEFAULT_CABIN_CLASS_BY_ROLE: dict[str, str] = {
+    "mining": "THIRD_CLASS",
+    "transport_third": "THIRD_CLASS",
+    "transport_second": "SECOND_CLASS",
+    "transport_first": "FIRST_CLASS",
 }
 
 
@@ -145,6 +186,45 @@ def hull_hab_berths(hull_dict: dict) -> int:
         return int(raw)
     role = str(hull_dict.get("role_class", "courier")).strip().lower()
     return int(DEFAULT_HAB_BERTHS_BY_ROLE.get(role, 4))
+
+
+def hull_cabin_class(hull_dict: dict) -> str:
+    """Return certified passenger cabin class (`THIRD_CLASS`, `SECOND_CLASS`, `FIRST_CLASS`)."""
+    raw = str(hull_dict.get("cabin_class") or "").strip().upper()
+    if raw in VALID_CABIN_CLASSES:
+        return raw
+    role = str(hull_dict.get("role_class", "courier")).strip().lower()
+    return DEFAULT_CABIN_CLASS_BY_ROLE.get(role, "SECOND_CLASS")
+
+
+def hull_signature_multiplier(hull_dict: dict) -> float:
+    raw = hull_dict.get("signature_multiplier")
+    if isinstance(raw, (int, float)) and math.isfinite(raw) and raw > 0.0:
+        return max(0.15, min(3.0, float(raw)))
+    return 1.0
+
+
+def hull_sensor_range_multiplier(hull_dict: dict) -> float:
+    raw = hull_dict.get("sensor_range_multiplier")
+    if isinstance(raw, (int, float)) and math.isfinite(raw) and raw > 0.0:
+        return max(0.5, min(3.0, float(raw)))
+    return 1.0
+
+
+def hull_mining_yield_multiplier(hull_dict: dict) -> float:
+    raw = hull_dict.get("mining_yield_multiplier")
+    if isinstance(raw, (int, float)) and math.isfinite(raw) and raw > 0.0:
+        return max(0.5, min(5.0, float(raw)))
+    if str(hull_dict.get("hull_id", "")).lower() == "heavy_tug":
+        return 1.5
+    return 1.0
+
+
+def hull_min_crew(hull_dict: dict) -> int:
+    raw = hull_dict.get("min_crew")
+    if isinstance(raw, int) and raw >= 1:
+        return int(raw)
+    return 2
 
 
 def load_hull(hull_id):

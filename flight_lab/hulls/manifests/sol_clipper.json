@@ -1,0 +1,59 @@
+{
+  "hull_id": "sol_clipper",
+  "title": "Clipper-Class Second-Class Interplanetary Liner",
+  "role_class": "transport_second",
+  "visual_model": "corvette_escort",
+  "berth_size_class": "LARGE",
+  "dry_mass_kg": 3400.0,
+  "cargo_cap_kg": 1200.0,
+  "hab_berths": 16,
+  "cabin_class": "SECOND_CLASS",
+  "min_crew": 4,
+  "signature_multiplier": 1.2,
+  "sensor_range_multiplier": 1.1,
+  "mining_yield_multiplier": 1.0,
+  "science_lab_tier": 0,
+  "lore_summary": "Scheduled interplanetary passenger clipper fitted with pressurized mid-deck cabins and belly freight lockers for Inner-Belt commuter runs.",
+  "inertia_diag_kg_m2": [2100.0, 5600.0, 5600.0],
+  "main_fuel_cap_kg": 960.0,
+  "rcs_fuel_cap_kg": 200.0,
+  "main_max_n": 42000.0,
+  "main_ve": 33000.0,
+  "rcs_max_n": 1000.0,
+  "rcs_torque_nm": 1450.0,
+  "rcs_ve": 1500.0,
+  "max_safe_g": 1.2,
+  "reactor_max_mw": 20.0,
+  "heatsink_max_k": 560.0,
+  "radiator_area_m2": 36.0,
+  "weapon_mount": "FIXED_FORWARD",
+  "weapon_gimbal_deg": 0.0,
+  "railgun_ammo_cap": 0,
+  "torpedo_ammo_cap": 0,
+  "probe_ammo_cap": 4,
+  "banks": {
+    "a": {"rated_fraction": 0.5, "heat_multiplier": 1.0},
+    "b": {"rated_fraction": 0.5, "heat_multiplier": 1.0}
+  },
+  "hardpoints": {
+    "pd_turrets": 1,
+    "railguns": 0,
+    "torpedo_tubes": 0,
+    "cm_racks": 6,
+    "tether_winch": 1
+  },
+  "geometry": {
+    "dimensions_m": [92.0, 22.0, 18.0],
+    "bounding_radius_m": 49.0,
+    "bridge_class": "MEDIUM_DECK",
+    "bridge_eye_offset_m": [20.0, 0.0, 8.0],
+    "dock_collar_offset_m": [46.0, 0.0, 0.0],
+    "drive_bell_offset_m": [-46.0, 0.0, 0.0],
+    "tether_hardpoint_m": [42.0, 0.0, -3.5],
+    "muzzle_offsets_m": {
+      "railgun": [],
+      "pdc": [[18.0, 7.0, 6.0]]
+    }
+  },
+  "enabled_seats": ["helm", "engineering", "ops", "command", "tactical"]
+}

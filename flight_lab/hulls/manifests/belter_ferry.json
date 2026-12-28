@@ -1,0 +1,59 @@
+{
+  "hull_id": "belter_ferry",
+  "title": "Belter-Class Third-Class Shift & Colony Liner",
+  "role_class": "transport_third",
+  "visual_model": "heavy_tug",
+  "berth_size_class": "LARGE",
+  "dry_mass_kg": 3800.0,
+  "cargo_cap_kg": 1800.0,
+  "hab_berths": 24,
+  "cabin_class": "THIRD_CLASS",
+  "min_crew": 4,
+  "signature_multiplier": 1.3,
+  "sensor_range_multiplier": 1.0,
+  "mining_yield_multiplier": 1.0,
+  "science_lab_tier": 0,
+  "lore_summary": "High-density bulk steerage bunk liner built to rotate full Belt station crews and colony workers across orbital corridors.",
+  "inertia_diag_kg_m2": [2400.0, 6200.0, 6200.0],
+  "main_fuel_cap_kg": 860.0,
+  "rcs_fuel_cap_kg": 190.0,
+  "main_max_n": 44000.0,
+  "main_ve": 31000.0,
+  "rcs_max_n": 1050.0,
+  "rcs_torque_nm": 1500.0,
+  "rcs_ve": 1450.0,
+  "max_safe_g": 1.45,
+  "reactor_max_mw": 18.0,
+  "heatsink_max_k": 550.0,
+  "radiator_area_m2": 38.0,
+  "weapon_mount": "FIXED_FORWARD",
+  "weapon_gimbal_deg": 0.0,
+  "railgun_ammo_cap": 0,
+  "torpedo_ammo_cap": 0,
+  "probe_ammo_cap": 2,
+  "banks": {
+    "a": {"rated_fraction": 0.5, "heat_multiplier": 1.0},
+    "b": {"rated_fraction": 0.5, "heat_multiplier": 1.0}
+  },
+  "hardpoints": {
+    "pd_turrets": 0,
+    "railguns": 0,
+    "torpedo_tubes": 0,
+    "cm_racks": 4,
+    "tether_winch": 1
+  },
+  "geometry": {
+    "dimensions_m": [86.0, 24.0, 20.0],
+    "bounding_radius_m": 46.0,
+    "bridge_class": "LARGE_CIC",
+    "bridge_eye_offset_m": [18.0, 0.0, 8.5],
+    "dock_collar_offset_m": [43.0, 0.0, 0.0],
+    "drive_bell_offset_m": [-43.0, 0.0, 0.0],
+    "tether_hardpoint_m": [39.0, 0.0, -3.5],
+    "muzzle_offsets_m": {
+      "railgun": [],
+      "pdc": []
+    }
+  },
+  "enabled_seats": ["helm", "engineering", "ops", "command", "tactical"]
+}

@@ -9,6 +9,15 @@ const EXTERIOR_SHADOW_MAX_DIST_M := 1_200.0
 const INTERIOR_CAMERA_NEAR_M := 0.04
 const INTERIOR_CAMERA_FAR_M := 20.0
 
+const CORE_GLB_HULLS := [
+	"kestrel_recon",
+	"lab_courier",
+	"morrigan_patrol",
+	"corvette_escort",
+	"heavy_tug",
+	"bastion_gunship",
+]
+
 const FALLBACK_HULLS := {
 	"kestrel_recon": {
 		"dimensions_m": [28.0, 8.0, 6.0],
@@ -64,6 +73,106 @@ const FALLBACK_HULLS := {
 		"drive_bell_offset_m": [-54.0, 0.0, 0.0],
 		"tether_hardpoint_m": [48.0, 0.0, -6.0],
 	},
+	"canton_ice_hauler": {
+		"visual_model": "heavy_tug",
+		"dimensions_m": [185.0, 36.0, 32.0],
+		"bounding_radius_m": 96.0,
+		"bridge_class": "LARGE_CIC",
+		"bridge_eye_offset_m": [34.0, 0.0, 14.0],
+		"dock_collar_offset_m": [92.5, 0.0, 0.0],
+		"drive_bell_offset_m": [-92.5, 0.0, 0.0],
+		"tether_hardpoint_m": [86.0, 0.0, -6.0],
+	},
+	"umbra_stealth": {
+		"visual_model": "corvette_escort",
+		"dimensions_m": [52.0, 14.0, 11.0],
+		"bounding_radius_m": 28.0,
+		"bridge_class": "MEDIUM_DECK",
+		"bridge_eye_offset_m": [11.5, 0.0, 5.2],
+		"dock_collar_offset_m": [26.0, 0.0, 0.0],
+		"drive_bell_offset_m": [-26.0, 0.0, 0.0],
+		"tether_hardpoint_m": [23.0, 0.0, -2.4],
+	},
+	"kepler_research": {
+		"visual_model": "heavy_tug",
+		"dimensions_m": [64.0, 20.0, 16.0],
+		"bounding_radius_m": 35.0,
+		"bridge_class": "LARGE_CIC",
+		"bridge_eye_offset_m": [14.0, 0.0, 6.8],
+		"dock_collar_offset_m": [32.0, 0.0, 0.0],
+		"drive_bell_offset_m": [-32.0, 0.0, 0.0],
+		"tether_hardpoint_m": [29.5, 0.0, -2.5],
+	},
+	"horizon_scout": {
+		"visual_model": "kestrel_recon",
+		"dimensions_m": [38.0, 10.0, 8.0],
+		"bounding_radius_m": 20.5,
+		"bridge_class": "SMALL_CANOPY",
+		"bridge_eye_offset_m": [8.2, 0.0, 3.6],
+		"dock_collar_offset_m": [19.0, 0.0, 0.0],
+		"drive_bell_offset_m": [-19.0, 0.0, 0.0],
+		"tether_hardpoint_m": [17.0, 0.0, -1.6],
+	},
+	"zephyr_racer": {
+		"visual_model": "kestrel_recon",
+		"dimensions_m": [24.0, 6.5, 5.0],
+		"bounding_radius_m": 13.0,
+		"bridge_class": "SMALL_CANOPY",
+		"bridge_eye_offset_m": [5.0, 0.0, 2.3],
+		"dock_collar_offset_m": [12.0, 0.0, 0.0],
+		"drive_bell_offset_m": [-12.0, 0.0, 0.0],
+		"tether_hardpoint_m": [10.5, 0.0, -1.0],
+	},
+	"belter_ferry": {
+		"visual_model": "heavy_tug",
+		"dimensions_m": [86.0, 24.0, 20.0],
+		"bounding_radius_m": 46.0,
+		"bridge_class": "LARGE_CIC",
+		"bridge_eye_offset_m": [18.0, 0.0, 8.5],
+		"dock_collar_offset_m": [43.0, 0.0, 0.0],
+		"drive_bell_offset_m": [-43.0, 0.0, 0.0],
+		"tether_hardpoint_m": [39.0, 0.0, -3.5],
+	},
+	"sol_clipper": {
+		"visual_model": "corvette_escort",
+		"dimensions_m": [92.0, 22.0, 18.0],
+		"bounding_radius_m": 49.0,
+		"bridge_class": "MEDIUM_DECK",
+		"bridge_eye_offset_m": [20.0, 0.0, 8.0],
+		"dock_collar_offset_m": [46.0, 0.0, 0.0],
+		"drive_bell_offset_m": [-46.0, 0.0, 0.0],
+		"tether_hardpoint_m": [42.0, 0.0, -3.5],
+	},
+	"helios_yacht": {
+		"visual_model": "corvette_escort",
+		"dimensions_m": [68.0, 16.0, 14.0],
+		"bounding_radius_m": 36.0,
+		"bridge_class": "MEDIUM_DECK",
+		"bridge_eye_offset_m": [15.0, 0.0, 6.2],
+		"dock_collar_offset_m": [34.0, 0.0, 0.0],
+		"drive_bell_offset_m": [-34.0, 0.0, 0.0],
+		"tether_hardpoint_m": [30.0, 0.0, -2.8],
+	},
+	"halberd_destroyer": {
+		"visual_model": "bastion_gunship",
+		"dimensions_m": [136.0, 32.0, 28.0],
+		"bounding_radius_m": 72.0,
+		"bridge_class": "LARGE_CIC",
+		"bridge_eye_offset_m": [24.0, 0.0, 11.5],
+		"dock_collar_offset_m": [68.0, 0.0, 0.0],
+		"drive_bell_offset_m": [-68.0, 0.0, 0.0],
+		"tether_hardpoint_m": [60.0, 0.0, -7.0],
+	},
+	"aegis_cruiser": {
+		"visual_model": "bastion_gunship",
+		"dimensions_m": [185.0, 40.0, 34.0],
+		"bounding_radius_m": 98.0,
+		"bridge_class": "LARGE_CIC",
+		"bridge_eye_offset_m": [32.0, 0.0, 14.0],
+		"dock_collar_offset_m": [92.5, 0.0, 0.0],
+		"drive_bell_offset_m": [-92.5, 0.0, 0.0],
+		"tether_hardpoint_m": [82.0, 0.0, -8.5],
+	},
 }
 
 const STRUCTURES := {
@@ -103,7 +212,7 @@ static func _build_spec_dict(key: String, raw: Dictionary, visual_model: String,
 	var length_m := float(dims[0]) if dims.size() >= 1 else 32.0
 	var beam_m := float(dims[1]) if dims.size() >= 2 else 9.0
 	var height_m := float(dims[2]) if dims.size() >= 3 else 7.0
-	var vis := visual_model if FALLBACK_HULLS.has(visual_model) else (key if FALLBACK_HULLS.has(key) else "corvette_escort")
+	var vis := visual_model if CORE_GLB_HULLS.has(visual_model) else (key if CORE_GLB_HULLS.has(key) else "corvette_escort")
 	var kb: Dictionary = kitbash if not kitbash.is_empty() else (raw.get("kitbash", {}) if raw.get("kitbash") is Dictionary else {})
 	return {
 		"hull_id": key,
@@ -188,7 +297,8 @@ static func hull_spec(hull_id: String) -> Dictionary:
 	if _cache.has(key):
 		return _cache[key] as Dictionary
 	var raw: Dictionary = FALLBACK_HULLS[key] as Dictionary
-	var spec := _build_spec_dict(key, raw, key, false)
+	var fb_vis := str(raw.get("visual_model", key))
+	var spec := _build_spec_dict(key, raw, fb_vis, false)
 	_cache[key] = spec
 	return spec
 

@@ -30,19 +30,20 @@ def normalize_sensor_config(raw=None):
 
 
 def ship_emission(systems, delivered_drive=0.0, sensor_mode="PASSIVE", ping_active=False):
-    """Map ship thermal/radar output into SensorSuite's detection multiplier [0.35, 2.5]."""
+    """Map ship thermal/radar output into SensorSuite's detection multiplier (scaled by hull stealth coating)."""
     if ping_active:
         return 2.5
+    sig_m = max(0.15, min(3.0, float(getattr(systems, "signature_multiplier", 1.0) or 1.0)))
     ir_kw = systems.ir_signature_kw(delivered_drive)
     if sensor_mode == "ACTIVE":
-        base = max(2.0, 0.85 + ir_kw * 0.08)
+        base = max(2.0, 0.85 * sig_m + ir_kw * 0.08)
     elif not systems.radiator_deployed and delivered_drive <= 0.01 and not systems.jammer_active():
-        base = 0.35
+        base = 0.35 * sig_m
     else:
-        base = 0.85 + ir_kw * 0.08
+        base = 0.85 * sig_m + ir_kw * 0.08
     if systems.jammer_active():
         base = max(base, 2.1)
-    return clamp(base, 0.35, 2.5)
+    return clamp(base, 0.12 if sig_m < 0.99 else 0.35, 2.8 if sig_m > 1.01 else 2.5)
 
 
 class SensorSuite:
@@ -228,16 +229,17 @@ class SensorSuite:
         return lk
 
     def own_ir_detect_range_m(self, systems, delivered_drive=0.0):
-        """Return how far an enemy passive sensor sees our ship (reduced steeply when stealth-soaked)."""
+        """Return how far an enemy passive sensor sees our ship (reduced steeply when stealth-soaked or stealth-coated)."""
+        sig_m = max(0.15, min(3.0, float(getattr(systems, "signature_multiplier", 1.0) or 1.0)))
         sig_kw = systems.ir_signature_kw(delivered_drive)
-        base = 900.0 + sig_kw * 140.0
+        base = 900.0 * sig_m + sig_kw * 140.0
         if self.ping_active_ticks > 0:
             base = max(base, 9500.0)
         elif systems.jammer_active():
             base = max(base, 7200.0)
         elif self.mode == "ACTIVE":
             base = max(base, 5500.0)
-        return clamp(base, 450.0, 12000.0)
+        return clamp(base, 220.0 if sig_m < 0.99 else 450.0, 14000.0 if sig_m > 1.01 else 12000.0)
 
     def _compute_occluded_wedges(self, ship_pos, gravity_sources, max_dist_m):
         wedges = []

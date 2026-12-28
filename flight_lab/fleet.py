@@ -141,15 +141,18 @@ class ShipActor:
         pd_cap_mj = 18.0 if (hull and pd_t >= 4) else 12.0
         if hull and "railgun_cap_draw_mj" in hull:
             pd_cap_mj = max(pd_cap_mj, round(rg_cap_draw_mj * 1.5, 1))
+        mine_mult_init = float(hull.get("mining_yield_multiplier", 1.0)) if hull else 1.0
+        if mine_mult_init > 1.05:
+            pd_cap_mj = max(pd_cap_mj, round(12.0 * mine_mult_init * 0.65, 1))
         cm_cap = int(hull["hardpoints"].get("cm_racks", 8)) if hull else 8
         prb_cap = int(hull.get("probe_ammo_cap", 4)) if hull else int(ship_cfg.get("probe_ammo", 4))
         rg_cap = int(hull.get("railgun_ammo_cap", 12)) if hull else int(ship_cfg.get("railgun_ammo", 12))
         trp_cap = int(hull.get("torpedo_ammo_cap", 0)) if hull else int(ship_cfg.get("torpedo_ammo", 4))
         ord_cap = int(hull.get("ordnance_ammo_cap", 0)) if hull else int(ship_cfg.get("ordnance_ammo_cap", 0))
         role_cls = hull["role_class"] if hull else "courier"
-        spare_cap = 10 if role_cls == "tug" else 3
+        spare_cap = 10 if role_cls in ("tug", "mining", "cruiser") else (6 if role_cls in ("destroyer", "research") else 3)
         is_custom_hull = bool(hull and hull["hull_id"] not in VALID_HULLS and hull["hull_id"] != "lab_ship")
-        vis_model = str(hull.get("visual_model", "")) if is_custom_hull else ""
+        vis_model = str(hull.get("visual_model", "")) if (hull and hull.get("visual_model")) else ""
         bcls_override = str(hull.get("geometry", {}).get("bridge_class", "")) if is_custom_hull else ""
         self.systems = ShipSystems(
             ceiling=ceiling,
@@ -202,6 +205,10 @@ class ShipActor:
             visual_model=vis_model,
             bridge_class_override=bcls_override,
             loadout_id=hull.get("loadout_id", chosen_loadout) if hull else chosen_loadout,
+            cabin_class=str(hull.get("cabin_class", "SECOND_CLASS")) if hull else "SECOND_CLASS",
+            signature_multiplier=float(hull.get("signature_multiplier", 1.0)) if hull else 1.0,
+            sensor_range_multiplier=float(hull.get("sensor_range_multiplier", 1.0)) if hull else 1.0,
+            mining_yield_multiplier=float(hull.get("mining_yield_multiplier", 1.0)) if hull else 1.0,
             cargo_cap_kg=float(hull.get("cargo_cap_kg", 200.0)) if hull else 200.0,
             cargo_kg=min(float(hull.get("cargo_cap_kg", 200.0)) if hull else 200.0, float(ship_cfg.get("cargo_kg", 0.0))),
             hardpoints=dict(hull["hardpoints"]) if hull else {"pd_turrets": 1, "railguns": 1, "torpedo_tubes": 1, "cm_racks": 8, "tether_winch": 1},
@@ -2571,6 +2578,23 @@ class ShipActor:
         self.systems.ordnance_family = str(eff.get("ordnance_family", ""))
         self.systems.ordnance_variant = str(eff.get("ordnance_variant", ""))
         self.systems.ordnance_ammo_cap = int(eff.get("ordnance_ammo_cap", 0))
+        self.systems.cabin_class = str(eff.get("cabin_class", self.systems.cabin_class))
+        self.systems.signature_multiplier = float(eff.get("signature_multiplier", 1.0))
+        self.systems.sensor_range_multiplier = float(eff.get("sensor_range_multiplier", 1.0))
+        self.systems.mining_yield_multiplier = float(eff.get("mining_yield_multiplier", 1.0))
+        pd_t_eff = int(eff.get("hardpoints", {}).get("pd_turrets", 0))
+        base_pd_cap = 18.0 if pd_t_eff >= 4 else 12.0
+        if "railgun_cap_draw_mj" in eff:
+            base_pd_cap = max(base_pd_cap, round(float(eff["railgun_cap_draw_mj"]) * 1.5, 1))
+        if self.systems.mining_yield_multiplier > 1.05:
+            base_pd_cap = max(base_pd_cap, round(12.0 * self.systems.mining_yield_multiplier * 0.65, 1))
+        self.systems.pd_capacitor_max_mj = base_pd_cap
+        self.systems.pd_capacitor_mj = min(self.systems.pd_capacitor_mj, self.systems.pd_capacitor_max_mj)
+        if "probe_ammo_cap" in eff:
+            self.systems.probe_ammo_cap = int(eff["probe_ammo_cap"])
+            self.systems.probe_ammo = min(self.systems.probe_ammo, self.systems.probe_ammo_cap)
+        if "heatsink_max_k" in eff:
+            self.systems.heatsink_max_k = float(eff["heatsink_max_k"])
         # Clamp existing consumables to new caps cleanly without granting free refills.
         self.systems.main_fuel_kg = min(self.systems.main_fuel_kg, self.systems.main_fuel_cap_kg)
         self.systems.rcs_fuel_kg = min(self.systems.rcs_fuel_kg, self.systems.rcs_fuel_cap_kg)

@@ -500,7 +500,9 @@ class CeresPersistentWorld:
         self.crew_ops.payer_wallet_fn = self.companies.ship_payer_wallet_id
         self.crew_ops.expense_hook_fn = self.companies.record_ship_expense
         self.crew_ops.passenger_count_fn = self.passengers.boarded_passenger_count
+        self.crew_ops.passenger_provisions_equiv_fn = self.passengers.boarded_provisions_equivalent
         self.trade.boarded_passengers_fn = self.passengers.boarded_passenger_count
+        self.trade.required_cabin_class_fn = self.passengers.highest_active_cabin_class
         self.runtime._atmosphere_get_fn = self.get_ship_atmosphere
         self.runtime._atmosphere_ack_fn = self.ack_ship_payoff
         self.runtime._stealth_get_fn = self.get_ship_stealth

@@ -21,7 +21,7 @@ import json
 from typing import Any, Callable
 
 from ..hulls.loadouts import apply_loadout_to_hull
-from ..hulls.schema import hull_hab_berths, load_hull
+from ..hulls.schema import CABIN_CLASS_RANK, hull_cabin_class, hull_hab_berths, load_hull
 from .clock import NS_PER_SECOND
 from .trade import CURRENCY_MINOR_PER_CR
 
@@ -30,6 +30,27 @@ PASSENGER_ESCROW_WALLET_ID = "wallet_pax_escrow"
 PASSENGER_MASS_KG_PER_PAX = 95.0
 HOUR_NS = 3_600 * NS_PER_SECOND
 COMFORT_G_LIMIT = 1.25
+
+CABIN_CLASS_LABELS: dict[str, str] = {
+    "THIRD_CLASS": "3rd Class (Steerage)",
+    "SECOND_CLASS": "2nd Class (Standard)",
+    "FIRST_CLASS": "1st Class (Executive)",
+}
+CABIN_CLASS_COMFORT_G: dict[str, float] = {
+    "THIRD_CLASS": 1.45,
+    "SECOND_CLASS": 1.10,
+    "FIRST_CLASS": 0.65,
+}
+CABIN_CLASS_PROVISIONS_MULT: dict[str, float] = {
+    "THIRD_CLASS": 1.0,
+    "SECOND_CLASS": 1.25,
+    "FIRST_CLASS": 1.65,
+}
+CABIN_CLASS_COMFORT_PENALTY_FRAC: dict[str, float] = {
+    "THIRD_CLASS": 0.05,
+    "SECOND_CLASS": 0.10,
+    "FIRST_CLASS": 0.15,
+}
 
 _ROTATION_NAMES: tuple[tuple[str, ...], ...] = (
     ("Nadia Okafor (Cryo Tech)", "Kenji Takahashi (Dock rigger)", "Sora Lindqvist (Power Spec)"),
@@ -53,6 +74,7 @@ class PassengerManifest:
     origin_station_id: str
     dest_station_id: str
     pax_count: int
+    cabin_class: str = "SECOND_CLASS"  # THIRD_CLASS | SECOND_CLASS | FIRST_CLASS
     pax_names: list[str] = field(default_factory=list)
     fare_minor: int = 85_000
     escrow_minor: int = 0
@@ -88,6 +110,9 @@ class PassengerManifest:
             "origin_station_id": self.origin_station_id,
             "dest_station_id": self.dest_station_id,
             "pax_count": int(self.pax_count),
+            "cabin_class": str(self.cabin_class),
+            "cabin_class_label": CABIN_CLASS_LABELS.get(str(self.cabin_class), "2nd Class (Standard)"),
+            "comfort_g_limit": float(CABIN_CLASS_COMFORT_G.get(str(self.cabin_class), COMFORT_G_LIMIT)),
             "pax_names": list(self.pax_names),
             "fare_minor": int(self.fare_minor),
             "fare_cr": round(int(self.fare_minor) / float(CURRENCY_MINOR_PER_CR), 2),
@@ -129,6 +154,9 @@ class PassengerManifest:
             origin_station_id=str(d["origin_station_id"]),
             dest_station_id=str(d["dest_station_id"]),
             pax_count=max(1, int(d.get("pax_count", 2))),
+            cabin_class=str(d.get("cabin_class", "SECOND_CLASS")).upper()
+            if str(d.get("cabin_class", "SECOND_CLASS")).upper() in CABIN_CLASS_RANK
+            else "SECOND_CLASS",
             pax_names=[str(x) for x in d.get("pax_names", ())],
             fare_minor=max(0, int(d.get("fare_minor", 85_000))),
             escrow_minor=max(0, int(d.get("escrow_minor", 0))),
@@ -228,6 +256,44 @@ class PassengerServiceDirector:
         except Exception:
             return 4
 
+    def ship_cabin_class(self, ship_id: str) -> str:
+        if self.world is None:
+            return "SECOND_CLASS"
+        rec = self.world.runtime.registry.get(str(ship_id))
+        if rec is None or getattr(rec, "actor", None) is None:
+            return "SECOND_CLASS"
+        sys_o = rec.actor.systems
+        hull_id = str(getattr(sys_o, "hull_id", "lab_courier"))
+        loadout_id = str(getattr(sys_o, "loadout_id", "standard"))
+        try:
+            base = load_hull(hull_id)
+            fitted = apply_loadout_to_hull(base, loadout_id)
+            return hull_cabin_class(fitted)
+        except Exception:
+            return "SECOND_CLASS"
+
+    def boarded_provisions_equivalent(self, ship_id: str) -> float:
+        """Weighted passenger provisions demand (1.0x 3rd, 1.25x 2nd, 1.65x 1st class)."""
+        sid = str(ship_id)
+        total = 0.0
+        for m in self.manifests.values():
+            if m.assigned_ship_id == sid and m.status == "BOARDED":
+                mult = float(CABIN_CLASS_PROVISIONS_MULT.get(str(m.cabin_class), 1.0))
+                total += float(m.pax_count) * mult
+        return round(total, 3)
+
+    def highest_active_cabin_class(self, ship_id: str) -> str | None:
+        sid = str(ship_id)
+        best: str | None = None
+        best_rank = 0
+        for m in self.manifests.values():
+            if m.assigned_ship_id == sid and m.status in ("ACCEPTED", "BOARDED"):
+                rk = int(CABIN_CLASS_RANK.get(str(m.cabin_class), 2))
+                if rk > best_rank:
+                    best_rank = rk
+                    best = str(m.cabin_class)
+        return best
+
     def boarded_passenger_count(self, ship_id: str) -> int:
         sid = str(ship_id)
         return sum(
@@ -265,6 +331,7 @@ class PassengerServiceDirector:
         origin_station_id: str,
         dest_station_id: str,
         pax_count: int,
+        cabin_class: str = "SECOND_CLASS",
         fare_minor: int,
         window_hours: float,
         labour_bonus_hours: float,
@@ -275,6 +342,9 @@ class PassengerServiceDirector:
         names_pool = _ROTATION_NAMES[seq % len(_ROTATION_NAMES)]
         names = [names_pool[i % len(names_pool)] for i in range(pax_count)]
         mid = f"pax_{service_code.lower().replace('-', '_')}_{seq:04d}"
+        c_cls = str(cabin_class or "SECOND_CLASS").upper()
+        if c_cls not in CABIN_CLASS_RANK:
+            c_cls = "SECOND_CLASS"
         m = PassengerManifest(
             manifest_id=mid,
             service_code=service_code,
@@ -283,6 +353,7 @@ class PassengerServiceDirector:
             origin_station_id=origin_station_id,
             dest_station_id=dest_station_id,
             pax_count=pax_count,
+            cabin_class=c_cls,
             pax_names=names,
             fare_minor=fare_minor,
             labour_bonus_hours=labour_bonus_hours,
@@ -352,12 +423,65 @@ class PassengerServiceDirector:
                 "paired_return_code": None,
             },
             {
+                "service_code": "CERES-STEERAGE-SHIFT",
+                "title": "Belt Bulk Steerage Worker Shift (3rd Class · 12 Pax)",
+                "kind": "WORKER_ROTATION",
+                "origin": "ceres_low_depot",
+                "dest": "ceres_high_depot",
+                "pax_count": 12,
+                "cabin_class": "THIRD_CLASS",
+                "fare_minor": 220_000,
+                "window_hours": 24.0,
+                "labour_bonus_hours": 3.5,
+                "paired_return_code": None,
+            },
+            {
+                "service_code": "CERES-STANDARD-LINER",
+                "title": "Ceres Corridor Standard Liner (2nd Class · 8 Pax)",
+                "kind": "SCHEDULED_SHUTTLE",
+                "origin": "ceres_low_depot",
+                "dest": "ceres_high_depot",
+                "pax_count": 8,
+                "cabin_class": "SECOND_CLASS",
+                "fare_minor": 380_000,
+                "window_hours": 22.0,
+                "labour_bonus_hours": 1.0,
+                "paired_return_code": None,
+            },
+            {
+                "service_code": "CERES-VIP-CHARTER",
+                "title": "Executive Diplomatic Charter (1st Class · 4 Suites)",
+                "kind": "CHARTER_PAX",
+                "origin": "ceres_low_depot",
+                "dest": "ceres_high_depot",
+                "pax_count": 4,
+                "cabin_class": "FIRST_CLASS",
+                "fare_minor": 145_000,
+                "window_hours": 28.0,
+                "labour_bonus_hours": 0.0,
+                "paired_return_code": None,
+            },
+            {
+                "service_code": "SOL-FIRST-CLASS-EXPRESS",
+                "title": "Inner-Belt Executive Stateroom Express (1st Class · 6 Suites)",
+                "kind": "CHARTER_PAX",
+                "origin": "earth_leo_gateway",
+                "dest": "ceres_high_depot",
+                "pax_count": 6,
+                "cabin_class": "FIRST_CLASS",
+                "fare_minor": 380_000,
+                "window_hours": 144.0,
+                "labour_bonus_hours": 0.0,
+                "paired_return_code": None,
+            },
+            {
                 "service_code": "EARTH-LUNA-SHUTTLE",
                 "title": "Cislunar Scheduled Passenger Liner",
                 "kind": "SCHEDULED_SHUTTLE",
                 "origin": "earth_leo_gateway",
                 "dest": "luna_shackleton_orbital",
                 "pax_count": 4,
+                "cabin_class": "SECOND_CLASS",
                 "fare_minor": 180_000,
                 "window_hours": 36.0,
                 "labour_bonus_hours": 1.0,
@@ -379,6 +503,7 @@ class PassengerServiceDirector:
                     origin_station_id=tpl["origin"],
                     dest_station_id=tpl["dest"],
                     pax_count=tpl["pax_count"],
+                    cabin_class=str(tpl.get("cabin_class", "SECOND_CLASS")),
                     fare_minor=tpl["fare_minor"],
                     window_hours=tpl["window_hours"],
                     labour_bonus_hours=tpl["labour_bonus_hours"],
@@ -456,11 +581,22 @@ class PassengerServiceDirector:
             return self._store_idempotent(pid, cid_k, dig, {"ok": False, "reason": "revision_conflict", "current_revision": m.revision, "http_status": 409})
 
         berths = self.ship_hab_berths(sid)
+        ship_cls = self.ship_cabin_class(sid)
+        ship_cls_rank = int(CABIN_CLASS_RANK.get(ship_cls, 2))
         dock_st = str(node.docked_station_id or "") if node.fidelity == "DOCKED" else ""
 
         if action == "accept":
             if m.status != "OFFERED":
                 return self._store_idempotent(pid, cid_k, dig, {"ok": False, "reason": f"manifest_not_offered:{m.status}", "http_status": 409})
+            req_cls_rank = int(CABIN_CLASS_RANK.get(str(m.cabin_class), 2))
+            if ship_cls_rank < req_cls_rank:
+                return self._store_idempotent(pid, cid_k, dig, {
+                    "ok": False,
+                    "reason": "insufficient_cabin_class",
+                    "required_cabin_class": m.cabin_class,
+                    "ship_cabin_class": ship_cls,
+                    "http_status": 409,
+                })
             committed = self.committed_passenger_count(sid)
             if committed + m.pax_count > berths:
                 return self._store_idempotent(pid, cid_k, dig, {
@@ -513,6 +649,15 @@ class PassengerServiceDirector:
                 })
             if self.boarded_passenger_count(sid) + m.pax_count > berths:
                 return self._store_idempotent(pid, cid_k, dig, {"ok": False, "reason": "insufficient_hab_berths", "http_status": 409})
+            req_cls_rank_b = int(CABIN_CLASS_RANK.get(str(m.cabin_class), 2))
+            if ship_cls_rank < req_cls_rank_b:
+                return self._store_idempotent(pid, cid_k, dig, {
+                    "ok": False,
+                    "reason": "insufficient_cabin_class",
+                    "required_cabin_class": m.cabin_class,
+                    "ship_cabin_class": ship_cls,
+                    "http_status": 409,
+                })
             if float(node.engineering.water_kg) < 5.0 or float(node.engineering.o2_kg) < 5.0:
                 return self._store_idempotent(pid, cid_k, dig, {"ok": False, "reason": "insufficient_life_support_supplies", "http_status": 400})
             m.status = "BOARDED"
@@ -733,7 +878,7 @@ class PassengerServiceDirector:
         self.last_step_ns = t_ns
         events: list[dict[str, Any]] = []
 
-        # Track sustained high-G comfort exposure for boarded passengers
+        # Track sustained high-G comfort exposure for boarded passengers using class-specific G-limits
         for m in self.manifests.values():
             if m.status != "BOARDED" or not m.assigned_ship_id:
                 continue
@@ -741,14 +886,18 @@ class PassengerServiceDirector:
             if node is None:
                 continue
             g_now = float(getattr(node.engineering, "last_accel_g", 0.0))
-            if g_now > COMFORT_G_LIMIT:
+            g_limit = float(CABIN_CLASS_COMFORT_G.get(str(m.cabin_class), COMFORT_G_LIMIT))
+            if g_now > g_limit:
                 m.high_g_exposure_s += dt_s
                 if m.high_g_exposure_s >= 30.0 and m.comfort_penalty_minor == 0:
-                    m.comfort_penalty_minor = int(round(m.fare_minor * 0.10))
+                    pen_frac = float(CABIN_CLASS_COMFORT_PENALTY_FRAC.get(str(m.cabin_class), 0.10))
+                    m.comfort_penalty_minor = int(round(m.fare_minor * pen_frac))
                     events.append({
                         "kind": "passenger_high_g_warning",
                         "manifest_id": m.manifest_id,
                         "ship_id": m.assigned_ship_id,
+                        "cabin_class": m.cabin_class,
+                        "comfort_g_limit": g_limit,
                         "accel_g": round(g_now, 2),
                         "epoch_ns": t_ns,
                     })
@@ -780,6 +929,7 @@ class PassengerServiceDirector:
         now_ns = int(self.world.runtime.clock.sim_time_ns) if self.world is not None else 0
         self.ensure_scheduled_services(now_ns)
         berths = self.ship_hab_berths(sid)
+        cabin_cls = self.ship_cabin_class(sid)
         boarded_n = self.boarded_passenger_count(sid)
         committed_n = self.committed_passenger_count(sid)
         node = self.world.scheduler.nodes.get(sid) if self.world is not None else None
@@ -803,6 +953,9 @@ class PassengerServiceDirector:
             "ok": True,
             "ship_id": sid,
             "hab_berths": berths,
+            "cabin_class": cabin_cls,
+            "cabin_class_label": CABIN_CLASS_LABELS.get(cabin_cls, "2nd Class (Standard)"),
+            "comfort_g_limit": float(CABIN_CLASS_COMFORT_G.get(cabin_cls, COMFORT_G_LIMIT)),
             "boarded_pax": boarded_n,
             "committed_pax": committed_n,
             "free_berths": max(0, berths - committed_n),
@@ -817,12 +970,16 @@ class PassengerServiceDirector:
     def ship_passenger_summary_compact(self, ship_id: str) -> dict[str, Any]:
         sid = str(ship_id)
         berths = self.ship_hab_berths(sid)
+        cabin_cls = self.ship_cabin_class(sid)
         boarded = self.boarded_passenger_count(sid)
         active = [m for m in self.manifests.values() if m.assigned_ship_id == sid and m.status in ("ACCEPTED", "BOARDED")]
         lead = active[0] if active else None
         diverted_cnt = sum(1 for m in self.manifests.values() if m.status == "DIVERTED")
         return {
             "hab_berths": berths,
+            "cabin_class": cabin_cls,
+            "cabin_class_label": CABIN_CLASS_LABELS.get(cabin_cls, "2nd Class (Standard)"),
+            "comfort_g_limit": float(CABIN_CLASS_COMFORT_G.get(cabin_cls, COMFORT_G_LIMIT)),
             "boarded_pax": boarded,
             "free_berths": max(0, berths - self.committed_passenger_count(sid)),
             "active_count": len(active),

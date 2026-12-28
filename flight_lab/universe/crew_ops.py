@@ -247,6 +247,7 @@ class CrewAndMaintenanceDirector:
         self._seq: int = 0
         self._command_cache: dict[tuple[str, str], tuple[str, dict[str, Any]]] = {}
         self.passenger_count_fn: Callable[[str], int] | None = None
+        self.passenger_provisions_equiv_fn: Callable[[str], float] | None = None
         self.payer_wallet_fn: Callable[[str, str], str] | None = None
         self.expense_hook_fn: Callable[[str, str, int, str, int], None] | None = None
 
@@ -563,8 +564,15 @@ class CrewAndMaintenanceDirector:
 
             # Consume finite water & rations only when undocked or actively crewed (docked ships draw shore umbilical when stocked!)
             if not docked:
-                water_need = souls * 2.5 * dt_days
-                food_need = souls * 1.2 * dt_days
+                crew_only = max(1, len(roster) + 1)
+                pax_equiv = (
+                    float(self.passenger_provisions_equiv_fn(sid))
+                    if self.passenger_provisions_equiv_fn is not None
+                    else float(max(0, souls - crew_only))
+                )
+                prov_souls = float(crew_only) + max(0.0, pax_equiv)
+                water_need = prov_souls * 2.5 * dt_days
+                food_need = prov_souls * 1.2 * dt_days
                 eng.water_kg = max(0.0, round(float(eng.water_kg) - water_need, 4))
                 eng.food_kg = max(0.0, round(float(eng.food_kg) - food_need, 4))
 

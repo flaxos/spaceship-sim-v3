@@ -66,7 +66,7 @@ INTERIOR_CAMERA_NEAR_M = 0.04
 INTERIOR_CAMERA_FAR_M = 20.0
 
 
-@lru_cache(maxsize=16)
+@lru_cache(maxsize=64)
 def _stock_hull_geometry(hull_id: str) -> dict[str, Any]:
     manifest = load_hull(hull_id)
     geom = dict(manifest["geometry"])

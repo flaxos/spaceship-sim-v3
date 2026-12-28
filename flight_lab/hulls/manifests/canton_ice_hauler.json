@@ -1,0 +1,59 @@
+{
+  "hull_id": "canton_ice_hauler",
+  "title": "Canton-Class Bulk Ice & Ore Hauler",
+  "role_class": "mining",
+  "visual_model": "heavy_tug",
+  "berth_size_class": "CAPITAL",
+  "dry_mass_kg": 9200.0,
+  "cargo_cap_kg": 14000.0,
+  "hab_berths": 8,
+  "cabin_class": "THIRD_CLASS",
+  "min_crew": 4,
+  "signature_multiplier": 1.65,
+  "sensor_range_multiplier": 1.0,
+  "mining_yield_multiplier": 3.0,
+  "science_lab_tier": 0,
+  "lore_summary": "Colossal Belt water-ice and bulk-ore hauler carrying multi-ton industrial extraction rigs; sluggish flip inertia and unarmed hull demand escort in contested corridors.",
+  "inertia_diag_kg_m2": [8200.0, 24000.0, 24000.0],
+  "main_fuel_cap_kg": 1800.0,
+  "rcs_fuel_cap_kg": 360.0,
+  "main_max_n": 68000.0,
+  "main_ve": 30000.0,
+  "rcs_max_n": 1400.0,
+  "rcs_torque_nm": 2200.0,
+  "rcs_ve": 1400.0,
+  "max_safe_g": 0.45,
+  "reactor_max_mw": 24.0,
+  "heatsink_max_k": 540.0,
+  "radiator_area_m2": 58.0,
+  "weapon_mount": "FIXED_FORWARD",
+  "weapon_gimbal_deg": 0.0,
+  "railgun_ammo_cap": 0,
+  "torpedo_ammo_cap": 0,
+  "probe_ammo_cap": 4,
+  "banks": {
+    "a": {"rated_fraction": 0.5, "heat_multiplier": 1.0},
+    "b": {"rated_fraction": 0.5, "heat_multiplier": 1.0}
+  },
+  "hardpoints": {
+    "pd_turrets": 0,
+    "railguns": 0,
+    "torpedo_tubes": 0,
+    "cm_racks": 2,
+    "tether_winch": 1
+  },
+  "geometry": {
+    "dimensions_m": [185.0, 36.0, 32.0],
+    "bounding_radius_m": 96.0,
+    "bridge_class": "LARGE_CIC",
+    "bridge_eye_offset_m": [34.0, 0.0, 14.0],
+    "dock_collar_offset_m": [92.5, 0.0, 0.0],
+    "drive_bell_offset_m": [-92.5, 0.0, 0.0],
+    "tether_hardpoint_m": [86.0, 0.0, -6.0],
+    "muzzle_offsets_m": {
+      "railgun": [],
+      "pdc": []
+    }
+  },
+  "enabled_seats": ["helm", "engineering", "ops", "command", "tactical"]
+}

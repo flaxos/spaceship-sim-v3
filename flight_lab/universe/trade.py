@@ -85,7 +85,12 @@ DRYDOCK_LOADOUT_PRICING: dict[str, tuple[int, float, float, int]] = {
     "standard": (5_000, 0.0, 0.0, 0),
     "aux_fuel_tank": (32_000, 18.0, 1.0, 0),
     "cargo_pod": (36_000, 22.0, 1.0, 0),
+    "steerage_bunks": (24_000, 16.0, 1.0, 0),
     "passenger_cabins": (42_000, 20.0, 1.0, 0),
+    "luxury_staterooms": (78_000, 26.0, 2.0, 10),
+    "mining_laser_rig": (46_000, 28.0, 2.0, 0),
+    "cryo_stealth_baffles": (68_000, 30.0, 2.0, 15),
+    "survey_sensor_pod": (52_000, 24.0, 2.0, 5),
     "jammer_pod": (48_000, 24.0, 2.0, 0),
     "rocket_pod": (42_000, 20.0, 2.0, 0),
     "guided_missile_rack": (58_000, 28.0, 2.0, 0),
@@ -96,11 +101,21 @@ DRYDOCK_LOADOUT_PRICING: dict[str, tuple[int, float, float, int]] = {
 }
 SHIPYARD_HULL_PRICING: dict[str, tuple[int, float, float, int]] = {
     "kestrel_recon": (120_000, 30.0, 4.0, 0),
+    "zephyr_racer": (135_000, 25.0, 4.0, 0),
     "lab_courier": (150_000, 40.0, 5.0, 0),
+    "horizon_scout": (185_000, 45.0, 6.0, 0),
     "morrigan_patrol": (210_000, 55.0, 6.0, 0),
     "heavy_tug": (240_000, 75.0, 8.0, 0),
+    "kepler_research": (275_000, 70.0, 8.0, 5),
     "corvette_escort": (280_000, 75.0, 8.0, 5),
+    "belter_ferry": (290_000, 80.0, 9.0, 0),
+    "sol_clipper": (340_000, 85.0, 10.0, 5),
+    "helios_yacht": (460_000, 90.0, 10.0, 15),
+    "umbra_stealth": (480_000, 95.0, 12.0, 25),
+    "canton_ice_hauler": (520_000, 140.0, 14.0, 5),
     "bastion_gunship": (420_000, 110.0, 12.0, 15),
+    "halberd_destroyer": (680_000, 180.0, 18.0, 35),
+    "aegis_cruiser": (1_450_000, 260.0, 26.0, 50),
 }
 
 
@@ -758,6 +773,7 @@ class PhysicalTradeEngine:
         self.faction_heat: dict[str, dict[str, int]] = {}
         self.account_unlocks_fn: Callable[[str], list[str]] | None = None
         self.boarded_passengers_fn: Callable[[str], int] | None = None
+        self.required_cabin_class_fn: Callable[[str], str | None] | None = None
         self.drydock_revision: int = 1
         self.hangar_storage: dict[tuple[str, str, str], int] = {}
         self.company_storage: dict[tuple[str, str, str], int] = {}
@@ -6583,21 +6599,49 @@ class PhysicalTradeEngine:
             wep_sum = ", ".join(wep_parts) if wep_parts else "Utility / Unarmed"
             role_hints = {
                 "courier": "Fast light courier & urgent freight",
-                "recon": "Stealth scout & fast sensor runs",
+                "recon": "Fast picket & short-range sensor scout",
+                "scout": "Long-legs outer-Sol scout & probe courier",
+                "patrol": "System patrol cutter & torpedo boat",
                 "escort": "Armed convoy escort & piracy patrol",
                 "tug": "Heavy salvage towing & bulk freight",
-                "gunship": "Heavy warship & fleet flagship",
+                "mining": "Colossal bulk water-ice & ore hauler (3x mining yield)",
+                "stealth": "Faceted black-ops stealth frigate (0.28x IR signature)",
+                "research": "Deep-Sol survey & science lab (1.85x prospecting, 12 probes)",
+                "racing": "High-G 4.5G slingshot racing pinnace",
+                "transport_third": "Third-class bulk worker & colony shift liner (24 berths)",
+                "transport_second": "Second-class scheduled interplanetary liner (16 berths)",
+                "transport_first": "First-class executive VIP yacht (8 suites, 0.65G limit)",
+                "gunship": "Heavy twin-rail assault frigate",
+                "destroyer": "Fleet destroyer & heavy railgun hunter",
+                "cruiser": "Capital fleet cruiser & squadron C2 flagship",
             }
+            from ..hulls.schema import (
+                hull_cabin_class,
+                hull_hab_berths,
+                hull_min_crew,
+                hull_mining_yield_multiplier,
+                hull_sensor_range_multiplier,
+                hull_signature_multiplier,
+            )
             hull_rows.append({
                 "hull_id": hid,
                 "name": str(hd.get("title") or hd.get("name") or hid),
                 "role_class": role_raw,
                 "recommended_role": role_hints.get(role_raw.lower(), role_raw.replace("_", " ").title()),
                 "bridge_class": str(geom_h.get("bridge_class") or hd.get("bridge_class", "MEDIUM_DECK")),
+                "berth_size_class": str(hd.get("berth_size_class", "MEDIUM")),
                 "is_custom": not bool(hd.get("is_stock", True)),
                 "dry_mass_kg": float(hd.get("dry_mass_kg", 1500.0)),
                 "fuel_cap_kg": float(hd.get("main_fuel_cap_kg", 450.0)),
                 "cargo_cap_kg": float(hd.get("cargo_cap_kg", 500.0)),
+                "hab_berths": hull_hab_berths(hd),
+                "cabin_class": hull_cabin_class(hd),
+                "min_crew": hull_min_crew(hd),
+                "signature_multiplier": hull_signature_multiplier(hd),
+                "sensor_range_multiplier": hull_sensor_range_multiplier(hd),
+                "mining_yield_multiplier": hull_mining_yield_multiplier(hd),
+                "science_lab_tier": int(hd.get("science_lab_tier", 0)),
+                "lore_summary": str(hd.get("lore_summary", "")),
                 "weapons_summary": wep_sum,
                 "cost_minor": cost_m,
                 "cost_cr": round(cost_m / float(CURRENCY_MINOR_PER_CR), 2),
@@ -6781,7 +6825,7 @@ class PhysicalTradeEngine:
                 "new_cargo_cap_kg": new_cargo_cap,
             })
         if self.boarded_passengers_fn is not None:
-            from ..hulls.schema import hull_hab_berths
+            from ..hulls.schema import CABIN_CLASS_RANK, hull_cabin_class, hull_hab_berths
             new_hab = int(fitted.get("hab_berths", hull_hab_berths(fitted)))
             cur_pax = int(self.boarded_passengers_fn(sid_ship))
             if cur_pax > new_hab:
@@ -6791,6 +6835,17 @@ class PhysicalTradeEngine:
                     "boarded_pax": cur_pax,
                     "new_hab_berths": new_hab,
                 })
+            req_fn = getattr(self, "required_cabin_class_fn", None)
+            if req_fn is not None:
+                req_cls = req_fn(sid_ship)
+                new_cls = hull_cabin_class(fitted)
+                if req_cls and int(CABIN_CLASS_RANK.get(new_cls, 2)) < int(CABIN_CLASS_RANK.get(str(req_cls), 2)):
+                    return self._store_command_result(principal_id, cid_k, dig, {
+                        "ok": False,
+                        "reason": "passengers_require_higher_cabin_class",
+                        "required_cabin_class": str(req_cls),
+                        "new_cabin_class": new_cls,
+                    })
 
         payer_wid = self.account_wallet_id(principal_id)
         self.ensure_wallet(payer_wid, owner_account_id=principal_id)
