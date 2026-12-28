@@ -41,12 +41,21 @@ var _mining_page: VBoxContainer
 var _deposit_select: OptionButton
 var _mining_detail: Label
 var _prospect_btn: Button
+var _extract_qty_opt: OptionButton
+var _extract_qty_edit: LineEdit
 var _extract_btn: Button
+var _fly_deposit_btn: Button
+var _skip_deposit_btn: Button
 var _deposits: Array = []
 var _connect_modal: PanelContainer
 var _url_edit: LineEdit
 var _tok_edit: LineEdit
 var _ship_edit: LineEdit
+var _invite_edit: LineEdit
+var _callsign_edit: LineEdit
+var _redeem_invite_btn: Button
+var _invite_http: HTTPRequest
+var _invite_pending_url := ""
 var _connect_status: Label
 var _drawer_btns: Dictionary = {}
 var _thumb_buttons: Array[Button] = []
@@ -456,15 +465,59 @@ func _build_ui() -> void:
 	_deposit_select.item_selected.connect(func(_index: int) -> void: _update_mining())
 	_mining_page.add_child(_deposit_select)
 	var mining_actions := HFlowContainer.new()
+	mining_actions.add_theme_constant_override("h_separation", 6)
+	mining_actions.add_theme_constant_override("v_separation", 6)
 	_mining_page.add_child(mining_actions)
-	_prospect_btn = _mk_touch_btn("Prospect deposit", Color("8de4dd"), Vector2(144, 44))
+	_extract_qty_opt = OptionButton.new()
+	_extract_qty_opt.name = "MobileMiningQtyPreset"
+	_extract_qty_opt.custom_minimum_size = Vector2(96, 44)
+	_extract_qty_opt.add_theme_font_size_override("font_size", 14)
+	for qkg in [60, 120, 240, 480]:
+		_extract_qty_opt.add_item("%d kg" % qkg, qkg)
+	_extract_qty_opt.select(0)
+	_extract_qty_opt.item_selected.connect(func(idx: int) -> void:
+		var kg_v := _extract_qty_opt.get_item_id(idx)
+		if _extract_qty_edit != null:
+			_extract_qty_edit.text = str(kg_v)
+		_sync_extract_button_label()
+	)
+	mining_actions.add_child(_extract_qty_opt)
+	_extract_qty_edit = LineEdit.new()
+	_extract_qty_edit.name = "MobileMiningQtyInput"
+	_extract_qty_edit.text = "60"
+	_extract_qty_edit.placeholder_text = "kg"
+	_extract_qty_edit.custom_minimum_size = Vector2(78, 44)
+	_extract_qty_edit.add_theme_font_size_override("font_size", 14)
+	_extract_qty_edit.text_changed.connect(func(_t: String) -> void: _sync_extract_button_label())
+	mining_actions.add_child(_extract_qty_edit)
+	_prospect_btn = _mk_touch_btn("Prospect deposit", Color("8de4dd"), Vector2(140, 44))
+	_prospect_btn.name = "MobileProspectBtn"
 	_prospect_btn.add_theme_font_size_override("font_size", 14)
 	_prospect_btn.pressed.connect(func() -> void: _pu_client.send_prospect_deposit(_selected_deposit()))
 	mining_actions.add_child(_prospect_btn)
-	_extract_btn = _mk_touch_btn("Extract 60 kg", Color("62f5a8"), Vector2(144, 44))
+	_extract_btn = _mk_touch_btn("Extract 60 kg", Color("62f5a8"), Vector2(136, 44))
+	_extract_btn.name = "MobileExtractBtn"
 	_extract_btn.add_theme_font_size_override("font_size", 14)
-	_extract_btn.pressed.connect(func() -> void: _pu_client.send_extract_deposit(_selected_deposit(), 60.0))
+	_extract_btn.pressed.connect(func() -> void: _pu_client.send_extract_deposit(_selected_deposit(), _selected_extract_kg()))
 	mining_actions.add_child(_extract_btn)
+	_fly_deposit_btn = _mk_touch_btn("Fly to asteroid", Color("8de4dd"), Vector2(140, 44))
+	_fly_deposit_btn.name = "MobileFlyAsteroidBtn"
+	_fly_deposit_btn.add_theme_font_size_override("font_size", 14)
+	_fly_deposit_btn.pressed.connect(func() -> void:
+		var dep_id := _selected_deposit()
+		if _pu_client != null and not dep_id.is_empty():
+			_pu_client.request_rendezvous(dep_id, true, false)
+	)
+	mining_actions.add_child(_fly_deposit_btn)
+	_skip_deposit_btn = _mk_touch_btn("Skip rendezvous", Color("ffb275"), Vector2(144, 44))
+	_skip_deposit_btn.name = "MobileSkipRendezvousBtn"
+	_skip_deposit_btn.add_theme_font_size_override("font_size", 14)
+	_skip_deposit_btn.pressed.connect(func() -> void:
+		var dep_id := _selected_deposit()
+		if _pu_client != null and not dep_id.is_empty():
+			_pu_client.request_rendezvous(dep_id, true, true)
+	)
+	mining_actions.add_child(_skip_deposit_btn)
 
 	# Landscape PU Companion Connect Modal (user://pu_mobile.cfg)
 	_connect_modal = PanelContainer.new()
@@ -512,19 +565,41 @@ func _build_ui() -> void:
 	_ship_edit.custom_minimum_size = Vector2(0, 44)
 	cv.add_child(_ship_edit)
 
+	var inv_row := HBoxContainer.new()
+	inv_row.add_theme_constant_override("separation", 6)
+	cv.add_child(inv_row)
+	_invite_edit = LineEdit.new()
+	_invite_edit.name = "MobileInviteCodeInput"
+	_invite_edit.placeholder_text = "Optional Invite Code"
+	_invite_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_invite_edit.custom_minimum_size = Vector2(0, 44)
+	inv_row.add_child(_invite_edit)
+	_callsign_edit = LineEdit.new()
+	_callsign_edit.name = "MobileInviteCallsignInput"
+	_callsign_edit.placeholder_text = "Callsign (for invite)"
+	_callsign_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_callsign_edit.custom_minimum_size = Vector2(0, 44)
+	inv_row.add_child(_callsign_edit)
+
+	_invite_http = HTTPRequest.new()
+	_invite_http.name = "MobileInviteHttp"
+	_invite_http.timeout = 8.0
+	_invite_http.request_completed.connect(_on_invite_redeem_completed)
+	add_child(_invite_http)
+
 	_connect_status = Label.new()
-	_connect_status.text = "Enter ZeroTier server URL & token, then tap CONNECT."
+	_connect_status.text = "Enter ZeroTier server URL & token (or redeem an invite code), then tap CONNECT."
 	_connect_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_connect_status.add_theme_font_size_override("font_size", 11)
 	_connect_status.add_theme_color_override("font_color", Color("b8d7ee"))
 	cv.add_child(_connect_status)
 
-	var crow := HBoxContainer.new()
-	crow.add_theme_constant_override("separation", 6)
+	var crow := HFlowContainer.new()
+	crow.add_theme_constant_override("h_separation", 6)
+	crow.add_theme_constant_override("v_separation", 6)
 	cv.add_child(crow)
-	var go_btn := _mk_touch_btn("CONNECT PU", Color("62f5a8"), Vector2(110, 44))
+	var go_btn := _mk_touch_btn("CONNECT PU", Color("62f5a8"), Vector2(116, 44))
 	go_btn.name = "ConnectPuButton"
-	go_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	go_btn.pressed.connect(func() -> void:
 		var u := _url_edit.text.strip_edges().trim_suffix("/")
 		var t := _tok_edit.text.strip_edges()
@@ -534,7 +609,11 @@ func _build_ui() -> void:
 		connect_requested.emit(u, t, s if not s.is_empty() else "hesper_01")
 	)
 	crow.add_child(go_btn)
-	var disc_btn := _mk_touch_btn("DISCONNECT", Color("ffb275"), Vector2(96, 44))
+	_redeem_invite_btn = _mk_touch_btn("REDEEM INVITE", Color("8de4dd"), Vector2(124, 44))
+	_redeem_invite_btn.name = "RedeemInviteButton"
+	_redeem_invite_btn.pressed.connect(_on_redeem_invite_pressed)
+	crow.add_child(_redeem_invite_btn)
+	var disc_btn := _mk_touch_btn("DISCONNECT", Color("ffb275"), Vector2(100, 44))
 	disc_btn.name = "DisconnectPuButton"
 	disc_btn.pressed.connect(func() -> void:
 		disconnect_requested.emit()
@@ -667,6 +746,73 @@ func _selected_deposit() -> String:
 	return str(_deposit_select.get_selected_metadata())
 
 
+func _selected_extract_kg() -> float:
+	var raw := _extract_qty_edit.text.strip_edges() if _extract_qty_edit != null else "60"
+	var val := float(raw) if raw.is_valid_float() or raw.is_valid_int() else 60.0
+	return clampf(val, 10.0, 2000.0)
+
+
+func _sync_extract_button_label() -> void:
+	if _extract_btn != null:
+		_extract_btn.text = "Extract %.0f kg" % _selected_extract_kg()
+
+
+func _on_redeem_invite_pressed() -> void:
+	var u := _url_edit.text.strip_edges().trim_suffix("/")
+	var code := _invite_edit.text.strip_edges() if _invite_edit != null else ""
+	var callsign := _callsign_edit.text.strip_edges() if _callsign_edit != null else ""
+	if u.is_empty():
+		set_status_text("Enter server URL before redeeming an invite.", true)
+		return
+	if code.is_empty():
+		set_status_text("Enter an invite code to redeem.", true)
+		return
+	if callsign.is_empty():
+		callsign = "Mobile Pilot"
+	_invite_pending_url = u
+	if _redeem_invite_btn != null:
+		_redeem_invite_btn.disabled = true
+	set_status_text("Redeeming invite code...", false)
+	var headers := PackedStringArray(["Content-Type: application/json"])
+	var payload := JSON.stringify({"invite_code": code, "display_name": callsign})
+	var err := _invite_http.request("%s/api/v2/auth/redeem-invite" % u, headers, HTTPClient.METHOD_POST, payload)
+	if err != OK:
+		if _redeem_invite_btn != null:
+			_redeem_invite_btn.disabled = false
+		set_status_text("Invite request failed to start (code %d)." % err, true)
+
+
+func _on_invite_redeem_completed(result: int, response_code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
+	if _redeem_invite_btn != null:
+		_redeem_invite_btn.disabled = false
+	if result != HTTPRequest.RESULT_SUCCESS:
+		set_status_text("Invite redemption failed: network error (%d)." % result, true)
+		return
+	var parsed: Variant = JSON.parse_string(body.get_string_from_utf8())
+	var d: Dictionary = parsed if parsed is Dictionary else {}
+	if response_code != 200 or not bool(d.get("ok", false)):
+		var msg := str(d.get("reason", d.get("error", "HTTP %d" % response_code)))
+		set_status_text("Invite rejected: %s" % msg, true)
+		return
+	var new_tok := str(d.get("token", "")).strip_edges()
+	if new_tok.is_empty():
+		set_status_text("Invite response missing account token.", true)
+		return
+	var granted_ship := str(d.get("ship_id", "") if d.get("ship_id") != null else "").strip_edges()
+	var ship_use := granted_ship if not granted_ship.is_empty() else _ship_edit.text.strip_edges()
+	if ship_use.is_empty():
+		ship_use = "hesper_01"
+	var u := _invite_pending_url if not _invite_pending_url.is_empty() else _url_edit.text.strip_edges().trim_suffix("/")
+	_tok_edit.text = new_tok
+	_ship_edit.text = ship_use
+	if _invite_edit != null:
+		_invite_edit.text = ""
+	save_mobile_config(u, new_tok, ship_use)
+	set_status_text("Invite redeemed as %s — connecting..." % str(d.get("display_name", "Pilot")), false)
+	show_connect_screen(false)
+	connect_requested.emit(u, new_tok, ship_use)
+
+
 func _update_mining() -> void:
 	var selected := _selected_deposit()
 	var data: Dictionary = _pu_client.latest_mining if _pu_client != null and _pu_client.active else {}
@@ -689,10 +835,16 @@ func _update_mining() -> void:
 			_deposit_select.select(ids.find(selected))
 		selected = _selected_deposit()
 	var deposit: Dictionary = deposits[_deposit_select.selected] if not selected.is_empty() else {}
+	var linked: bool = _pu_client != null and _pu_client.active and not deposit.is_empty()
 	var ready: bool = _pu_client != null and _pu_client.is_ws_subscribed() and not deposit.is_empty()
 	_deposit_select.disabled = deposits.is_empty()
 	_prospect_btn.disabled = not ready or not bool(deposit.get("prospect_ready", false))
 	_extract_btn.disabled = not ready or not bool(deposit.get("extract_ready", false))
+	if _fly_deposit_btn != null:
+		_fly_deposit_btn.disabled = not linked
+	if _skip_deposit_btn != null:
+		_skip_deposit_btn.disabled = not linked
+	_sync_extract_button_label()
 	_mining_detail.text = "No deposits in the current mining survey." if deposit.is_empty() else (
 		"%s  |  %.0f m  |  %.1f m/s relative\n%s" % [
 			str(deposit.get("name", selected)), float(deposit.get("range_m", 0.0)),
