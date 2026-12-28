@@ -408,6 +408,11 @@ class PersistentApiGateway:
             px_m = fn_pax_sum(ship_id)
             if px_m:
                 sn["passenger_summary"] = px_m
+        fn_pb_sum = getattr(self.runtime, "_phase_b_ship_summary_fn", None)
+        if fn_pb_sum is not None:
+            pb_m = fn_pb_sum(ship_id)
+            if pb_m:
+                sn["phase_b_summary"] = pb_m
         sn["pilot_summary"] = self._build_pilot_summary(ship_id, sn)
         return sn
 
@@ -828,6 +833,7 @@ class PersistentApiGateway:
             "pu_crew_maintenance": True,
             "pu_company_logistics": True,
             "pu_passenger_services": True,
+            "pu_fleet_ops_phase_b": True,
             "allowed_rates": [int(rn) for rn, rd in self.runtime.clock.allowed_rates if int(rd) == 1],
         }
 
@@ -2399,6 +2405,31 @@ class PersistentApiGateway:
                     body_pa["command_id"] = str(headers.get("idempotency-key"))
                 res_pa = fn_pa(ship_id, principal_id=principal.account_id, payload=body_pa)
                 await self._send_json(writer, 200 if res_pa.get("ok") else int(res_pa.get("http_status", 400)), res_pa)
+                return
+            if method == "GET" and sub == ["fleet-ops"]:
+                fn_fg = getattr(self.runtime, "_phase_b_ship_get_fn", None)
+                if fn_fg is None:
+                    await self._send_json(writer, 404, {"ok": False, "error": "fleet_ops_unavailable"})
+                    return
+                res_fg = fn_fg(ship_id)
+                await self._send_json(writer, 200 if res_fg.get("ok") else int(res_fg.get("http_status", 400)), res_fg)
+                return
+            if method == "POST" and sub == ["fleet-ops", "action"]:
+                if not (self.auth.can_trade_ship(principal.account_id, ship_id) or self.auth.can_command_ship(principal.account_id, ship_id)):
+                    await self._send_json(writer, 403, {"ok": False, "error": "forbidden_role", "reason": "observer_read_only"})
+                    return
+                if self.runtime.lifecycle not in ("READY", "RUNNING", "PAUSED"):
+                    await self._send_json(writer, 503, {"ok": False, "error": "universe_unavailable", "lifecycle": self.runtime.lifecycle})
+                    return
+                fn_fa = getattr(self.runtime, "_phase_b_ship_action_fn", None)
+                if fn_fa is None:
+                    await self._send_json(writer, 404, {"ok": False, "error": "fleet_ops_unavailable"})
+                    return
+                body_fa = dict(data)
+                if not body_fa.get("command_id") and headers.get("idempotency-key"):
+                    body_fa["command_id"] = str(headers.get("idempotency-key"))
+                res_fa = fn_fa(ship_id, principal_id=principal.account_id, payload=body_fa)
+                await self._send_json(writer, 200 if res_fa.get("ok") else int(res_fa.get("http_status", 400)), res_fa)
                 return
 
         # Plan approval / trajectory / actions endpoints (PU-06 integration hooks)

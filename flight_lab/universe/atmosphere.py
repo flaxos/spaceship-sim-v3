@@ -166,6 +166,41 @@ class CockpitAtmosphereFeed:
                     "level": "WARN",
                     "text": f"Provisions low (water {water_kg:.0f} kg, rations {food_kg:.0f} kg). Resupply at next berth.",
                 })
+            drive_fam = str(getattr(getattr(node, "profile", None), "family", "")).upper()
+            pel_kg = float(getattr(eng, "fusion_pellets_kg", 12.0) or 0.0)
+            if drive_fam in ("FUSION_TORCH", "EPSTEIN_TORCH") and pel_kg < 2.0:
+                out.append({
+                    "id": "co_he3_low",
+                    "officer": "ENGINEER",
+                    "level": "WARN",
+                    "text": f"D-He3 fusion pellets low ({pel_kg:.2f} kg). Refuel pellets before deep-Sol burn.",
+                })
+            rad_msv = float(getattr(eng, "radiation_dose_msv", 0.0) or 0.0)
+            if rad_msv >= 100.0:
+                out.append({
+                    "id": "co_rad_belt",
+                    "officer": "MEDIC",
+                    "level": "WARN",
+                    "text": f"Crew radiation dose at {rad_msv:.0f} mSv. Run anti-rad treatment or clear planetary belt.",
+                })
+            sfat = float(getattr(eng, "structural_fatigue", 0.0) or 0.0)
+            if sfat >= 0.45:
+                out.append({
+                    "id": "co_struct_fatigue",
+                    "officer": "ENGINEER",
+                    "level": "WARN",
+                    "text": f"High-G airframe fatigue at {sfat * 100.0:.0f}%. Schedule hull or drive overhaul.",
+                })
+        crew_dir = getattr(self.world, "crew_ops", None)
+        if crew_dir is not None and hasattr(crew_dir, "crew_readiness_for_ship"):
+            cr_r = crew_dir.crew_readiness_for_ship(ship_id)
+            if int(cr_r.get("crew_shortfall", 0)) > 0:
+                out.append({
+                    "id": "co_undercrewed",
+                    "officer": "COMMAND",
+                    "level": "WARN",
+                    "text": f"Undercrewed vessel ({cr_r.get('active_crew', 1)}/{cr_r.get('min_crew', 2)} min crew). Hire relief hands at dock.",
+                })
         pax_dir = getattr(self.world, "passengers", None)
         if pax_dir is not None:
             div_m = next((m for m in pax_dir.manifests.values() if m.status == "DIVERTED"), None)

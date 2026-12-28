@@ -490,6 +490,31 @@ def _format_pu_passengers(*, ship_id: str, world: Any) -> list[str]:
     return lines
 
 
+def _format_pu_fleet_ops(*, ship_id: str, world: Any) -> list[str]:
+    if not hasattr(world, "get_ship_fleet_ops"):
+        return ["FLEET OPS: unavailable."]
+    st = world.get_ship_fleet_ops(ship_id)
+    pr = st.get("propellant") or {}
+    env = st.get("environment") or {}
+    cr = st.get("crew_readiness") or {}
+    lines = [
+        f"FLEET OPS ({ship_id}) · Berth {st.get('hull_berth_size', 'MEDIUM')} · Lab T{st.get('science_lab_tier', 0)} · "
+        f"Crew {cr.get('active_crew', 1)}/{cr.get('min_crew', 2)} ({cr.get('status', 'FULL')}) · "
+        f"He-3 {pr.get('fusion_pellets_kg', 0):.2f}/{pr.get('fusion_pellets_cap_kg', 12):.0f} kg · "
+        f"Rad {env.get('radiation_dose_msv', 0):.1f} mSv · Fatigue {env.get('structural_fatigue', 0)*100:.0f}%",
+    ]
+    for sv in (st.get("surveys") or ())[:3]:
+        lines.append(f"  [SCIENCE/{sv['status']}] {sv['survey_id']} · {sv['title']} (T{sv['required_lab_tier']} · {sv['bounty_cr']:.0f} Cr)")
+    if st.get("active_race"):
+        ar = st["active_race"]
+        lines.append(f"  [ACTIVE RACE] {ar['circuit_id']} · Gate {ar['next_gate_index']} · {ar['elapsed_s']:.1f}s")
+    for c in (st.get("circuits") or ())[:3]:
+        lines.append(f"  [CIRCUIT] {c['circuit_id']} · {c['title']} ({c['race_class']} · Entry {c['entry_fee_cr']:.0f} Cr · Gold {c['gold_payout_cr']:.0f} Cr)")
+    for e in (st.get("escorts") or ())[:3]:
+        lines.append(f"  [ESCORT/{e['status']}] {e['escort_id']} · {e['title']} ({e['reward_cr']:.0f} Cr)")
+    return lines
+
+
 def _format_pu_company(*, account_id: str, world: Any) -> list[str]:
     if not hasattr(world, "list_companies"):
         return ["COMPANY: unavailable."]
@@ -656,6 +681,53 @@ def _translate_to_pu_commands(raw_line: str) -> tuple[str, list[dict[str, Any]],
                 p_cmd["reason"] = " ".join(args[2:])
             return "pax_act", [p_cmd], None
         return "error", [], "usage: pax | pax accept|board|disembark|divert|rescue|cancel <manifest_id>"
+    if cmd in ("fleetops", "science", "race", "escort", "tender", "he3", "decon"):
+        if cmd == "fleetops" and not args:
+            return "read", [{"read_kind": "fleet_ops"}], None
+        if cmd == "he3":
+            amt = float(args[0]) if args else 4.0
+            return "fleet_ops_act", [{"action": "refuel_fusion_pellets", "amount_kg": amt}], None
+        if cmd == "decon":
+            return "fleet_ops_act", [{"action": "decontaminate_crew"}], None
+        if cmd == "tender":
+            if not args:
+                return "read", [{"read_kind": "fleet_ops"}], None
+            svc = args[0].lower()
+            p_t: dict[str, Any] = {"action": "tender_service", "service": svc}
+            if len(args) >= 2:
+                p_t["station_id"] = args[1]
+            if len(args) >= 3:
+                p_t["amount_kg"] = float(args[2])
+            return "fleet_ops_act", [p_t], None
+        if cmd == "science":
+            if not args:
+                return "read", [{"read_kind": "fleet_ops"}], None
+            sub_s = args[0].lower()
+            s_map = {"accept": "accept_survey", "sample": "collect_sample", "transmit": "transmit_data", "deliver": "deliver_sample"}
+            if sub_s in s_map and len(args) >= 2:
+                return "fleet_ops_act", [{"action": s_map[sub_s], "survey_id": args[1]}], None
+            return "error", [], "usage: science | science accept|sample|transmit|deliver <survey_id>"
+        if cmd == "race":
+            if not args:
+                return "read", [{"read_kind": "fleet_ops"}], None
+            sub_r = args[0].lower()
+            if sub_r == "enter" and len(args) >= 2:
+                return "fleet_ops_act", [{"action": "enter_race", "circuit_id": args[1]}], None
+            if sub_r == "abandon":
+                return "fleet_ops_act", [{"action": "abandon_race"}], None
+            return "error", [], "usage: race | race enter <circuit_id> | race abandon"
+        if cmd == "escort":
+            if not args:
+                return "read", [{"read_kind": "fleet_ops"}], None
+            sub_e = args[0].lower()
+            if sub_e == "accept" and len(args) >= 2:
+                return "fleet_ops_act", [{"action": "accept_escort", "escort_id": args[1]}], None
+            if sub_e == "cancel" and len(args) >= 2:
+                return "fleet_ops_act", [{"action": "cancel_escort", "escort_id": args[1]}], None
+            if sub_e == "post" and len(args) >= 2:
+                rew = float(args[2]) if len(args) >= 3 else 300.0
+                return "fleet_ops_act", [{"action": "post_escort", "dest_station_id": args[1], "reward_cr": rew}], None
+            return "error", [], "usage: escort | escort accept|cancel <escort_id> | escort post <dest_station_id> [reward_cr]"
     if cmd in ("events", "worldevents") and not args:
         return "read", [{"read_kind": "events"}], None
     if cmd in ("events", "worldevents") and args:
@@ -1204,6 +1276,8 @@ def execute_pu_shipos_line(
             return {"ok": True, "http_status": 200, "mode": "read", "lines": _format_pu_company(account_id=principal_id, world=world)}
         if rk == "passengers":
             return {"ok": True, "http_status": 200, "mode": "read", "lines": _format_pu_passengers(ship_id=ship_id, world=world)}
+        if rk == "fleet_ops":
+            return {"ok": True, "http_status": 200, "mode": "read", "lines": _format_pu_fleet_ops(ship_id=ship_id, world=world)}
         if rk == "c2":
             return {"ok": True, "http_status": 200, "mode": "read", "lines": _format_pu_c2(ship_id=ship_id, account_id=principal_id, world=world)}
         if rk == "tether":
@@ -1340,6 +1414,17 @@ def execute_pu_shipos_line(
             return {"ok": False, "http_status": int(res.get("http_status", 400)), "reason": str(res.get("reason", "pax_denied")), "lines": [f"DENIED ({p.get('action')}): {res.get('reason')}"]}
         m = res.get("manifest") or {}
         return {"ok": True, "http_status": 200, "mode": "exec", "result": res, "lines": [f"PASSENGERS {str(p.get('action')).upper()} [{m.get('manifest_id')}]: {m.get('status')} ({m.get('pax_count')} pax)"]}
+
+    if mode == "fleet_ops_act":
+        if not (world.auth.can_trade_ship(principal_id, ship_id) or world.auth.can_command_ship(principal_id, ship_id)):
+            return {"ok": False, "http_status": 403, "error": "forbidden_role", "reason": "observer_read_only", "lines": ["DENIED: observer is read-only."]}
+        p = dict(cmds[0])
+        if command_id:
+            p["command_id"] = command_id
+        res = world.ship_fleet_ops_action(ship_id, principal_id=principal_id, payload=p)
+        if not res.get("ok"):
+            return {"ok": False, "http_status": int(res.get("http_status", 400)), "reason": str(res.get("reason", "fleet_ops_denied")), "lines": [f"DENIED ({p.get('action')}): {res.get('reason')}"]}
+        return {"ok": True, "http_status": 200, "mode": "exec", "result": res, "lines": [f"FLEET OPS {str(p.get('action')).upper()}: OK"]}
 
     if mode == "crew_ops":
         if not world.auth.can_command_ship(principal_id, ship_id):

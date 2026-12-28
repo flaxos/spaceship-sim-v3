@@ -44,6 +44,7 @@ var latest_crew_ops: Dictionary = {}
 var latest_crew_pool: Dictionary = {}
 var latest_companies: Array = []
 var latest_passengers: Dictionary = {}
+var latest_fleet_ops: Dictionary = {}
 var market_by_id: Dictionary = {}
 var latest_station_stock: Dictionary = {}
 var station_services_by_id: Dictionary = {}
@@ -94,6 +95,7 @@ var _crew_ops_http: HTTPRequest
 var _crew_pool_http: HTTPRequest
 var _companies_http: HTTPRequest
 var _passengers_http: HTTPRequest
+var _fleet_ops_http: HTTPRequest
 var _market_http: HTTPRequest
 var _logistics_http: HTTPRequest
 var _ships_http: HTTPRequest
@@ -127,6 +129,7 @@ var _crew_ops_in_flight := false
 var _crew_pool_in_flight_sid := ""
 var _companies_in_flight := false
 var _passengers_in_flight := false
+var _fleet_ops_in_flight := false
 var _market_in_flight_sid := ""
 var _logistics_in_flight := false
 var _cat_loading := false
@@ -290,6 +293,11 @@ func _ready() -> void:
 	_passengers_http.request_completed.connect(_on_passengers_completed)
 	add_child(_passengers_http)
 
+	_fleet_ops_http = HTTPRequest.new()
+	_fleet_ops_http.timeout = 5.0
+	_fleet_ops_http.request_completed.connect(_on_fleet_ops_completed)
+	add_child(_fleet_ops_http)
+
 	_market_http = HTTPRequest.new()
 	_market_http.timeout = 5.0
 	_market_http.request_completed.connect(_on_market_completed)
@@ -342,6 +350,7 @@ func connect_to_server(url: String, token: String, ship: String = "hesper_01", a
 	latest_crew_pool = {}
 	latest_companies = []
 	latest_passengers = {}
+	latest_fleet_ops = {}
 	latest_cargo = {}
 	_clear_mining()
 	latest_contracts = []
@@ -430,6 +439,9 @@ func connect_to_server(url: String, token: String, ship: String = "hesper_01", a
 	if _passengers_http != null:
 		_passengers_http.cancel_request()
 	_passengers_in_flight = false
+	if _fleet_ops_http != null:
+		_fleet_ops_http.cancel_request()
+	_fleet_ops_in_flight = false
 	status_message.emit("Connecting to %s (%s)..." % [server_url, ship_id], false)
 	_open_ws()
 	_start_poll_cycle()
@@ -557,6 +569,9 @@ func disconnect_from_server() -> void:
 	if _passengers_http != null:
 		_passengers_http.cancel_request()
 	_passengers_in_flight = false
+	if _fleet_ops_http != null:
+		_fleet_ops_http.cancel_request()
+	_fleet_ops_in_flight = false
 	_cat_loading = false
 	_svc_in_flight_sid = ""
 	connection_changed.emit(false, "DISCONNECTED")
@@ -953,6 +968,8 @@ func _on_poll_completed(result: int, response_code: int, _headers: PackedStringA
 				fetch_companies()
 			if latest_passengers.is_empty() or (_poll_cycle_count % 3) == 0:
 				fetch_passengers()
+			if latest_fleet_ops.is_empty() or (_poll_cycle_count % 3) == 0:
+				fetch_fleet_ops()
 			if not dock_st.is_empty():
 				_poll_stage = 3
 				var err := _poll_http.request(
@@ -1168,6 +1185,7 @@ func _emit_combined_snapshot() -> void:
 		"crew_maintenance_summary": latest_raw_state.get("crew_maintenance_summary", {}),
 		"company_summary": latest_raw_state.get("company_summary", {}),
 		"passenger_summary": latest_raw_state.get("passenger_summary", {}),
+		"phase_b_summary": latest_raw_state.get("phase_b_summary", {}),
 		"cargo": latest_cargo,
 		"cargo_mass_kg": float(cargo_sum.get("cargo_mass_kg", latest_cargo.get("cargo_mass_kg", 0.0))),
 		"cargo_cap_kg": float(cargo_sum.get("cargo_cap_kg", latest_cargo.get("cargo_cap_kg", 2000.0))),
@@ -1191,6 +1209,7 @@ func _emit_combined_snapshot() -> void:
 		"crew_pool": latest_crew_pool,
 		"companies": latest_companies,
 		"passengers": latest_passengers,
+		"fleet_ops": latest_fleet_ops,
 		"logistics": latest_logistics,
 		"inspected_station_market": market_by_id.get(insp_st, {}),
 		"market_by_id": market_by_id,
@@ -2509,6 +2528,29 @@ func _on_passengers_completed(result: int, response_code: int, _headers: PackedS
 		_emit_combined_snapshot()
 
 
+func fetch_fleet_ops() -> void:
+	if not active or _fleet_ops_http == null or _auth_blocked or _fleet_ops_in_flight or ship_id.is_empty():
+		return
+	_fleet_ops_in_flight = true
+	var err := _fleet_ops_http.request(
+		"%s/api/v2/ships/%s/fleet-ops" % [server_url, ship_id.uri_encode()],
+		_auth_headers(false, false),
+		HTTPClient.METHOD_GET
+	)
+	if err != OK:
+		_fleet_ops_in_flight = false
+
+
+func _on_fleet_ops_completed(result: int, response_code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
+	_fleet_ops_in_flight = false
+	if not active or result != HTTPRequest.RESULT_SUCCESS or response_code != 200:
+		return
+	var parsed: Variant = JSON.parse_string(body.get_string_from_utf8())
+	if parsed is Dictionary and bool((parsed as Dictionary).get("ok", false)):
+		latest_fleet_ops = parsed as Dictionary
+		_emit_combined_snapshot()
+
+
 func start_story_arc(arc_id: String) -> void:
 	var aid := arc_id.strip_edges()
 	if aid.is_empty():
@@ -2858,6 +2900,21 @@ func passenger_action(payload: Dictionary) -> void:
 		HTTPClient.METHOD_POST,
 		JSON.stringify(body_d),
 		"Updating passenger manifest..."
+	)
+
+
+func fleet_ops_action(payload: Dictionary) -> void:
+	var body_d := payload.duplicate(true)
+	var act := str(body_d.get("action", "accept_survey")).strip_edges().to_lower()
+	if not body_d.has("command_id"):
+		body_d["command_id"] = "godot-fops-%s-%d" % [act, Time.get_ticks_usec()]
+	_enqueue_action(
+		"fops_" + act,
+		"%s/api/v2/ships/%s/fleet-ops/action" % [server_url, ship_id],
+		false,
+		HTTPClient.METHOD_POST,
+		JSON.stringify(body_d),
+		"Updating fleet operations..."
 	)
 
 
@@ -3803,6 +3860,11 @@ func _on_action_completed(result: int, response_code: int, _headers: PackedStrin
 				fetch_passengers()
 				fetch_atmosphere()
 				fetch_companies()
+				fetch_trade_data(inspected_station_id)
+			if kind.begins_with("fops_"):
+				fetch_fleet_ops()
+				fetch_crew_ops()
+				fetch_atmosphere()
 				fetch_trade_data(inspected_station_id)
 			if kind == "wallet_transfer":
 				fetch_career()

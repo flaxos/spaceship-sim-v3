@@ -16,6 +16,7 @@ signal station_service_requested(service: String)
 signal crew_ops_action_requested(payload: Dictionary)
 signal company_action_requested(payload: Dictionary)
 signal passenger_action_requested(payload: Dictionary)
+signal fleet_ops_action_requested(payload: Dictionary)
 signal clock_rate_requested(rate: int)
 signal recovery_preview_requested(mode: String)
 signal recovery_commit_requested
@@ -210,6 +211,14 @@ var _wallet_send_btn: Button
 var _receipts_lbl: Label
 var _company_lbl: Label
 var _pax_lbl: Label
+var _fleet_ops_lbl: Label
+var _fleet_ops_row: HFlowContainer
+var _fleet_ops_opt: OptionButton
+var _fleet_ops_primary_btn: Button
+var _refuel_he3_btn: Button
+var _tender_refuel_btn: Button
+var _fleet_ops_items: Array[Dictionary] = []
+var _fleet_ops_sig := ""
 var _charter_mode_opt: OptionButton
 var _charter_start_btn: Button
 var _charter_stop_btn: Button
@@ -2922,6 +2931,54 @@ func _ready() -> void:
 			})
 	)
 	_pax_ops_row.add_child(_pax_divert_btn)
+	_fleet_ops_lbl = Label.new()
+	_fleet_ops_lbl.name = "PuFleetOpsSummaryLabel"
+	_fleet_ops_lbl.text = "FLEET ROLES · Berth Medium · He-3 12.0 kg · Rad 0 mSv · Crew Ready"
+	_fleet_ops_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_fleet_ops_lbl.add_theme_color_override("font_color", Color("8de4dd"))
+	_market_group.add_child(_fleet_ops_lbl)
+
+	_fleet_ops_row = HFlowContainer.new()
+	_fleet_ops_row.name = "PuFleetOpsRow"
+	_fleet_ops_row.add_theme_constant_override("h_separation", 6)
+	_fleet_ops_row.add_theme_constant_override("v_separation", 4)
+	_fleet_ops_opt = OptionButton.new()
+	_fleet_ops_opt.name = "PuFleetOpsSelect"
+	_fleet_ops_opt.custom_minimum_size = Vector2(210, 32)
+	_fleet_ops_opt.clip_text = true
+	_fleet_ops_opt.item_selected.connect(func(_idx: int) -> void: _sync_fleet_ops_buttons())
+	_fleet_ops_row.add_child(_fleet_ops_opt)
+	_fleet_ops_primary_btn = Button.new()
+	_fleet_ops_primary_btn.name = "PuFleetOpsPrimaryBtn"
+	_fleet_ops_primary_btn.text = "RUN ROLE OP"
+	_fleet_ops_primary_btn.add_theme_color_override("font_color", Color("62f5a8"))
+	_fleet_ops_primary_btn.disabled = true
+	_fleet_ops_primary_btn.pressed.connect(func() -> void:
+		var idx := _fleet_ops_opt.selected if _fleet_ops_opt != null else -1
+		if idx >= 0 and idx < _fleet_ops_items.size():
+			var pay: Variant = _fleet_ops_items[idx].get("payload", {})
+			if pay is Dictionary and not (pay as Dictionary).is_empty():
+				fleet_ops_action_requested.emit(pay)
+	)
+	_fleet_ops_row.add_child(_fleet_ops_primary_btn)
+	_refuel_he3_btn = Button.new()
+	_refuel_he3_btn.name = "PuRefuelHe3Btn"
+	_refuel_he3_btn.text = "REFUEL HE-3"
+	_refuel_he3_btn.pressed.connect(func() -> void:
+		fleet_ops_action_requested.emit({"action": "refuel_fusion_pellets", "amount_kg": 4.0})
+	)
+	_fleet_ops_row.add_child(_refuel_he3_btn)
+	_tender_refuel_btn = Button.new()
+	_tender_refuel_btn.name = "PuTenderRefuelBtn"
+	_tender_refuel_btn.text = "TENDER REFUEL"
+	_tender_refuel_btn.disabled = true
+	_tender_refuel_btn.pressed.connect(func() -> void:
+		var fo_d: Dictionary = _state.get("fleet_ops", {}) if _state.get("fleet_ops") is Dictionary else {}
+		var ts_d: Dictionary = fo_d.get("tender_ready_station", {}) if fo_d.get("tender_ready_station") is Dictionary else {}
+		fleet_ops_action_requested.emit({"action": "tender_service", "service": "refuel_main", "station_id": str(ts_d.get("station_id", "")), "amount_kg": 250.0})
+	)
+	_fleet_ops_row.add_child(_tender_refuel_btn)
+	_market_group.add_child(_fleet_ops_row)
 	_pax_cancel_btn = Button.new()
 	_pax_cancel_btn.name = "PuPassengerCancelBtn"
 	_pax_cancel_btn.text = "CANCEL PAX"
@@ -3367,6 +3424,7 @@ func enable_mobile_decks() -> void:
 		_mobile_vitals, _dock_lbl, _station_projects_lbl, _refuel_btn.get_parent(), _drive_refit_opt.get_parent(),
 		_loadout_refit_opt.get_parent(), _buy_hull_opt.get_parent(), _shipyard_toggle_btn, _shipyard_visual_box,
 		_crew_maint_lbl, _crew_practice_opt.get_parent(), _crew_roster_row,
+		_fleet_ops_lbl, _fleet_ops_row,
 		_drydock_standing_lbl, _hangar_lbl, _refinery_progress_wrap,
 		_hangar_comm_opt.get_parent(), _refinery_recipe_opt.get_parent(),
 	])
@@ -5118,6 +5176,7 @@ func _refresh_trade_controls() -> void:
 		else:
 			_pax_lbl.text = "PASSENGERS · 0/4 Berths · Scheduled rotations ready"
 	_refresh_passenger_controls()
+	_refresh_fleet_ops_controls()
 
 	var aev_v: Variant = _state.get("ambient_events", {})
 	if _ambient_events_lbl != null:
@@ -6177,6 +6236,114 @@ func _sync_pax_action_buttons() -> void:
 		_pax_divert_btn.visible = bool(it.get("can_divert", false))
 	if _pax_cancel_btn != null:
 		_pax_cancel_btn.visible = bool(it.get("can_cancel", false))
+
+
+func _refresh_fleet_ops_controls() -> void:
+	var fo_v: Variant = _state.get("fleet_ops", {})
+	var fo: Dictionary = fo_v if fo_v is Dictionary else {}
+	var pb_v: Variant = _state.get("phase_b_summary", {})
+	var pb: Dictionary = pb_v if pb_v is Dictionary else {}
+	if _fleet_ops_lbl != null:
+		if not fo.is_empty() and bool(fo.get("ok", false)):
+			var pr: Dictionary = fo.get("propellant", {}) if fo.get("propellant") is Dictionary else {}
+			var env: Dictionary = fo.get("environment", {}) if fo.get("environment") is Dictionary else {}
+			var cr: Dictionary = fo.get("crew_readiness", {}) if fo.get("crew_readiness") is Dictionary else {}
+			var t_st: Variant = fo.get("tender_ready_station")
+			var t_txt := (" · Tender @ %s" % _pretty_station(str((t_st as Dictionary).get("station_id", "")))) if t_st is Dictionary else ""
+			_fleet_ops_lbl.text = "FLEET ROLES · Berth %s · Lab T%d · Crew %d/%d · He-3 %.1f kg · Rad %.0f mSv · Fatigue %.0f%%%s" % [
+				_humanize_token(str(fo.get("hull_berth_size", "MEDIUM"))),
+				int(fo.get("science_lab_tier", 0)),
+				int(cr.get("active_crew", 1)),
+				int(cr.get("min_crew", 2)),
+				float(pr.get("fusion_pellets_kg", 12.0)),
+				float(env.get("radiation_dose_msv", 0.0)),
+				100.0 * float(env.get("structural_fatigue", 0.0)),
+				t_txt,
+			]
+		elif not pb.is_empty():
+			_fleet_ops_lbl.text = "FLEET ROLES · Berth %s · Crew Shortfall %d · He-3 %.1f kg · Rad %.0f mSv" % [
+				_humanize_token(str(pb.get("hull_berth_size", "MEDIUM"))),
+				int(pb.get("crew_shortfall", 0)),
+				float(pb.get("fusion_pellets_kg", 12.0)),
+				float(pb.get("radiation_dose_msv", 0.0)),
+			]
+	if _tender_refuel_btn != null:
+		_tender_refuel_btn.disabled = not (fo.get("tender_ready_station") is Dictionary)
+	if _fleet_ops_opt == null:
+		return
+	var cur_sid := str(_state.get("ship_id", ""))
+	var lab_t := int(fo.get("science_lab_tier", 0))
+	var items: Array[Dictionary] = []
+	var sig_p: PackedStringArray = []
+	for svv in Array(fo.get("surveys", [])):
+		if svv is Dictionary:
+			var sv: Dictionary = svv
+			var sid_s := str(sv.get("survey_id", ""))
+			var st := str(sv.get("status", "OFFERED")).to_upper()
+			var req_t := int(sv.get("required_lab_tier", 0))
+			var act_lbl := "ACCEPT SURVEY"
+			var pay: Dictionary = {}
+			if st == "OFFERED" and lab_t >= req_t:
+				pay = {"action": "accept_survey", "survey_id": sid_s}
+			elif st == "OFFERED":
+				act_lbl = "NEED LAB T%d" % req_t
+			elif st == "ACTIVE" and str(sv.get("assigned_ship_id", "")) == cur_sid:
+				act_lbl = "COLLECT SAMPLE"
+				pay = {"action": "collect_sample", "survey_id": sid_s}
+			elif st == "SAMPLED" and str(sv.get("assigned_ship_id", "")) == cur_sid:
+				act_lbl = "DELIVER SAMPLE"
+				pay = {"action": "deliver_sample", "survey_id": sid_s}
+			items.push_back({"label": "[SCI/%s] %s (+%.0f Cr)" % [st, str(sv.get("title", "")), float(sv.get("bounty_cr", 0.0))], "btn": act_lbl, "payload": pay})
+			sig_p.push_back("SV:%s:%s:%d" % [sid_s, st, lab_t])
+	var ar_v: Variant = fo.get("active_race")
+	if ar_v is Dictionary and not (ar_v as Dictionary).is_empty():
+		var ar: Dictionary = ar_v
+		items.push_back({"label": "[RACE ACTIVE] %s · Gate %d" % [str(ar.get("circuit_id", "")), int(ar.get("next_gate_index", 0))], "btn": "ABANDON RACE", "payload": {"action": "abandon_race", "run_id": str(ar.get("run_id", ""))}})
+		sig_p.push_back("AR:%s:%d" % [str(ar.get("run_id", "")), int(ar.get("next_gate_index", 0))])
+	else:
+		for cv in Array(fo.get("circuits", [])):
+			if cv is Dictionary:
+				var c: Dictionary = cv
+				var cid := str(c.get("circuit_id", ""))
+				items.push_back({"label": "[RACE] %s (Gold +%.0f Cr)" % [str(c.get("title", "")), float(c.get("gold_payout_cr", 0.0))], "btn": "ENTER RACE", "payload": {"action": "enter_race", "circuit_id": cid}})
+				sig_p.push_back("RC:%s" % cid)
+	for evv in Array(fo.get("escorts", [])):
+		if evv is Dictionary:
+			var e: Dictionary = evv
+			var eid := str(e.get("escort_id", ""))
+			var st_e := str(e.get("status", "OFFERED")).to_upper()
+			var pay_e: Dictionary = {"action": "accept_escort", "escort_id": eid} if (st_e == "OFFERED" and str(e.get("convoy_ship_id", "")) != cur_sid) else {}
+			items.push_back({"label": "[ESCORT/%s] %s (+%.0f Cr)" % [st_e, str(e.get("title", "")), float(e.get("reward_cr", 0.0))], "btn": "ACCEPT ESCORT" if not pay_e.is_empty() else st_e, "payload": pay_e})
+			sig_p.push_back("ES:%s:%s" % [eid, st_e])
+	var new_sig := "|".join(sig_p)
+	if new_sig != _fleet_ops_sig:
+		var prev_i := _fleet_ops_opt.selected
+		_fleet_ops_sig = new_sig
+		_fleet_ops_items = items
+		_fleet_ops_opt.clear()
+		if items.is_empty():
+			_fleet_ops_opt.add_item("Connect to view science, racing & escort ops...", 0)
+		else:
+			for i in range(items.size()):
+				_fleet_ops_opt.add_item(str(items[i].get("label", "")), i)
+			_fleet_ops_opt.select(clampi(prev_i, 0, items.size() - 1))
+	else:
+		_fleet_ops_items = items
+	_sync_fleet_ops_buttons()
+
+
+func _sync_fleet_ops_buttons() -> void:
+	if _fleet_ops_primary_btn == null or _fleet_ops_opt == null:
+		return
+	var idx := _fleet_ops_opt.selected
+	if idx < 0 or idx >= _fleet_ops_items.size():
+		_fleet_ops_primary_btn.text = "RUN ROLE OP"
+		_fleet_ops_primary_btn.disabled = true
+		return
+	var it: Dictionary = _fleet_ops_items[idx]
+	_fleet_ops_primary_btn.text = str(it.get("btn", "RUN ROLE OP"))
+	var pay: Variant = it.get("payload", {})
+	_fleet_ops_primary_btn.disabled = not (pay is Dictionary and not (pay as Dictionary).is_empty())
 
 
 func _refresh_candidate_highlights() -> void:

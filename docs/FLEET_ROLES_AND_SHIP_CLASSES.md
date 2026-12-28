@@ -1,6 +1,6 @@
 # Spaceship Sim V3 — Expanded Fleet Roles, Combat Lore & Systems Architecture (`ADR-169`)
 
-**Status:** Architectural Blueprint + Live Phase-1 Implementation (`ADR-169`)  
+**Status:** Architectural Blueprint + Live Phase-A (`ADR-169`) & Phase-B (`ADR-170`) Implementation  
 **Applies to:** Standalone Flight Lab, Persistent Universe (Living Sol), Drydock 3.0 / Visual Shipyard, Creation Suite (`CS-01`), Web Cockpit, and Native Godot / Android Companion.
 
 ---
@@ -101,13 +101,22 @@ Ships can specialize further at docked shipyards without needing a separate hull
 4. **Shipyard Role, Licensing & Fleet Economics Integration (`trade.py`, Web & Godot Shipyard):**
    - Visual Shipyard & Drydock 3.0 expose all 16 hulls and 16 loadouts with real finite build materials (`machine_parts_kg`, `repair_units`), faction standing licenses (`0..50` pts), `hab_berths`, `cabin_class`, `signature_multiplier`, `sensor_range_multiplier`, `mining_yield_multiplier`, `min_crew`, `berth_size_class`, and `lore_summary`.
 
-### Mapped Next-Stage Systems (Phased Roadmap Runway — Proposed / Not Yet Implemented)
+### Implemented in Phase B (`ADR-170` — Live in Code)
 
-| Proposed System | Affected Existing Systems | Gameplay Effect & Why It Matters |
+5. **Station Berth Size Classes & Orbital Tender Lightering (`fleet_ops_phase_b.py`, `scheduler.py`):**
+   - **Rule:** Deterministic station collar sizing (`SMALL` / `MEDIUM` / `LARGE` / `CAPITAL`, preserving Sol `catalogue_hash`) blocks `185 m` `CAPITAL` hulls (`canton_ice_hauler`, `aegis_cruiser`) from docking directly at `SMALL`/`MEDIUM`/`LARGE` outposts (`hull_exceeds_station_berth_size`).
+   - **Gameplay Impact:** Oversized vessels hold co-orbital standoff (`<= 2,500 m`, `<= 8.0 m/s`) and dispatch conserved **Orbital Tender Shuttles** (`tender_service`) to refuel reaction mass/RCS/O2/He-3 (`+15%` lightering fee) or lighter-offload cargo (`10%` fee) directly to/from station markets.
+6. **Dual-Propellant Economics (`He-3` Fusion Pellets + Water Reaction Mass) (`engineering.py`, `trade.py`):**
+   - **Rule:** `FUSION_TORCH` and `EPSTEIN_TORCH` drives consume `2 g` of `D-He3` fusion pellets (`fusion_pellets_kg`) per `1 kg` of water reaction mass burned, derating to `0.15×` emergency thermal thrust when dry (`fusion_pellets_exhausted`), refueled via conserved `refuel_fusion_pellets` consuming finite station `he3_kg` stock.
+7. **Deep-Sol Science Survey Contracts, Radiation Belts & Anomaly Labs (`fleet_ops_phase_b.py`, `crew_ops.py`, `engineering.py`):**
+   - **Rule:** Planetary radiation belts (`Jupiter` up to `36 mSv/hr`, `Saturn` up to `8.5 mSv/hr`) accumulate `radiation_dose_msv` during undocked flight (mitigated `55%` by `kepler_research` tier-2 lab shielding; treatable via `decontaminate_crew`). `ScienceSurveyContract`s gate acceptance by `science_lab_tier`, scale sampling range by `sensor_range_multiplier`, and force a tactical choice between instant **`65%`** telemetry transmission (`transmit_data`) or **`100%`** physical lab sample return (`deliver_sample`).
+8. **Slingshot Racing Circuits, 3D Orbital Gates & High-G Structural Fatigue (`fleet_ops_phase_b.py`, `engineering.py`):**
+   - **Rule:** Real 3D orbital checkpoint gates (`ceres_slingshot_sprint` Light Racing class, `ceres_open_gauntlet`, `jovian_moon_slingshot`) with escrowed prize pools, split timing, Gold/Silver/Bronze payouts, persistent leaderboard, and sustained `> 2.0 G` `structural_fatigue` cleared by hull/drive overhauls.
+9. **Capital `min_crew` Operational Readiness & Armed Convoy Escort Contracts (`crew_ops.py`, `fleet_ops_phase_b.py`):**
+   - **Rule:** Compares active healthy crew against `hull_min_crew` (`1` racer -> `10` cruiser), applying undercrewed fatigue, maintenance speed, and Watch-Officer alerts (`co_undercrewed`) until relief hands (including `MARINE` & `SCIENCE` roles) are hired; supports both NPC-posted and player-issued escrowed **Convoy Escort Contracts** tracking real `<= 15 km` formation proximity until convoy arrival.
+
+### Remaining Deferred Item (Pending Toolchain / Disk Headroom)
+
+| Deferred Item | Affected Systems | Reason Deferred |
 | --- | --- | --- |
-| **1. Station Berth Size Classes & Orbital Tender Shuttles** (`SMALL` / `MEDIUM` / `LARGE` / `CAPITAL`) | `catalogue.py`, `scheduler.py`, `trade.py`, `company.py` | Prevents `185 m` `canton_ice_hauler` and `aegis_cruiser` from squeezing into tiny outpost collars (`SMALL` berths); forces large ships to anchor in co-orbital standoff and transfer cargo/passengers/fuel via company tugs or station lighters! |
-| **2. Deep-Sol Science Survey Contracts, Radiation Belts & Anomaly Labs** | `mining.py`, `comms.py`, `ephemeris.py`, `crew_ops.py` | Gives `kepler_research` & `horizon_scout` dedicated income: orbital spectroscopy & core-sample analysis inside Jovian radiation belts (causing real crew medical/radiation draw!), choosing between light-delay radio transmission (`comms.py`) or higher-paying physical sample return. |
-| **3. Slingshot Racing Gates, Time-Trial Ladders & High-G Structural Fatigue** | `ephemeris.py`, `engineering.py`, `crew_ops.py`, `company.py` | Gives `zephyr_racer` dedicated gameplay: multi-moon slingshot checkpoint circuits around Ceres/Jupiter/Saturn, class-limited time trials with escrowed prize pools, sponsor payouts, and high-G airframe/drive fatigue requiring post-race overhauls. |
-| **4. Capital Minimum-Crew Enforcement, Marine Security & Ransom/Escort Contracts** | `crew_ops.py`, `company.py`, `passengers.py`, `comms.py` | Scales daily payroll and required watch slots by `min_crew` (`1` on `zephyr_racer` vs `6` on `halberd_destroyer` / `10` on `aegis_cruiser`); links `helios_yacht` VIP charters and `canton_ice_hauler` ice convoys to player-issued and NPC-posted **Convoy Escort Contracts**! |
-| **5. Dedicated 1:1 Blender HD `.glb` Meshes for Extended Hulls** | `tools/assets_hd/`, `cockpit/assets/models/` | Currently the 10 new hulls reuse the 6 validated 1:1 PBR `.glb` meshes via `visual_model` with exact manifest dimensions (`ScaleRegistry`). Dedicated sculpted `.glb` hulls for Ice Hauler, Stealth Frigate, Research Vessel, Racer, Liners, Destroyer, and Cruiser can be added cleanly once disk headroom permits. |
-| **6. Dual-Propellant Economics (`He-3` Fusion Pellets + Water Reaction Mass)** | `propulsion.py`, `trade.py`, `supply_network.py` | Separates cheap bulk water reaction mass (mined by `canton_ice_hauler`) from scarce outer-Sol `he3_kg` fusion pellets (mined/refined at Uranus/Saturn/Jupiter), creating strategic interplanetary fuel supply lines across all 9 Sol regions. |
+| **Dedicated 1:1 Blender HD `.glb` Meshes for Extended Hulls** | `tools/assets_hd/`, `cockpit/assets/models/` | Requires Blender 4.2 LTS (`bpy`) installation and disk headroom (`/` currently `< 4 GiB` free). All 10 extended hulls resolve cleanly onto the 6 validated 1:1 PBR `.glb` meshes via `visual_model` with exact `ScaleRegistry` physical extents. |

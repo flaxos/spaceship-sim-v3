@@ -290,6 +290,7 @@ SERVICE_PRICES_MINOR: dict[str, tuple[str, int]] = {
     "refuel_main": ("main_fuel_kg", 200),
     "refuel_rcs": ("rcs_fuel_kg", 300),
     "resupply_o2": ("o2_kg", 160),
+    "refuel_fusion_pellets": ("he3_kg", 2_200),
     "repair_hull": ("repair_units", 4_000),
 }
 
@@ -5201,6 +5202,7 @@ class PhysicalTradeEngine:
             "halted_recipes": halted_recipes,
             "halted_services": halted_services,
             "service_availability": service_availability,
+            "fusion_pellets_availability": _svc_entry("he3_kg", 100, "No D-He3 fusion pellets stocked at this depot"),
             "recipes": recipes_out,
             "reserves": reserves_out,
             "upcoming_projects": upcoming,
@@ -5544,8 +5546,13 @@ class PhysicalTradeEngine:
         st_wid = f"wallet_station_{sid}"
         self.ensure_wallet(st_wid)
 
-        if service in ("refuel_main", "refuel_rcs", "resupply_o2"):
-            defaults = {"refuel_main": (150.0, "main_fuel_kg"), "refuel_rcs": (40.0, "rcs_fuel_kg"), "resupply_o2": (20.0, "o2_kg")}
+        if service in ("refuel_main", "refuel_rcs", "resupply_o2", "refuel_fusion_pellets"):
+            defaults = {
+                "refuel_main": (150.0, "main_fuel_kg"),
+                "refuel_rcs": (40.0, "rcs_fuel_kg"),
+                "resupply_o2": (20.0, "o2_kg"),
+                "refuel_fusion_pellets": (4.0, "he3_kg"),
+            }
             def_amt, comm = defaults[service]
             req_kg = _parse_pos(request.get("amount_kg"), def_amt)
             if req_kg is None:
@@ -5554,6 +5561,10 @@ class PhysicalTradeEngine:
                 cur_kg, cap_kg, oos_err = node.engineering.main_fuel_kg, node.engineering.main_fuel_cap_kg, "station_out_of_fuel"
             elif service == "refuel_rcs":
                 cur_kg, cap_kg, oos_err = node.engineering.rcs_fuel_kg, node.engineering.rcs_fuel_cap_kg, "station_out_of_rcs"
+            elif service == "refuel_fusion_pellets":
+                cur_kg = float(getattr(node.engineering, "fusion_pellets_kg", 12.0))
+                cap_kg = float(getattr(node.engineering, "fusion_pellets_cap_kg", 12.0))
+                oos_err = "station_out_of_he3"
             else:
                 cur_kg, cap_kg, oos_err = node.engineering.o2_kg, node.engineering.o2_cap_kg, "station_out_of_o2"
 
@@ -5589,6 +5600,10 @@ class PhysicalTradeEngine:
                 node.engineering.rcs_fuel_kg = round(cur_kg + transfer_kg, 6)
                 ship_val = round(node.engineering.rcs_fuel_kg, 4)
                 ship_key, st_key = "ship_rcs_fuel_kg", "station_rcs_fuel_kg"
+            elif service == "refuel_fusion_pellets":
+                node.engineering.fusion_pellets_kg = round(cur_kg + transfer_kg, 6)
+                ship_val = round(node.engineering.fusion_pellets_kg, 4)
+                ship_key, st_key = "ship_fusion_pellets_kg", "station_he3_kg"
             else:
                 node.engineering.o2_kg = round(cur_kg + transfer_kg, 6)
                 ship_val = round(node.engineering.o2_kg, 4)
@@ -5697,6 +5712,7 @@ class PhysicalTradeEngine:
                         actor_ship.systems.juice_active_ticks = 0
                     node.engineering.juice_timer_s = 0.0
                     node.engineering.stim_load = 0.0
+                    node.engineering.structural_fatigue = 0.0
             self._record_commodity_move(
                 movement_id=f"svc_{uuid.uuid4().hex[:10]}",
                 commodity_id="repair_units",
