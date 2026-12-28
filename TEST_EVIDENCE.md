@@ -2070,16 +2070,16 @@ Runtime and APK source `65a7c26ac68e9139391723170ea72b19918441b7`. Flax's physic
 | Signed APK export | `make android-apk ARGS='--output-dir build/release/android-civilian-tabs-65a7c26'` | **PASS.** 55,738,902 bytes, signed APK, patched manifest and packaged preload/argument checks verified. SHA-256 `ab82ac877beedf5ba84498a1ffc9e9b61ae5b4116eb42717cf9a921b36668f83`. |
 | Physical Android / human play | ARM64 hardware, OS Back, touch scrolling, airplane-mode / ZeroTier reconnect | **NOT RUN.** No Android device attached. |
 
-Current Android coverage and remaining Chrome differences:
+Current Android coverage and remaining Chrome differences (updated through Living Sol Phase 6 / `ADR-168`):
 
-| Tab | Android coverage | Remaining difference |
+| Tab | Android / Native Mobile Coverage | Remaining Chrome-Only Difference |
 | --- | --- | --- |
-| Orbital / Voyage | Local, planet-system and Sol views, map selection, pan and zoom, station/berth/arrival mode, transfer candidates and approval, live phase and ETA, route controls | Map zoom uses on-screen controls. Chrome's full session and host recovery workflow remains in the browser. |
-| Trade | Active mission card, local/all contracts, accept/load/deliver/cancel, standing jobs, native spot orders and market readout | Chrome's matching return offer can be accepted directly from its mission card. Android uses the board and native contract card. Android's native spot panel uses presets and has a more compact price readout. |
-| Mining | Live deposit selector with range and survey data, prospect and 60 kg extraction | Editable extraction quantity and one-tap asteroid rendezvous remain in Chrome. |
-| Service | Ship vitals, dock refueling and repairs, drive refit, station storage and refinery | Full engineering station controls, shipyard/loadout purchasing and range calculator, editable storage quantities, batch counts and full refinery queue remain in Chrome. |
-| Career / Events | Career opener and payoff cards, faction chapters, fleet switching and native charter controls, event and crisis summaries and authorised triggers | The full wallet transfer, receipt and crew-management tools remain in Chrome, as do the broader event management and interactive inbox views. |
-| Connect | Saved server, token and ship, explicit connect/disconnect and native stream rejoin | Invite redemption and the browser account manager remain in Chrome. |
+| Orbital / Voyage | Local, planet-system and Sol views, map selection, pan and zoom, station/berth/arrival mode, transfer candidates and approval, live phase and ETA, route controls | Map zoom uses on-screen controls; Boss-Mode Admin server wipe & host recovery UI remain in Chrome. |
+| Trade | Active mission card with 1-tap matching direct-backhaul return offers and active passenger rotations, local/all contracts, accept/load/deliver/cancel, standing jobs, interactive passenger accept/board/disembark/divert/rescue/cancel, native spot orders and market readout | Android's native spot panel uses quick-order presets and a more compact price readout. |
+| Mining | Live deposit selector with range and survey data, prospect, editable extraction quantity (`60..480 kg` presets + custom input), and 1-tap `Fly to asteroid` / `Skip rendezvous` | None for civilian belt mining. |
+| Service | Ship vitals, dock refueling and repairs, drive & Drydock loadout refit (incl. `passenger_cabins`), Shipyard hull purchasing + Sol Range Calculator, crew practice/watches/rest/treatment/relief hiring & subsystem overhauls, editable hangar transfers, and multi-batch (`x1..x8`) refinery orders + cancel | Dedicated 6-deck `/engineering` wallboard tablet view remains in Chrome/desktop `F6`. |
+| Career / Events | Career logbook, `SEND CREDITS` wallet transfers, live `RECENT RECEIPTS`, shipping company founding/ship assignment & multi-vessel routes, career opener & payoff cards, faction chapters, fleet switching & native charters, ambient event pause/resume/cadence/trigger & crisis triggers | Multi-member company directory editing, Boss-Mode Live Director (`CS-04`), and full UAT feedback inbox management remain in Chrome/desktop. |
+| Connect | Saved server, token and ship, direct single-use invite-code redemption (`POST /api/v2/auth/redeem-invite`), explicit connect/disconnect and native stream rejoin | Admin invitation issuance/revocation console remains in Chrome/CLI. |
 
 ### Android install update and package verification
 
@@ -2148,6 +2148,18 @@ Branch `antigravity/living-sol-phase-5-interactive-parity` (extending merged Pha
 | Full Phase 1–5, Atmosphere, UI, Lore-Lint, Scenario & Godot HUD regression sweep | `tools.lint_lore_copy`, `tools.audit_scenarios --strict`, `tests.test_phase1..5`, `tests.test_f02_atmosphere_and_payoff`, `tests.test_pu39_simple_vs_advanced_ui`, `tests.test_pu40_plain_english_bridge_and_mission_card`, `tests.test_g03_android_companion`, `tests.test_h01_ci_workflow`, Godot `test_g03_mobile_pu_companion_ui.gd`, `test_pu41_cockpit_parity_ui.gd` | **PASS (`32` Python tests OK in `99.2 s`, `50/50` scenarios `<= 14,911 B`, `LORE COPY LINT OK`, `PU-39` `109/274 = 39.8%`, `PU-41 528/528`, 10-tab Android HUD fits `844×390` & `915×412` with `0` overflows).** |
 | New Android APK export (`1.1.1-vc5`) | `tools/export_android_apk.py` (`MIN_FREE_BYTES = 4.00 GiB`) | **NOT RUN (disk headroom preflight).** `/` currently has `3,962 MiB` (`3.87 GiB`) free (`< 4.00 GiB` gate); `build/release/spaceship-sim-v3-1.1.0-android-arm64-vc4.apk` remains intact and untouched. |
 | Physical Android handset, AVD runtime & interactive human UAT | ARM64 handset sideload, physical touch, ZeroTier remote session, and human playtest | **NOT RUN.** Desktop headless Godot/Chrome verification does not claim physical Android or human play acceptance. |
+
+### Living Sol Phase 6 / Track I · Full Android/Native Civilian & Connect Parity, WebSocket Hardening & AsyncAPI v2 Sync (`ADR-168`)
+
+Branch `antigravity/living-sol-phase-6-android-parity-and-hardening` (extending merged Phase 5 `f299f45`).
+
+| Verification layer | Command or procedure | Observed result |
+| --- | --- | --- |
+| Automated contracts & JS hardening unit checks | `python3 -m unittest tests.test_phase6_android_parity_and_hardening.Phase6HardeningAndContractsTests -v` | **PASS · 2 tests.** Validated `docs/asyncapi_v2.json` (`2.1.0`, `/ws/v2/stream` + `/ws/v1/stream`) and `docs/openapi_v2.json`; ran Node `--check` and behavioral JS probe proving `scheduleWsReconnect()` halts on `4401`/`4403`, applies elevated jittered backoff (`8–12 s` first step) on `4429`, and `sweepStaleBusyButtons()` honors custom `data-pu-busy-timeout` deadlines. |
+| Live interactive headless Native Godot (`--mobile-ui 1`) -> Python REST & SQLite parity | `Phase6LiveGodotMobileParityTests.test_03_live_mobile_hud_invite_redeem_return_offer_wallet_events_mining_parity` (`cockpit/tests/test_phase6_android_parity_ui.gd`) | **PASS (`7.4 s` total for suite).** Headless Godot mobile HUD redeemed single-use invite code via `CONNECT` (`REDEEM INVITE` -> `acc_inv_*` + `hesper_01` grant), accepted matching direct-backhaul return freight (`250 kg Crew Rations` -> `Ceres Low Depot`) in 1 tap on `TRADE` `PuActiveMissionCard`, toggled Shipyard & Range Calculator + edited hangar qty (`250 kg`) + refinery batch (`x2`) on `SERVICE`, sent `150 Cr` to `acc_pilot2` & displayed `Crew Payment (+150 Cr)` receipt on `CAREER`, paused ambient events on `EVENTS`, and set `120 kg` extract + engaged 1-tap `Fly to asteroid` rendezvous on `MINING` — all verified against Python REST v2 & reconciled SQLite ledger (`0 SCRIPT ERROR`). |
+| Full Track F–H, Living Sol Phases 1–6, UI, Lore-Lint, Scenario & Godot HUD regression sweep | `tools.lint_lore_copy`, `tools.audit_scenarios --strict`, `tests.test_h01/h03/h04`, `tests.test_f01/f02`, `tests.test_g01..g03`, `tests.test_phase1..6`, `tests.test_pu39/pu40/pu49/pu50`, Godot `test_g03_mobile_pu_companion_ui.gd`, `test_pu41_cockpit_parity_ui.gd` | **PASS (`51` Python tests OK in `142.9 s`, `50/50` scenarios `<= 14,911 B`, `LORE COPY LINT OK`, `PU-39` `109/274 = 39.8%`, `G-03 113/113` w/ `CRISES` compact at `165 px`, `PU-41 542/542`).** |
+| New Android APK export (`1.1.1-vc5`) | `tools/export_android_apk.py` (`MIN_FREE_BYTES = 4.00 GiB`) | **NOT RUN (disk headroom preflight).** `/` currently has `3,580 MiB` (`3.50 GiB`) free (`< 4.00 GiB` gate); existing signed `build/release/spaceship-sim-v3-1.1.0-android-arm64-vc4.apk` remains intact and untouched. |
+| Physical Android handset, AVD runtime, Dual-VKB HOTAS & human UAT | Handset sideload, physical touch/HOTAS, ZeroTier remote session, and human playtest | **NOT RUN.** Separate open acceptance gates per `AGENTS.md`. |
 
 ### Historical pre-handoff traces (reference only)
 

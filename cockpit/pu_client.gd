@@ -3804,6 +3804,11 @@ func _on_action_completed(result: int, response_code: int, _headers: PackedStrin
 				fetch_atmosphere()
 				fetch_companies()
 				fetch_trade_data(inspected_station_id)
+			if kind == "wallet_transfer":
+				fetch_career()
+				fetch_trade_data(inspected_station_id)
+			if kind == "events_config":
+				fetch_ambient_events()
 			_start_poll_cycle()
 		else:
 			status_message.emit(format_action_error(kind, response_code, data), true)

@@ -964,17 +964,19 @@ async function api(path, { method = "GET", body = null, useAdmin = false, signal
   }
 }
 
-async function runGuardedBtn(btn, fn) {
+async function runGuardedBtn(btn, fn, { timeoutMs = 10000 } = {}) {
   if (!btn) return await fn();
   if (btn.dataset.puBusy === "1") return undefined;
   btn.disabled = true;
   btn.dataset.puBusy = "1";
   btn.dataset.puBusySince = String(Date.now());
+  btn.dataset.puBusyTimeout = String(Math.max(2000, Number(timeoutMs || 10000)));
   try {
     return await fn();
   } finally {
     delete btn.dataset.puBusy;
     delete btn.dataset.puBusySince;
+    delete btn.dataset.puBusyTimeout;
     btn.disabled = false;
     try { renderState(); } catch (_e) {}
     try { renderBridgeControls(); } catch (_e) {}
@@ -985,9 +987,11 @@ function sweepStaleBusyButtons() {
   const now = Date.now();
   document.querySelectorAll("[data-pu-busy='1']").forEach((el) => {
     const since = Number(el.dataset.puBusySince || 0);
-    if (since > 0 && (now - since) > 10000) {
+    const maxMs = Math.max(2000, Number(el.dataset.puBusyTimeout || 10000));
+    if (since > 0 && (now - since) > maxMs) {
       delete el.dataset.puBusy;
       delete el.dataset.puBusySince;
+      delete el.dataset.puBusyTimeout;
       el.disabled = false;
     }
   });
@@ -5349,15 +5353,29 @@ let wsRetryAttempt = 0;
 let wsRecovering = false;
 let wsIntentionalClose = false;
 
-function scheduleWsReconnect(shipId) {
+function scheduleWsReconnect(shipId, { closeCode = 0 } = {}) {
   if (wsReconnectTimer || wsIntentionalClose || !token || !shipId || authRejected) return;
-  const delays = [1000, 2000, 4000, 8000];
-  const delayMs = delays[Math.min(wsRetryAttempt, delays.length - 1)];
+  if (closeCode === 4401 || closeCode === 4403) {
+    wsRecovering = false;
+    setStatusMsg("Stream authentication rejected — check your token or sign in again.", true);
+    const spAuth = $("puStreamPill");
+    if (spAuth) {
+      spAuth.textContent = "AUTH REQUIRED";
+      spAuth.className = "pill danger mono";
+    }
+    syncAuthModalStatus();
+    return;
+  }
+  const rateLimited = closeCode === 4429 || closeCode === 429;
+  const delays = rateLimited ? [10000, 15000, 22000, 30000] : [1000, 2000, 4000, 8000, 15000];
+  const baseMs = delays[Math.min(wsRetryAttempt, delays.length - 1)];
+  const jitterFactor = 0.8 + (Math.random() * 0.4);
+  const delayMs = Math.round(baseMs * jitterFactor);
   wsRetryAttempt += 1;
   wsRecovering = true;
   const sp = $("puStreamPill");
   if (sp) {
-    sp.textContent = "RECONNECTING…";
+    sp.textContent = rateLimited ? "BACKOFF…" : "RECONNECTING…";
     sp.className = "pill amber mono";
   }
   syncAuthModalStatus();
@@ -5469,7 +5487,7 @@ function connectWs(shipId) {
         }
       } catch (_e) {}
     });
-    ws.addEventListener("close", () => {
+    ws.addEventListener("close", (ev) => {
       if (wsConn === ws) wsConn = null;
       if (wsPollTimer) {
         clearInterval(wsPollTimer);
@@ -5477,7 +5495,7 @@ function connectWs(shipId) {
       }
       wsLive = false;
       if (!wsIntentionalClose && token && activeShipId && !authRejected) {
-        scheduleWsReconnect(activeShipId);
+        scheduleWsReconnect(activeShipId, { closeCode: Number(ev?.code || 0) });
       } else {
         $("puStreamPill").textContent = "REST";
         $("puStreamPill").className = "pill muted mono";

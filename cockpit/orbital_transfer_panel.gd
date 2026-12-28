@@ -190,16 +190,24 @@ var _drydock_hull_ids: Array[String] = []
 var _drydock_sig := ""
 var _hangar_lbl: Label
 var _hangar_comm_opt: OptionButton
+var _hangar_qty_edit: LineEdit
 var _hangar_deposit_btn: Button
 var _hangar_withdraw_btn: Button
 var _hangar_pump_btn: Button
 var _refinery_recipe_opt: OptionButton
+var _refinery_batches_opt: OptionButton
 var _refinery_start_btn: Button
 var _refinery_cancel_btn: Button
 var _refinery_recipe_ids: Array[String] = []
 var _active_refinery_job_id := ""
 var _hangar_sig := ""
 var _career_lbl: Label
+var _wallet_transfer_row: HFlowContainer
+var _wallet_to_edit: LineEdit
+var _wallet_amt_edit: LineEdit
+var _wallet_memo_edit: LineEdit
+var _wallet_send_btn: Button
+var _receipts_lbl: Label
 var _company_lbl: Label
 var _pax_lbl: Label
 var _charter_mode_opt: OptionButton
@@ -207,6 +215,9 @@ var _charter_start_btn: Button
 var _charter_stop_btn: Button
 var _has_active_charter := false
 var _ambient_events_lbl: Label
+var _ambient_toggle_btn: Button
+var _ambient_cadence_opt: OptionButton
+var _ambient_enabled := true
 var _ambient_events_trigger_btn: Button
 var _sector_crisis_lbl: Label
 var _sector_crisis_trigger_btn: Button
@@ -314,6 +325,10 @@ var _mission_steps_box: VBoxContainer
 var _mission_step_lbls: Array[Label] = []
 var _mission_primary_btn: Button
 var _mission_cancel_btn: Button
+var _mission_return_row: HFlowContainer
+var _mission_return_lbl: Label
+var _mission_return_btn: Button
+var _mission_return_contract_id: String = ""
 var _mission_action: String = "browse_jobs"
 var _mission_contract_id: String = ""
 var _spot_toggle_btn: Button
@@ -1567,6 +1582,30 @@ func _ready() -> void:
 	)
 	mc_btns.add_child(_mission_cancel_btn)
 
+	_mission_return_row = HFlowContainer.new()
+	_mission_return_row.name = "PuMissionReturnRow"
+	_mission_return_row.visible = false
+	_mission_return_row.add_theme_constant_override("h_separation", 8)
+	_mission_return_row.add_theme_constant_override("v_separation", 4)
+	mc_v.add_child(_mission_return_row)
+
+	_mission_return_lbl = Label.new()
+	_mission_return_lbl.name = "PuMissionReturnLabel"
+	_mission_return_lbl.text = ""
+	_mission_return_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_mission_return_lbl.add_theme_color_override("font_color", Color("9ff5c8"))
+	_mission_return_row.add_child(_mission_return_lbl)
+
+	_mission_return_btn = Button.new()
+	_mission_return_btn.name = "PuMissionReturnBtn"
+	_mission_return_btn.text = "ACCEPT RETURN LOAD"
+	_mission_return_btn.add_theme_color_override("font_color", Color("62f5a8"))
+	_mission_return_btn.pressed.connect(func() -> void:
+		if not _mission_return_contract_id.is_empty():
+			contract_accept_requested.emit(_mission_return_contract_id)
+	)
+	_mission_return_row.add_child(_mission_return_btn)
+
 	# 1A. Visible 401 Auth Recovery / Stale-Server Warning Bar (hidden unless needed)
 	_auth_bar = PanelContainer.new()
 	_auth_bar.visible = false
@@ -2161,13 +2200,14 @@ func _ready() -> void:
 	)
 	loadout_row.add_child(_refit_loadout_btn)
 
-	var buy_row := HBoxContainer.new()
-	buy_row.add_theme_constant_override("separation", 6)
+	var buy_row := HFlowContainer.new()
+	buy_row.add_theme_constant_override("h_separation", 6)
+	buy_row.add_theme_constant_override("v_separation", 4)
 	_market_group.add_child(buy_row)
 
 	_buy_hull_opt = OptionButton.new()
 	_buy_hull_opt.name = "ShipyardHullSelect"
-	_buy_hull_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_buy_hull_opt.custom_minimum_size = Vector2(210, 32)
 	_buy_hull_opt.clip_text = true
 	buy_row.add_child(_buy_hull_opt)
 
@@ -2284,39 +2324,47 @@ func _ready() -> void:
 	_refinery_progress_bar.custom_minimum_size = Vector2(0, 10)
 	_refinery_progress_wrap.add_child(_refinery_progress_bar)
 
-	var hangar_row := HBoxContainer.new()
-	hangar_row.add_theme_constant_override("separation", 6)
+	var hangar_row := HFlowContainer.new()
+	hangar_row.add_theme_constant_override("h_separation", 6)
+	hangar_row.add_theme_constant_override("v_separation", 4)
 	_market_group.add_child(hangar_row)
 
 	_hangar_comm_opt = OptionButton.new()
 	_hangar_comm_opt.name = "HangarCommoditySelect"
-	_hangar_comm_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_hangar_comm_opt.custom_minimum_size = Vector2(150, 32)
 	_hangar_comm_opt.clip_text = true
 	for h_cid in ["water_ice_kg", "refined_ore_kg", "volatiles_kg", "main_fuel_kg", "rcs_fuel_kg", "o2_kg", "potable_water_kg", "repair_units", "machine_parts_kg", "filtration_spares_kg"]:
 		_hangar_comm_opt.add_item(_humanize_token(h_cid))
 	hangar_row.add_child(_hangar_comm_opt)
 
+	_hangar_qty_edit = LineEdit.new()
+	_hangar_qty_edit.name = "HangarQtyInput"
+	_hangar_qty_edit.text = "100"
+	_hangar_qty_edit.placeholder_text = "kg"
+	_hangar_qty_edit.custom_minimum_size = Vector2(72, 32)
+	hangar_row.add_child(_hangar_qty_edit)
+
 	_hangar_deposit_btn = Button.new()
 	_hangar_deposit_btn.name = "HangarDepositBtn"
-	_hangar_deposit_btn.text = "STASH 100kg"
+	_hangar_deposit_btn.text = "STASH"
 	_hangar_deposit_btn.disabled = true
 	_hangar_deposit_btn.pressed.connect(func() -> void:
 		var hcids := ["water_ice_kg", "refined_ore_kg", "volatiles_kg", "main_fuel_kg", "rcs_fuel_kg", "o2_kg", "potable_water_kg", "repair_units", "machine_parts_kg", "filtration_spares_kg"]
 		var hi := _hangar_comm_opt.selected
 		if hi >= 0 and hi < hcids.size():
-			hangar_transfer_requested.emit("deposit", hcids[hi], 100.0)
+			hangar_transfer_requested.emit("deposit", hcids[hi], _selected_hangar_qty_kg())
 	)
 	hangar_row.add_child(_hangar_deposit_btn)
 
 	_hangar_withdraw_btn = Button.new()
 	_hangar_withdraw_btn.name = "HangarWithdrawBtn"
-	_hangar_withdraw_btn.text = "PULL 100kg"
+	_hangar_withdraw_btn.text = "PULL"
 	_hangar_withdraw_btn.disabled = true
 	_hangar_withdraw_btn.pressed.connect(func() -> void:
 		var hcids := ["water_ice_kg", "refined_ore_kg", "volatiles_kg", "main_fuel_kg", "rcs_fuel_kg", "o2_kg", "potable_water_kg", "repair_units", "machine_parts_kg", "filtration_spares_kg"]
 		var hi := _hangar_comm_opt.selected
 		if hi >= 0 and hi < hcids.size():
-			hangar_transfer_requested.emit("withdraw", hcids[hi], 100.0)
+			hangar_transfer_requested.emit("withdraw", hcids[hi], _selected_hangar_qty_kg())
 	)
 	hangar_row.add_child(_hangar_withdraw_btn)
 
@@ -2329,19 +2377,32 @@ func _ready() -> void:
 		var hcids := ["water_ice_kg", "refined_ore_kg", "volatiles_kg", "main_fuel_kg", "rcs_fuel_kg", "o2_kg", "potable_water_kg", "repair_units", "machine_parts_kg", "filtration_spares_kg"]
 		var hi := _hangar_comm_opt.selected
 		if hi >= 0 and hi < hcids.size():
-			hangar_transfer_requested.emit("pump", hcids[hi], 100.0)
+			hangar_transfer_requested.emit("pump", hcids[hi], _selected_hangar_qty_kg())
 	)
 	hangar_row.add_child(_hangar_pump_btn)
 
-	var ref_row := HBoxContainer.new()
-	ref_row.add_theme_constant_override("separation", 6)
+	var ref_row := HFlowContainer.new()
+	ref_row.add_theme_constant_override("h_separation", 6)
+	ref_row.add_theme_constant_override("v_separation", 4)
 	_market_group.add_child(ref_row)
 
 	_refinery_recipe_opt = OptionButton.new()
 	_refinery_recipe_opt.name = "RefineryRecipeSelect"
-	_refinery_recipe_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_refinery_recipe_opt.custom_minimum_size = Vector2(190, 32)
 	_refinery_recipe_opt.clip_text = true
 	ref_row.add_child(_refinery_recipe_opt)
+
+	_refinery_batches_opt = OptionButton.new()
+	_refinery_batches_opt.name = "RefineryBatchSelect"
+	_refinery_batches_opt.custom_minimum_size = Vector2(72, 32)
+	for b_cnt in [1, 2, 4, 8]:
+		_refinery_batches_opt.add_item("x%d" % b_cnt, b_cnt)
+	_refinery_batches_opt.select(0)
+	_refinery_batches_opt.item_selected.connect(func(idx: int) -> void:
+		if _refinery_start_btn != null:
+			_refinery_start_btn.text = "REFINE x%d" % _refinery_batches_opt.get_item_id(idx)
+	)
+	ref_row.add_child(_refinery_batches_opt)
 
 	_refinery_start_btn = Button.new()
 	_refinery_start_btn.name = "RefineryStartBtn"
@@ -2350,8 +2411,10 @@ func _ready() -> void:
 	_refinery_start_btn.disabled = true
 	_refinery_start_btn.pressed.connect(func() -> void:
 		var ri := _refinery_recipe_opt.selected
+		var bi := _refinery_batches_opt.selected if _refinery_batches_opt != null else 0
+		var batches := _refinery_batches_opt.get_item_id(bi) if (_refinery_batches_opt != null and bi >= 0) else 1
 		if ri >= 0 and ri < _refinery_recipe_ids.size():
-			refinery_start_requested.emit(_refinery_recipe_ids[ri], 1)
+			refinery_start_requested.emit(_refinery_recipe_ids[ri], maxi(1, batches))
 	)
 	ref_row.add_child(_refinery_start_btn)
 
@@ -2372,6 +2435,51 @@ func _ready() -> void:
 	_career_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_career_lbl.add_theme_color_override("font_color", Color("8de4dd"))
 	_market_group.add_child(_career_lbl)
+
+	_wallet_transfer_row = HFlowContainer.new()
+	_wallet_transfer_row.name = "PuWalletTransferRow"
+	_wallet_transfer_row.add_theme_constant_override("h_separation", 6)
+	_wallet_transfer_row.add_theme_constant_override("v_separation", 4)
+	_wallet_to_edit = LineEdit.new()
+	_wallet_to_edit.name = "PuWalletToInput"
+	_wallet_to_edit.placeholder_text = "Recipient ID (acc_pilot2)"
+	_wallet_to_edit.custom_minimum_size = Vector2(165, 32)
+	_wallet_transfer_row.add_child(_wallet_to_edit)
+	_wallet_amt_edit = LineEdit.new()
+	_wallet_amt_edit.name = "PuWalletAmtInput"
+	_wallet_amt_edit.placeholder_text = "Credits"
+	_wallet_amt_edit.text = "250"
+	_wallet_amt_edit.custom_minimum_size = Vector2(84, 32)
+	_wallet_transfer_row.add_child(_wallet_amt_edit)
+	_wallet_memo_edit = LineEdit.new()
+	_wallet_memo_edit.name = "PuWalletMemoInput"
+	_wallet_memo_edit.placeholder_text = "Crew payout memo"
+	_wallet_memo_edit.custom_minimum_size = Vector2(140, 32)
+	_wallet_transfer_row.add_child(_wallet_memo_edit)
+	_wallet_send_btn = Button.new()
+	_wallet_send_btn.name = "PuWalletSendBtn"
+	_wallet_send_btn.text = "SEND CREDITS"
+	_wallet_send_btn.add_theme_color_override("font_color", Color("62f5a8"))
+	_wallet_send_btn.pressed.connect(func() -> void:
+		var dst := _wallet_to_edit.text.strip_edges() if _wallet_to_edit != null else ""
+		var raw_cr := _wallet_amt_edit.text.strip_edges() if _wallet_amt_edit != null else "0"
+		var cr_val := float(raw_cr) if raw_cr.is_valid_float() or raw_cr.is_valid_int() else 0.0
+		var memo_s := _wallet_memo_edit.text.strip_edges() if _wallet_memo_edit != null else ""
+		if dst.is_empty() or cr_val <= 0.0:
+			set_feedback("Enter a recipient account ID and credit amount > 0.", true)
+			return
+		wallet_transfer_requested.emit(dst, cr_val, memo_s)
+	)
+	_wallet_transfer_row.add_child(_wallet_send_btn)
+	_market_group.add_child(_wallet_transfer_row)
+
+	_receipts_lbl = Label.new()
+	_receipts_lbl.name = "PuCareerReceiptsLabel"
+	_receipts_lbl.text = "RECENT RECEIPTS · None recorded yet"
+	_receipts_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_receipts_lbl.add_theme_font_override("font", ExpanseTheme.mono_font())
+	_receipts_lbl.add_theme_color_override("font_color", Color("9ab6d1"))
+	_market_group.add_child(_receipts_lbl)
 
 	_company_lbl = Label.new()
 	_company_lbl.name = "PuCompanySummaryLabel"
@@ -2681,17 +2789,41 @@ func _ready() -> void:
 	)
 	ch_row.add_child(_charter_stop_btn)
 
-	var ev_row := HBoxContainer.new()
-	ev_row.add_theme_constant_override("separation", 6)
-	_market_group.add_child(ev_row)
+	var ev_box := VBoxContainer.new()
+	ev_box.add_theme_constant_override("separation", 4)
+	_market_group.add_child(ev_box)
 
 	_ambient_events_lbl = Label.new()
 	_ambient_events_lbl.name = "AmbientEventsLabel"
 	_ambient_events_lbl.text = "SOL EVENTS · ACTIVE · Waiting for next dispatch"
-	_ambient_events_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_ambient_events_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_ambient_events_lbl.add_theme_color_override("font_color", Color("8de4dd"))
-	ev_row.add_child(_ambient_events_lbl)
+	ev_box.add_child(_ambient_events_lbl)
+
+	var ev_row := HFlowContainer.new()
+	ev_row.add_theme_constant_override("h_separation", 6)
+	ev_row.add_theme_constant_override("v_separation", 4)
+	ev_box.add_child(ev_row)
+
+	_ambient_toggle_btn = Button.new()
+	_ambient_toggle_btn.name = "ToggleAmbientEventsBtn"
+	_ambient_toggle_btn.text = "PAUSE EVENTS"
+	_ambient_toggle_btn.add_theme_color_override("font_color", Color("ffb275"))
+	_ambient_toggle_btn.pressed.connect(func() -> void:
+		ambient_events_action_requested.emit({"enabled": not _ambient_enabled})
+	)
+	ev_row.add_child(_ambient_toggle_btn)
+
+	_ambient_cadence_opt = OptionButton.new()
+	_ambient_cadence_opt.name = "AmbientCadenceSelect"
+	_ambient_cadence_opt.add_item("Cadence: 6h", 21600)
+	_ambient_cadence_opt.add_item("Cadence: 12h", 43200)
+	_ambient_cadence_opt.add_item("Cadence: 24h", 86400)
+	_ambient_cadence_opt.select(1)
+	_ambient_cadence_opt.item_selected.connect(func(idx: int) -> void:
+		ambient_events_action_requested.emit({"cadence_s": float(_ambient_cadence_opt.get_item_id(idx))})
+	)
+	ev_row.add_child(_ambient_cadence_opt)
 
 	_ambient_events_trigger_btn = Button.new()
 	_ambient_events_trigger_btn.name = "TriggerAmbientEventBtn"
@@ -2702,17 +2834,21 @@ func _ready() -> void:
 	)
 	ev_row.add_child(_ambient_events_trigger_btn)
 
-	var cr_row := HBoxContainer.new()
-	cr_row.add_theme_constant_override("separation", 6)
-	_market_group.add_child(cr_row)
+	var cr_box := VBoxContainer.new()
+	cr_box.add_theme_constant_override("separation", 4)
+	_market_group.add_child(cr_box)
 
 	_sector_crisis_lbl = Label.new()
 	_sector_crisis_lbl.name = "SectorCrisisLabel"
 	_sector_crisis_lbl.text = "SOL CRISES · 0 ACTIVE · Monitoring regional goals"
-	_sector_crisis_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_sector_crisis_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_sector_crisis_lbl.add_theme_color_override("font_color", Color("ffb275"))
-	cr_row.add_child(_sector_crisis_lbl)
+	cr_box.add_child(_sector_crisis_lbl)
+
+	var cr_row := HFlowContainer.new()
+	cr_row.add_theme_constant_override("h_separation", 6)
+	cr_row.add_theme_constant_override("v_separation", 4)
+	cr_box.add_child(cr_row)
 
 	_sector_crisis_trigger_btn = Button.new()
 	_sector_crisis_trigger_btn.name = "TriggerCrisisBtn"
@@ -3096,6 +3232,8 @@ func _ready() -> void:
 	right_v.add_child(so_row)
 	_advanced_nodes.push_back(so_row)
 	_advanced_nodes.push_back(_logistics_lbl)
+	_advanced_nodes.push_back(_wallet_transfer_row)
+	_advanced_nodes.push_back(_receipts_lbl)
 	set_ui_mode("simple")
 
 	_offline_auto_btn = Button.new()
@@ -3227,13 +3365,13 @@ func enable_mobile_decks() -> void:
 	_mobile_vitals.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_add_mobile_deck(pages, "SERVICE", [
 		_mobile_vitals, _dock_lbl, _station_projects_lbl, _refuel_btn.get_parent(), _drive_refit_opt.get_parent(),
-		_loadout_refit_opt.get_parent(),
+		_loadout_refit_opt.get_parent(), _buy_hull_opt.get_parent(), _shipyard_toggle_btn, _shipyard_visual_box,
 		_crew_maint_lbl, _crew_practice_opt.get_parent(), _crew_roster_row,
 		_drydock_standing_lbl, _hangar_lbl, _refinery_progress_wrap,
 		_hangar_comm_opt.get_parent(), _refinery_recipe_opt.get_parent(),
 	])
 	_add_mobile_deck(pages, "CAREER", [
-		_career_lbl, _company_lbl, _company_ops_row, _career_opener_row, _payoff_row, _ship_select, _fleet_summary_lbl,
+		_career_lbl, _wallet_transfer_row, _receipts_lbl, _company_lbl, _company_ops_row, _career_opener_row, _payoff_row, _ship_select, _fleet_summary_lbl,
 		_fleet_toggle_btn, _fleet_overview_box, _story_arc_lbl, _story_arcs_toggle_btn,
 		_story_arcs_box, _charter_mode_opt.get_parent(),
 	])
@@ -3779,6 +3917,55 @@ func _on_mission_primary_pressed() -> void:
 			set_workspace_view_mode("MARKET")
 
 
+func _selected_hangar_qty_kg() -> float:
+	var raw := _hangar_qty_edit.text.strip_edges() if _hangar_qty_edit != null else "100"
+	var val := float(raw) if raw.is_valid_float() or raw.is_valid_int() else 100.0
+	return clampf(val, 10.0, 5000.0)
+
+
+func _refresh_mission_return_offer(my_ship: String, dock_st: String, has_active_ctr: bool, ctrs: Array) -> void:
+	if _mission_return_row == null:
+		return
+	_mission_return_contract_id = ""
+	if dock_st.is_empty() or has_active_ctr:
+		_mission_return_row.visible = false
+		return
+	var now_ns := int(_state.get("sim_time_ns", int(float(_state.get("sim_time_s", 0.0)) * 1000000000.0)))
+	var direct_ids: Dictionary = {}
+	for cv in ctrs:
+		if not (cv is Dictionary):
+			continue
+		var c: Dictionary = cv
+		if str(c.get("assigned_ship_id", "")) != my_ship or str(c.get("status", "")) != "COMPLETED" or str(c.get("dest_station_id", "")) != dock_st:
+			continue
+		var card_d: Dictionary = c.get("card", {}) if c.get("card") is Dictionary else {}
+		for ov in Array(card_d.get("return_loads", [])):
+			if ov is Dictionary and bool((ov as Dictionary).get("direct_backhaul", false)):
+				direct_ids[str((ov as Dictionary).get("contract_id", ""))] = true
+	var offer: Dictionary = {}
+	for cv2 in ctrs:
+		if not (cv2 is Dictionary):
+			continue
+		var c2: Dictionary = cv2
+		var cid2 := str(c2.get("contract_id", ""))
+		if direct_ids.has(cid2) and str(c2.get("status", "")) == "OFFERED" and (now_ns <= 0 or int(c2.get("deadline_ns", 0)) > now_ns):
+			offer = c2
+			break
+	if offer.is_empty():
+		_mission_return_row.visible = false
+		return
+	_mission_return_contract_id = str(offer.get("contract_id", ""))
+	var card2: Dictionary = offer.get("card", {}) if offer.get("card") is Dictionary else {}
+	var crg2: Dictionary = card2.get("cargo", {}) if card2.get("cargo") is Dictionary else {}
+	var mass_kg := float(crg2.get("quantity_kg", offer.get("mass_kg", offer.get("quantity_kg", 0.0))))
+	var cargo_nm := str(crg2.get("commodity_name", _humanize_token(str(offer.get("commodity_id", "cargo")))))
+	var rew_cr := float(offer.get("reward_cr", 0.0))
+	_mission_return_lbl.text = "Return load to %s · %.0f kg %s · +%.0f Cr gross" % [
+		_pretty_station(str(offer.get("dest_station_id", ""))), mass_kg, cargo_nm, rew_cr
+	]
+	_mission_return_row.visible = true
+
+
 func _refresh_active_mission_card() -> void:
 	if _mission_card_panel == null:
 		return
@@ -3791,6 +3978,7 @@ func _refresh_active_mission_card() -> void:
 		if c_var is Dictionary and _is_contract_mine(c_var, my_ship):
 			active_ctr = c_var
 			break
+	_refresh_mission_return_offer(my_ship, dock_st, not active_ctr.is_empty(), ctrs)
 	if active_ctr.is_empty():
 		_mission_contract_id = ""
 		_mission_pax_manifest_id = ""
@@ -4875,6 +5063,26 @@ func _refresh_trade_controls() -> void:
 			]
 		_career_lbl.text = "CAREER · %s (Score %d · Net %+.0f Cr · Mined %.0fkg) · CHARTER: %s" % [rank_s, score_i, net_cr, mined_kg, ch_txt]
 
+	if _receipts_lbl != null:
+		var rec_parts: PackedStringArray = []
+		if car_v is Dictionary and bool((car_v as Dictionary).get("ok", false)):
+			var cd_r: Dictionary = car_v
+			var rlist: Array = Array(cd_r.get("custody_receipts", cd_r.get("recent_receipts", [])))
+			var start_i := maxi(0, rlist.size() - 4)
+			for ri in range(rlist.size() - 1, start_i - 1, -1):
+				if rlist[ri] is Dictionary:
+					var rd: Dictionary = rlist[ri]
+					var rkind := _humanize_token(str(rd.get("kind", rd.get("receipt_type", "receipt"))))
+					var ramt := float(rd.get("amount_cr", rd.get("payout_cr", rd.get("net_cr", 0.0))))
+					var rmass := float(rd.get("mass_kg", rd.get("quantity_kg", 0.0)))
+					if absf(ramt) > 0.01:
+						rec_parts.push_back("%s (%+.0f Cr)" % [rkind, ramt])
+					elif rmass > 0.01:
+						rec_parts.push_back("%s (%.0f kg)" % [rkind, rmass])
+					else:
+						rec_parts.push_back(rkind)
+		_receipts_lbl.text = ("RECENT RECEIPTS · " + " | ".join(rec_parts)) if not rec_parts.is_empty() else "RECENT RECEIPTS · None recorded yet"
+
 	if _company_lbl != null:
 		var cos_v: Variant = _state.get("company_summary", {})
 		if cos_v is Dictionary and not (cos_v as Dictionary).is_empty():
@@ -4913,11 +5121,14 @@ func _refresh_trade_controls() -> void:
 	if _ambient_events_lbl != null:
 		if aev_v is Dictionary and bool((aev_v as Dictionary).get("ok", false)):
 			var ad: Dictionary = aev_v
-			var a_en := "ACTIVE" if bool(ad.get("enabled", true)) else "PAUSED"
+			_ambient_enabled = bool(ad.get("enabled", true))
+			var a_en := "ACTIVE" if _ambient_enabled else "PAUSED"
 			var a_tot := int(ad.get("total_triggered", 0))
 			var a_list: Array = Array(ad.get("events", []))
 			var latest_t := str((a_list[0] as Dictionary).get("title", "None")) if (a_list.size() > 0 and a_list[0] is Dictionary) else "Waiting"
 			_ambient_events_lbl.text = "SOL EVENTS · %s (%d) · Latest: %s" % [a_en, a_tot, latest_t]
+			if _ambient_toggle_btn != null:
+				_ambient_toggle_btn.text = "PAUSE EVENTS" if _ambient_enabled else "RESUME EVENTS"
 		else:
 			_ambient_events_lbl.text = "SOL EVENTS · ACTIVE · Syncing ambient event director..."
 
