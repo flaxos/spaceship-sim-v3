@@ -1,0 +1,210 @@
+# Living Sol: Adventures & Consequences
+## Spaceship Sim V3 — persistent universe gameplay, pacing and cinematic expansion
+
+**Status:** proposed implementation runway, 30 December 2026. No gameplay code changed by this document. All tuning targets below are proposed starting points, not observed playtest results. Treat the GDD as the north star and reconcile this runway with the active sprint before implementation.
+**Baseline:** main `bbbdcecdd8782afb43e342d0a108511444d02f47`, [PR #145](https://github.com/flaxos/spaceship-sim-v3/pull/145). Local or later remote changes may supersede this baseline: inspect before editing.
+
+## 1. The experience we are building
+
+A working captain living in a populated Solar System. You choose work, fly a believable spacecraft, meet people, build a reputation, come home with a story, and eventually operate a small fleet. Your friends can join the bridge or fly in company. You can check a long voyage from Android during the day and take the Helm on PC that evening. Routine operation may be delegated; the interesting decisions belong to the player.
+
+**The design change:** the simulation has grown faster than the game loop. Weathering a difficult arrival, rescuing a stranger, negotiating a delay, deciding whether a detour is worth it, and watching a station change should be memorable events rather than merely successful API calls. The game must be enjoyable as a solo captain and richer with crew. Players who prefer quiet civilian careers should remain welcome.
+
+### Four interlocking loops
+
+1. **Minute to minute:** read the situation → choose an intent → see the ship respond → receive meaningful feedback → decide again. Fly manually or delegate routine piloting to ShipOS. No menu archaeology for the next obvious action.
+2. **One voyage:** choose a contract and route → prepare people, cargo and supplies → depart → encounter an opportunity or problem (or have a peaceful transit) → arrive/resolve/abort → get paid or recover a partial result. See what changed.
+3. **Several sessions:** earn trust and cash → learn a new route or recurring character → improve a ship/company → unlock better work → return to a changed port. Maintain meaningful tradeoffs and multiple viable professions.
+4. **Persistent world:** real time and NPC movement cause deliveries, shortages, delays, relief work and changing local stories; player actions enter the same economy and reputation system. The player is a participant in Sol, not the centre of every event.
+
+**Promise:** a fresh pilot can enjoy a satisfying first 15 minutes, a full hour has a beginning/choice/outcome/story, and returning the next day is interesting even when the destination has not yet been reached. Do not globally shorten physical journeys, fake a docking, invent resources, or create personal time acceleration in a shared PU.
+
+## 2. Reuse, do not rebuild
+
+| Existing capability (reported shipped) | Use in this expansion |
+|---|---|
+| PU-31: interactive hails, customs, distress, black boxes | Chain hails and recovered evidence into adventures; existing dialogue and permission rules |
+| PU-36: SQLite-backed `AmbientEventDirector`, four ambient types, cadence/pause | Evolve candidate selection, variety, scheduling and outcome persistence; no second unrelated event scheduler |
+| PU-37: `SectorCrisisDirector`, shortages, blockades, mineral rushes, rescue | Connect crises to real station/NPC state and player-visible opportunities |
+| F-01–F-04: first-15-minute opener, chatter/payoff cards, risk/reward, six faction arcs | Review the actual player experience; connect and rebalance these first |
+| Living Sol #137–142: finite economy, crews, maintenance, companies, passengers, parity | Real work, settlement consequences, crew motivations and mobile choices |
+| #143–145: sixteen hulls, research/racing, escorts, tenders, map and Creation Suite | Distinct career styles and visible traffic; reuse the existing fleet |
+| CS-02/03/04/08: mission editor, story graph, admin Director, Proving Grounds and Replay Director | Author and validate content, isolated rehearsal, recorded footage and camera paths |
+| Sprint 42 live 3D title backdrop; Sprint 77 replay theatre | Extend current menu and replay presentation rather than replace launcher |
+
+Primary code-entry map (inspect current implementations first): `flight_lab/universe/events_director.py`, `comms.py`, `crises.py`, `story_arcs.py`, `career_opener.py`, `atmosphere.py`, `npc_logistics.py`, `supply_network.py`, `crew_ops.py`, `company.py`, `passengers.py`, `trade.py`, `fleet_ops_phase_b.py`, `ceres_world.py`, `gateway_v2.py`, `pu_shipos.py`; `flight_lab/creation/{mission_editor,story_linter,director,proving_grounds,pack_manager}.py`; `cockpit/menu/main_menu.gd`, `cockpit/replay_theatre.gd`, `cockpit/orbital_transfer_panel.gd`, `cockpit/pu_client.gd`, `web_cockpit/js/pages/universe.js`. These are orientation points, not instructions to edit every file.
+
+Read [GDD](../../GDD.md), [ROADMAP](../../ROADMAP.md), [working rules](../../AGENTS.md), [PU programme](PERSISTENT_UNIVERSE_PROGRAMME.md), [Living Station Development](LIVING_STATION_DEVELOPMENT.md), [Living Sol and Creator Parity](LIVING_SOL_AND_CREATOR_PARITY.md), [Creator parity matrix](CREATOR_PARITY_MATRIX.md), and current TEST_EVIDENCE. Distinguish code, CI, live game, mobile device and human acceptance. Do not assume all functionality is enjoyable or usable because automated checks passed.
+
+## 3. Design contracts
+
+### 3.1 Adventures as content, not random interruption
+
+Use one authoritative lifecycle in the existing event/story machinery. Terminology below specifies semantic requirements, not a mandatory new schema.
+
+- **Opportunity template:** stable id/version, authored narrative beats, region/anchor restrictions, eligible ship roles and crew capacity, prerequisites, local economic/traffic/faction context, tags, safety category, offer/decision windows, cooldown, resource/custody prerequisites, objectives, choices, explicit success/partial/decline/expiry outcomes, next-beat references, visible consequence and localisation copy.
+- **Opportunity instance:** stable ID/seed, template version, actual participant/port IDs, created time, visible evidence, state (eligible, offered, accepted, active, resolved, declined, expired), assigned player(s), phase, optional negotiated intent, journal cursor, reward/reservation IDs, outcome, next follow-up. Never rewrite an active instance when content versions change.
+- **Candidate selection:** use plausible services, ports and nearby discoverable entities as anchors; select contextual candidates on bounded scheduler intervals, with seeded randomness and persisted cooldown/history. Record why selected/rejected for diagnostics (admin only), and deterministic tie-breaking. Existing real NPC travel or seeded authored participants should be accounted for by the server; do not teleport contacts or show entities outside legitimate player knowledge.
+- **Pacing:** peaceful routes, normal work and background chatter count as content. Limit the number of unresolved personal offers. An opportunity can be ignored. Avoid piling priority offers onto tutorials, difficult arrivals, or other high workload. Deduplicate across reconnection, two seats and multiple ships in an account.
+- **Author and validate:** extend CS-02/03 content validation, rehearsal and packs where it fits. An authored set piece can be selected procedurally with different characters, locations, cargo and outcomes. New data, not duplicated Python conditionals, should deliver most future variety. Reject unreachable objectives, impossible roles, hidden prerequisites, impossible journeys, dangling IDs, unbacked rewards and cycles with no exit.
+- **World vs personal:** world events continue on shared time; personal notification cadence/preferences affect presentation, not existence. High-risk choices are clearly signposted. Do not introduce punitive offline-only scripted surprises, pause the physical world for a personal prompt, disclose hidden contacts, or retroactively give an offline player a choice they did not make. Existing offline vulnerability remains. Default unattended policy holds, records, or defers decisions within previously authorised limits; expires safely when a deadline passes.
+
+### 3.2 Encounter catalogue and authored chain starters
+
+At least three authored multi-stage adventures and twelve modular opportunity templates by the end of the first content wave. Additional templates are welcome only when they contribute variety. Use existing credits, named crew, physical entities and economics rather than rewards that exist independently of the world.
+
+| Family | Example situation | Meaningful choice | Real consequence |
+|---|---|---|---|
+| Routine commerce | Delayed consignment on same route | Wait, accept replacement work, return with different stock | Profit, delivery queue, recipient reserve |
+| Salvage/rescue | Damaged courier calls for assistance | Respond, relay to a tug, or continue | Survivor/cargo custody and reputation |
+| Science | Survey instrument detects unexpected anomaly | Investigate now, transmit a partial observation, return with specialist hull | New survey lead and payment based on existing objectives |
+| Crew & ship | Watch officer reports fatigue or a developing maintenance issue | Reschedule, rest, take an affordable service stop, assign relief | Service cost, departure timing, crew condition |
+| Civilians | Passenger missed a connection or a clinic needs supplies | Divert, delegate onward transport, decline | Passenger journey, fare/contract outcome, local service |
+| Factions | Negotiation / inspection paperwork discrepancy | Explain, pay legitimate fee, decline or visit another port | Reputation, future access and contract options |
+| Exploration | Unidentified but plausible beacon/chart entry | Investigate, mark it for later, share positionally available information | Discovery log and new opportunities |
+| Celebration | A race, guild event, convoy arrival or relief success | Participate, work nearby, spectate | Port news, contracts, social texture |
+| Hazard/weather-like space danger | Forecast radiation window or industrial accident | Change plans, choose shelter, wait, continue within approved constraints | Delays, equipment service, supply demand |
+| Fictional conflict aftermath | Survivors and wreckage following a distant skirmish | Rescue, salvage with permission, leave area | Visible aftermath, repaired services, relationship change |
+
+Do not use a distant event as an excuse to change combat physics or engineering rules. Existing conflict scenarios and consequences remain valid game abstractions.
+
+Three example authored chains:
+
+**A. The Last Shift (Ceres; accessible civilian).** A legitimate ice freight job normally pays on arrival. A message from a stranded service tender offers a time-bounded alternative; the player can offer assistance, relay it to an available NPC, or deliver freight as planned. On rescue, the recipient supplies a traceable black-box lead. Later the depot needs a real replacement component; supplying it commissions or restores service. On the second arrival a known worker recognises the player and the station actually operates differently. Decline path leaves a plausible NPC resolution or unresolved demand, not a mandatory penalty.
+
+**B. The Quiet Lantern (Belt to Tycho; investigation).** Recover a damaged recorder from an existing wreck/event; dock and decode through established comms. A contact offers a choice of two legitimate follow-ups: a survey of a reported anomaly, or hauling replacement parts to a damaged facility. Both are substantive; the reward and follow-up depend on the chosen role. A later faction negotiation refers to the actual result. No scripted discovery reveals hidden state to unauthorised seats.
+
+**C. Bread and Water (Saturn/Jovian commerce; company career).** A refinery or settlement's production interruptions create finite shortages and a temporary relief contract. The captain can move the load personally or charter an eligible company ship. Passenger and crew needs compete for existing capacity. NPCs also contribute. Real deliveries clear the shortage, unlock a follow-up job, and change port news, traffic and prices. A missed opportunity resolves with a documented partial/failure path, not an impossible world.
+
+Each chain needs written beat graph, expected routes/duration, role variants, decline/expiry, interruption/recovery rules, presentation and tests. Use distinct original characters and locale-specific voice, not generic quest text or borrowed TV characters. Reuse existing original faction names.
+
+### 3.3 Player-facing presentation
+
+- One actionable mission card with current task, why it matters, next action, time/deadline and consequence. Show the source of new opportunities in Comms or Events; never require repeated attention to multiple drawers.
+- **Watch log on return:** last completed leg, current location, noteworthy events, crew and reserves, offers that expired, choices that remain, and a direct action to continue. Filter notification severity and keep actionable items separate from chatter. Include a quiet-mode switch.
+- A readable story journal with people, locations, past decisions and next leads. Explain why an offer is available; show delay/price impacts in everyday terms instead of internal IDs.
+- All actionable features must function in native Godot, Chrome (crew stations / universe), Android touch and appropriate ShipOS backup commands via shared intents. Mobile use is concise and touch-first, not a desktop clone. No client-side duplicate state, private-data disclosure, dead buttons, or silent denials.
+- Show station traffic and infrastructure progress in-world: recognizable hulls with distinct silhouettes, moving traffic along real world records, illuminated windows and beacon patterns, cargo cranes and commissioned project features. Scale rendering with distance and budget; do not add decorative simulated entities to the authority model. Art is original; existing assets first, then targeted high-quality hero assets.
+
+## 4. Balance philosophy and proposed measurements
+
+Preserve finite resources, inertial flight/orbits, shared clock, existing drive abstraction, persistent custody, wages, wear, passengers and meaningful ship capability. Balance experience through job availability, conservative autonomy, interface friction, pacing, pricing, recovery and choice of work. Use data/config for tuning; never quietly change established laws or save meaning to make a fixture pass.
+
+| Measure | Proposed trial target | How to evaluate / caveat |
+|---|---|---|
+| First action | Within 60 s from fresh career start | Normal inputs; opening menus and reading brief counts |
+| First rewarding milestone | Within 10–15 min of active play | Existing local opener; milestone may be paid delivery or substantive progress if a real transfer is longer |
+| First-hour meaningful play | 3–6 deliberate decisions, at least one completed short loop and follow-up lead | Count meaningful route/job/crew choices, not clicks; not a timer that forces interruptions |
+| Busywork | Routine 2–4 actions from arrival to next job, fewer on repeat routes | Compare novice and repeat run; don't eliminate deliberate authorisation |
+| Quiet travel | No mandatory chore every minute; optional opportunities at relevant moments | Distinct quiet routes, active sessions, and real-world offline time |
+| Early economics | A competent routine trip covers expected fuel, wages, fees and wear with a useful surplus | Compare actual net rather than gross; every profession has viable entry route; fair partial/no-double pay |
+| Failure/recovery | Non-catastrophic mistakes usually have a plausible fallback | Explain cause and recovery option; high-risk losses remain possible |
+| Difficulty | Three profiles for scenario/opportunity availability and coaching (Relaxed, Standard, Demanding proposal) | For shared PU, profile is offered contracts/assists, not individual physics/time. Admin controls global difficulty, existing saves keep defaults. |
+| Replayability | Same start, different seeds yield varied but coherent paths | No unfair duplicate crises; authored arcs remain identifiable |
+| Long-haul use | A returning player can interpret state and resume within 60 s | With an actual reconnect/restart and appropriate permissions |
+| Co-op value | Two players have genuinely distinct simultaneous tasks during a complication | Solo delegation remains viable; testing with simulated clients separate from actual human crew |
+
+Collect versioned opt-in local play traces (no raw secrets/chat content), structured timestamps, decisions, HUD affordance, trip cost, result, failure reason and story payoff. Start with paired baseline vs proposed profiles, test several seeds and three play styles (solo assisted, manual/crew, mobile check-in). Record observed values and report failed or untested goals honestly. Do not tune to hit all numeric targets mechanically; human playtest is the definitive comfort and fun check. Ship successive tested improvements without waiting for routine user UAT; preserve a queue of human tests.
+
+## 5. Delivery sequence
+
+A large programme, not a one-feature prototype. Each sprint is a full end-to-end loop with regressions, demonstrated input/output, save/reconnect and consequences. Dependencies are gates, not excuses to restart the architecture. Continue through approved sprints when budget permits; park a blocking issue after two bounded attempts and advance independent work.
+
+### A0 — Experience baseline, current-state reconciliation and design contracts
+**Depends:** current working main, read GDD/roadmap/evidence. **Outputs:** baseline report, explicit active sprint runway and a reusable experience-test harness against existing entry points.
+- Inspect F-01–F-04, actual ambient/director/story lifecycle, schema/permissions, current native/mobile controls, latest working saves and PR #145; mark existing, deficient, absent rather than duplicate.
+- Run a fresh Ceres starter career (15/30/60-minute checkpoints), routine voyage/rejoin, and representative escort/research/race through ordinary controls. Track actual play time vs accelerated isolated regression time. Observe normal menu readability and current visual backdrop.
+- Produce prioritized findings, baseline trace and screenshot evidence; choose two representative starter character ships, use existing content.
+**Exit:** a repeatable fresh start, measured friction and missing beats, baseline recorded on exact commit; no change to live saves. Human status recorded separately.
+
+### A1 — First Hour, career progression and meaningful decisions
+**Depends:** A0. **Outputs:** polished integrated starter progression, net-pay/next step feedback, compact onboarding, job variety.
+- Make local entry career navigate, haul, arrive, return, upgrade or take next lead. A second path offers science/rescue or small transport work. Improve useful flight helpers and reduce unnecessary confirmations without bypassing consent.
+- Distinct career entry points use current hull roles. Provide visible progression toward the first refit, company or relief crew, rather than a grind of identical jobs. Show expected net and actual outcome.
+- Teach one optional complication inside normal play; the player may take the assisted route or perform manual flight. Give novice-readable in-universe copy.
+**Exit:** from fresh saves on ordinary inputs, two viable starter routes demonstrate real travel, inventory/custody and payout, recovery from a missed task, different next choices; repeat via rejoin. Surface next action on Chrome/Godot/Android. Baseline versus candidate measurements, no invented grants or payouts.
+
+### A2 — Context-aware encounter orchestration
+**Depends:** A0/A1 contracts. **Outputs:** upgrade existing AmbientEventDirector and StoryArcDirector; content schema/versioning and validation; activity/cooldown journal; player encounter browser.
+- Implement contextual eligibility, bounded seeded variation, quiet periods, regional opportunity weights, explicit offer state, declination, expiry and reconnect. Reuse the existing scheduling/clock/journal path. Add a diagnosable reason when the player sees no opportunities.
+- Deliver at least six of the catalogue templates and a two-beat pilot using a lawful real-world-in-game state source, plus side-by-side variations. Admin can rehearse in isolation; normal players cannot spawn privileged content.
+**Exit:** deterministic same-seed replay and different-seed variation; eligible/ineligible/cruise/docking/tutorial/busy/offline cases, two clients, duplicate request, recovery during offer and during completion; one visible consequence and exact stats/custody. A normal quiet transit remains quiet.
+
+### A3 — Authored journeys and systemic aftermath
+**Depends:** A2. **Outputs:** the three chains with twelve total reusable encounter templates and a data-driven story journal; tools to edit, validate and rehearse.
+- Author and test branches with actual actors, cargo, existing hails and economy outcomes. Reuse story graph/campaign validation and independent world instance. All decline/partial outcomes recover. Link a resulting port change to finite resources or existing service recovery rather than set dressing.
+- Each chain supports at least two relevant career roles, one reasonable alternative solution and one later revisit-visible effect. Do not require every ship to be good at every job.
+**Exit:** three ordinary-input playthroughs; alternate branch + decline + reconnect for each; no dead-end, free resources, duplicate credits, lost actors, premature completion or unresolved mission journal. Test agent authors a new valid opportunity using documented tools; invalid pack rejected.
+
+### A4 — Voyage life, crew, return brief and interruption handling
+**Depends:** A2, integrates A3. **Outputs:** watch-officer context, bridge activity, meaningful optional mid-voyage work, return brief.
+- When resting/coasting, deliver appropriate company updates, messages, route decisions, passenger requests and station news. Help the captain prepare for arrival, delegate routine duties or book service.
+- Watch-log explains real simulated changes, impending milestones, approvals and available choices. Let the player acknowledge/decline optional content without altering physical time; updates across clients and switch seats.
+- Contextual audio/UI feedback should communicate what's happening (notification grouping, subtle engine/crew atmosphere, accessible text). Reuse existing audio settings; no unlicensed recordings.
+**Exit:** two multi-stage voyages with disconnect, two-client handoff and forced server restart; compare chronology, stores, crew, payout and pending decisions with reference run. Short mobile check-in actually completes a permitted action and reconnects. No surprise forced decision while away; no contradictory callouts.
+
+### A5 — Busier, distinctive Sol
+**Depends:** A3/A4. **Outputs:** regional opportunity packs, recognizable port identities and in-world activity that reflects simulation.
+- Establish Ceres, Tycho, Saturn and at least one Jovian location as distinct economic and social hubs with recurring named characters, local news and believable job mixes. Each supports ordinary trade and optional adventure; avoid same quest with renamed station.
+- Make visible state from existing ships, traffic, station projects and finite commerce. Use performance-budgeted LOD/instance representation on native; map and mobile equivalents are readable. Add hero visual upgrades for the most travelled locations and hulls; validate licences/provenance.
+- Staging before/after screenshots at identical viewpoints; actual station action must affect geometry or activity, and NPC route completion or delay should be visible in the appropriate public information.
+**Exit:** two ports with demonstrably different activity/cost/offer patterns; one same-location return visibly reflects a player or NPC delivery, one regional shortage changes work/pay then recovers; no render authority coupling or terrain/map catalogue drift. Live native PC frames and mobile layout evidence; profile before adding more assets.
+
+### A6 — Career balancing, economies of attention, and replayability
+**Depends:** A1–A5. **Outputs:** configurable offer/difficulty/coaching settings, documented economy and progression curves, experience test report.
+- Compare a local civilian, explorer/scientist, transport/company and racing career. Include expenses, downtime, accessibility, profitability, equipment and player decision significance. Rebalance existing data and UI first; don't hide defects behind larger payouts.
+- Ensure progression is broad: safe beginner work remains valuable; skilled crew handling harder optional scenarios earns appropriately; expensive ships offer capacity or role advantages rather than making early ones obsolete. Emergency/recovery work must not become a farming exploit; NPC competition and resource accounting remain honest.
+- Distinguish short in-session jobs from asynchronous long routes. Use consistent real time and published deadline rationale. Provide progression preferences without personalized global-clock rules.
+**Exit:** table with actual net results, active time, friction, decisions and viable next goal for each style across at least five deterministic seeds plus fresh ordinary-input runs. Multi-day simulated economy soak; no infinite-money, stuck shortage, permanent soft-lock or unexpected migration. Test conservative and demanding settings; list unresolved tuning explicitly.
+
+### A7 — Cinematic title sequence: a ship with a story
+**Depends:** can begin after A0 in an isolated replay workspace; integrate after A5's hero visual pass when practical. **Outputs:** edited 30–45 second gameplay-derived attract loop, source replay/camera manifest, menu mode/fallback and original title treatment.
+- Start from an existing isolated Proving Grounds skirmish scenario or prior verified replay; use supplied game rules unchanged. Record the fictional scene with existing simulator and Godot renderer, without touching the live PU or a player's campaign. No AI-generated substitute footage presented as gameplay.
+- Reuse CS-08 Replay Director/camera paths and the menu's current live backdrop. Capture real frames from existing replay with freely staged cinematic viewpoints, remove HUD through presentation-only settings, preserve the original replay for reproducibility. Use an authored shot list; edit for scale, drama, contrast and readability. For example:
+
+| Approx. time | Visual beat |
+|---|---|
+| 0–5 s | Black → immense planet/ring limb. Tiny silhouettes, slowly emerging drive glow. |
+| 5–11 s | Tight flyby past weathered hull plating and bridge lights; cut to the contrasting wide scale of a convoy. |
+| 11–20 s | Distant fictional missile trails, sparks and bright abstract railgun flashes shown as existing game effects; cut between long and near views with natural visual continuity. |
+| 20–27 s | Close-scale debris and a darkened ship drifting; small camera shake and brief silence give the action emotional weight. |
+| 27–35 s | A ship emerges against a planet, empty space opens, game title appears. |
+| 35–45 s | Fade into subdued background and 'Continue voyage' menu; loop seamlessly or remain quiet. |
+
+The point is the visual language of grounded space opera: harsh light, scale, darkness, tension, crew stakes. Use original game art, original typography, and original soundtrack or actual licensed/owned game sounds. No copied show footage, score, logos or direct recreation. A silent version is acceptable. Accessibility: reduced motion, reduced flashes, independent volume/mute, skip from initial screen; no obligatory video every launch.
+- Produce a 1080p desktop master if resource headroom allows, plus a smaller compressed fallback or poster for mobile/low-end. Use the game's available playback support; validate actual codec on target platforms rather than hard-code assumptions. Large raw captures/transcodes on spare storage; do not check huge render caches/video intermediates into Git. Keep bounded distribution asset; note exact build, replay seed/source and capture/edit commands.
+- Keep menu input responsive immediately, no auto-connect or modify persistent state, settings and accessibility remain functional. Continue, careers, training, co-op and Creator access usable regardless of video.
+**Exit:** actual recorded replay and playable edited clip, visual review at 1080p and smaller UI size, no overlays obscuring the title/navigation; skip/fallback/mute settings working; clean startup and repeated open/close without stale audio/video or resources. Test normal desktop and mobile UI, report actual Android hardware separately. Provide clip and three source screenshots with provenance. Do not require a new rendering engine or rewrite gameplay to produce a shot.
+
+### A8 — Vertical campaign integration, shakedown, release and handover
+**Depends:** A0–A7. **Outputs:** coherent release candidate, updated docs and replay evidence, follow-up list prioritized by actual friction.
+- Fresh solo local career, one deeper authored chain, then a long-haul company/science/passenger journey. Show at least one missed/declined opportunity, logged return after reconnect, material port consequence, and a meaningful upgrade/new line of work.
+- Run multi-seat web/native sessions with actual authorisation boundaries. Show mobile UI and approved actions in packaged build if feasible; export from spare drive if SSD low, bump visible build marker/version together, retain signing/install continuity. Do not replace a normal save.
+- Native menu with intro and reduced-motion fallback. Provide launch instructions from usual checkout and specific playtest scenarios. Preserve original working training/sandbox/replay paths; no unrelated engine or weapon changes.
+**Exit:** regression gates green, a full fresh-to-developed career trace, actual native and web integration, stable save/reload/long-run economy, title clip proof, explicit human/physical-device UAT pending if unavailable. Merge coherent PRs in order when authorised checks permit; leave a short next-sprint handoff.
+
+## 6. Cross-phase quality gates
+
+**Correctness:** preserve single authoritative Python world, client command permissions, versioned content and saved IDs, finite inventory, finite time, actual transport, accounting, seat boundaries, no FoW leakage, monotonic journal and stable RNG across restart. Verify old and fresh saves on isolated copies. A duplicate callback cannot duplicate offers, decisions, custody or payment. Authored content never uses privileged live operations as a player shortcut.
+
+**Simulation and UI:** keep scenario/regression tools already in repo; run focused tests first, then related cross-track suites, strict scenario audit, lore-copy lint, native layout checks and live Chrome/Godot where relevant. Add fixtures for paired outcomes and a seeded broad regression; no arbitrary snapshot-size growth. Use production event/card UI for actual gameplay drivers, not test-only functions. Record exact commands, commit, fixture, observed state, screenshots and whether CI/native/physical/human were run. If a failure predates the sprint, reproduce on clean baseline rather than ignoring it.
+
+**Performance:** idle director should not scan the whole world every frame; bounded candidate queues, history and per-player active offers. Record baseline and after-change CPU/memory/db/WAL/traffic and rendered frame-time on representative hardware. Preserve existing telemetry cadence. Run faster soaks only on isolated fixtures; never advance a real world arbitrarily for a test. Set thresholds from A0 evidence. Keep <4 GiB system SSD threshold for heavy builds/exports; use spare volume when available, never delete active files/saves/log history without authorization.
+
+**Content and aesthetics:** own the original setting. Each beat has a believable source, outcome and second-arrival consequence. Copy should sound like bridge or port personnel, not a developer. No out-of-context text walls. UI readability at desktop and phone sizes; warning, action and actual state distinct. Show meaningful changes on-screen and in actual world data. Prefer new authored content from existing templates and art kits over repeated V1 subsystems; polish the user-facing result.
+
+**Definition of finished:** a player can do the thing through the normal UI, the game responds visibly, consequences persist and affect another real system, a second arrival is different, earlier careers still work, and the evidence shows it. A green unit test or a static screenshot alone is insufficient.
+
+## 7. Agentic workflow and handoff
+
+- One writing agent, existing checkout `~/games/spaceship-sim-v3`; no routine new folders/worktrees, destructive stashes, resets, or forced merges. Check branch/status, local uncommitted changes, current writer, disk space and remote head. Preserve existing work. Use current authorised repo/branches; this planning-only PR does not authorize rewriting GDD or altering live save.
+- Use a strong reasoning model for A0 architecture/ambiguity and critical review only. Use available Antigravity high-capability build model or fresh Codex Sol medium/high for bounded implementation. At phase boundaries start a fresh session with this doc, active sprint, relevant files and terse handoff. Check quotas; reserve capacity for verification and integrate incrementally. Avoid broad repeated repo scans and reusing huge old contexts.
+- Each sprint: update sprint ledger with dependencies, concrete tasks, tests and art requirements; implement coherent complete flow; run tests; log evidence; commit and PR; advance only when automated gates pass. No waiting on user for ordinary reversible decisions; record human test checklist, ask only for genuine scope decisions or required approvals. Do not claim a human result from automated inputs.
+- Maintain a compact running ledger: sprint ID, status, base/head, what player can now do, remaining defects, evidence links, live UAT caveats, next dependencies, migration compatibility, quota/disk guard. Preserve handoff if budget runs out. At two unsuccessful attempts on the same blocker, stop repeating, isolate cause, record repair/rethink/park decision and continue independent docs/content.
+- Reconcile any existing roadmap changes, tests and decisions, do not overwrite ongoing development. At end of each phase provide actual proof to user with one concise PR update. Include no secrets or private access configuration in footage or docs.
+
+## 8. Copy/paste kickoff for an implementation agent
+
+Work in the existing Spaceship Sim V3 checkout. Read AGENTS.md, GDD.md, ROADMAP.md, TEST_EVIDENCE.md and docs/persistent/LIVING_SOL_ADVENTURES_ROADMAP.md. This programme is the agreed direction: make the PU a compelling playable career with interwoven authored and procedural adventures, consequences, a lively world, balanced access to meaningful jobs and an opening cinematic made from real in-game replay footage. Preserve the hard-sim foundation and current player saves.
+
+First reconcile local and remote state, current writer, existing F-01–F-04, PU-31/36/37, creator/replay tools and PR #145. Establish A0 evidence, distinguish implemented features from unverified experience, and produce an actionable ordered ledger. Then implement A1 through A8 in logical order with coherent, fully integrated PRs. Take A7 capture preparation independently only when it won't conflict with the writer or storage. Do not stop after a single superficial feature; a sprint's success is the complete ordinary-input loop, visible persistent aftermath and tested continuation, not a new menu or fake fixture. Complete as much of the programme as the available quota permits, reserving time for verification and a concise recovery handoff. Keep code and art style consistent with the existing original universe. Do not introduce a competing simulation, personal time acceleration, real-world combat engineering requirements, or a new engine. When a genuine blocker prevents one item, preserve evidence, park it and continue unrelated content/test preparation. Report actual proof and unrun UAT separately.
