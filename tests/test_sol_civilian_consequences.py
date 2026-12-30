@@ -3,9 +3,10 @@ import asyncio
 import os
 from pathlib import Path
 import tempfile
+from time import perf_counter, process_time
 import unittest
 
-from flight_lab.universe.ceres_world import create_ceres_universe, open_ceres_universe
+from flight_lab.universe.ceres_world import create_ceres_universe, create_sol_universe, open_ceres_universe
 from flight_lab.universe.clock import NS_PER_SECOND
 from tests.test_ls02_freight_economy_and_career_depth import _make_gateway, _move_and_dock
 from tests.test_pu31_interactive_comms_and_blackbox import _spawn_wreck_near
@@ -243,3 +244,162 @@ class CivilianConsequencesTests(unittest.TestCase):
                     record = next(cr for cr in self.world.crises.history if cr.crisis_id == crisis_id)
                 self.assertEqual(record.deadline_ns, result["crisis"]["deadline_ns"])
                 self.assertFalse(self.world.get_story_arcs(SHIP, account_id=CAPTAIN)["civilian_contacts"])
+
+
+class CivilianSchedulerSoakTests(unittest.TestCase):
+    def test_seeded_mixed_work_recurrence_across_sol_regions(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        first = self.run_sol_watch(Path(folder.name) / "first.db", reverse_presence=False)
+        second = self.run_sol_watch(Path(folder.name) / "second.db", reverse_presence=True)
+        self.assertEqual(first, second)
+
+    def run_sol_watch(self, db, *, reverse_presence, npc_count=8):
+        start_wall, start_cpu = perf_counter(), process_time()
+        world, _ = create_sol_universe(db, seed=2026, player_ships=3, npc_count=npc_count)
+        self.addCleanup(lambda: world.close(clean_shutdown=True))
+        titan = "titan_industrial_hub"
+        captains = ((CAPTAIN, SHIP, LOW), ("acc_pilot2", "kestrel_03", titan))
+        _move_and_dock(world, "kestrel_03", titan)
+
+        def start():
+            world.runtime.start()
+            # Keep unrelated organic offers out of the scripted workload.
+            world.ambient_events.next_event_ns = 7 * 86400 * NS_PER_SECOND
+            world.crises.next_crisis_ns = 7 * 86400 * NS_PER_SECOND
+
+        def scan():
+            watch = world.ambient_events.civilian_watch
+            for account, ship, _ in (reversed(captains) if reverse_presence else captains):
+                watch.note_presence(account, ship)
+            world.advance_by_seconds(65)
+            world.advance_by_seconds(2)
+            return watch
+
+        def shortage(station):
+            result = world.trigger_sector_crisis(kind="STATION_SHORTAGE_CRISIS", station_id=station,
+                                                 commodity_id="water_ice_kg")
+            self.assertTrue(result["ok"], result)
+            return result["crisis"]
+
+        def reconcile():
+            result = world.trade.reconcile_ledger()
+            self.assertTrue(result["ok"], result)
+
+        def assert_settlement(crisis):
+            crisis_id = crisis["crisis_id"]
+            receipt = [r for r in world.trade.custody_receipts.values() if r.get("crisis_id") == crisis_id]
+            self.assertEqual(len(receipt), 1)
+            self.assertEqual(receipt[0]["payouts_by_account"], {CAPTAIN: crisis["reward_minor"]})
+            payments = world.store.conn.execute(
+                "SELECT amount_minor FROM money_ledger WHERE reason=?",
+                (f"crisis_resolved:{crisis_id}",),
+            ).fetchall()
+            self.assertEqual([row[0] for row in payments], [crisis["reward_minor"]])
+
+        def save_sizes():
+            wal = db.with_name(db.name + "-wal")
+            return db.stat().st_size, wal.stat().st_size
+
+        start()
+        regions = {world.catalogue.stations[station].region_id for _, _, station in captains}
+        self.assertEqual(regions, {"belt", "saturn"})
+        world.scheduler.nodes[SHIP].engineering.drive_wear = 0.35
+        overhaul = world.ship_crew_ops_action(
+            SHIP, principal_id=CAPTAIN,
+            payload={"action": "start_maintenance", "subsystem": "drive", "command_id": "soak-overhaul"},
+        )
+        self.assertTrue(overhaul["ok"], overhaul)
+        world.advance_by_seconds(6000)
+        self.assertEqual(scan().active[CAPTAIN].template_id, "yard_release_note")
+        yard = world.comms.active_hail_for_ship(SHIP, account_id=CAPTAIN)
+        self.assertIsNotNone(yard)
+        self.assertTrue(world.reply_ship_hail(
+            SHIP, hail_id=yard.hail_id, choice_id="readback", principal_id=CAPTAIN,
+        )["ok"])
+        world.advance_by_seconds(1800)
+
+        trace = []
+        sizes = []
+        for cycle in range(3):
+            if cycle == 0:
+                crises = [shortage(port) for _, _, port in captains]
+            else:
+                # Leave enough room for a scan both before and after the 12h template cooldown.
+                world.advance_by_seconds(43200 - 240)
+                crises = [shortage(port) for _, _, port in captains]
+                watch = scan()
+                self.assertFalse(watch.active)
+                for account, ship, _ in captains:
+                    self.assertIn("between watches", watch.watch_summary(account, ship))
+                world.advance_by_seconds(240)
+
+            watch = scan()
+            self.assertEqual(set(watch.active), {account for account, _, _ in captains})
+            receipts = []
+            for (account, ship, station), crisis in zip(captains, crises):
+                record = watch.active[account]
+                self.assertEqual((record.template_id, record.station_id, record.evidence_id),
+                                 ("relief_board_readback", station, crisis["crisis_id"]))
+                hail = world.comms.active_hail_for_ship(ship, account_id=account)
+                self.assertIsNotNone(hail)
+                trace.append((record.instance_id, record.ordinal, record.sender, record.created_ns, hail.hail_id))
+                request = dict(hail_id=hail.hail_id, choice_id="read", principal_id=account,
+                               command_id=f"relief-{account}-{cycle}")
+                receipt = world.reply_ship_hail(ship, **request)
+                self.assertTrue(receipt["ok"], receipt)
+                receipts.append((ship, request, receipt))
+                self.assertEqual(world.crises.active_crises[record.evidence_id].deadline_ns,
+                                 crisis["deadline_ns"] + 1800 * NS_PER_SECOND)
+
+            self.assertGreater(crises[0]["reward_minor"], 0)
+            trade_receipts = []
+            for action in ("buy", "sell"):
+                request = dict(
+                    ship_id=SHIP, principal_id=CAPTAIN, action=action, commodity_id="water_ice_kg",
+                    amount_kg=240.0, immediate=True, command_id=f"relief-cargo-{action}-{cycle}",
+                )
+                trade = world.trade.execute_trade(**request)
+                self.assertTrue(trade["ok"], trade)
+                trade_receipts.append((request, trade))
+            self.assertNotIn(crises[0]["crisis_id"], world.crises.active_crises)
+            self.assertEqual(world.crises.history[-1].progress_kg, 240.0)
+            reconcile()
+            world.persist()
+            assert_settlement(crises[0])
+            sizes.append(save_sizes())
+            journal = watch.export_state()
+            world.close(clean_shutdown=True)
+            world = open_ceres_universe(db, require_recovery_if_unclean=True)
+            start()
+            watch = world.ambient_events.civilian_watch
+            self.assertFalse(watch.presence)
+            self.assertEqual(watch.export_state(), journal)
+            for ship, request, receipt in receipts:
+                self.assertEqual(world.reply_ship_hail(ship, **request), {**receipt, "replayed": True})
+            ledger_before_replay = world.trade.reconcile_ledger()
+            for request, receipt in trade_receipts:
+                self.assertEqual(world.trade.execute_trade(**request), {**receipt, "replayed": True})
+            self.assertEqual(world.trade.reconcile_ledger(), ledger_before_replay)
+            self.assertEqual(world.crises.active_crises[crises[1]["crisis_id"]].deadline_ns,
+                             crises[1]["deadline_ns"] + 1800 * NS_PER_SECOND)
+            assert_settlement(crises[0])
+            reconcile()
+
+        self.assertEqual({account: len(rows) for account, rows in watch.journal.items()},
+                         {CAPTAIN: 2, "acc_pilot2": 1})
+        for account, ship, _ in captains:
+            deck = world.comms.comms_deck_for_ship(
+                ship, account_id=account, now_ns=world.runtime.clock.sim_time_ns,
+            )
+            history = [row["id"] for row in deck["comms_history"]]
+            self.assertLessEqual(len(history), 8)
+            self.assertEqual(len(history), len(set(history)))
+            self.assertIsNone(deck["active_hail"])
+        self.assertEqual([len(watch.history_for_ship(account, ship)) for account, ship, _ in captains], [2, 1])
+        self.assertEqual(len({row[0] for row in trace}), len(trace))
+        if os.environ.get("SOL_A2_SOAK_METRICS"):
+            print(f"A2 soak: {world.runtime.clock.sim_time_ns / NS_PER_SECOND / 3600:.2f} sim h, "
+                  f"{perf_counter() - start_wall:.2f}s wall, {process_time() - start_cpu:.2f}s CPU, "
+                  f"SQLite (DB, WAL) bytes by cycle: {sizes}")
+        return trace
