@@ -4,10 +4,12 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+from statistics import median
 import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -29,20 +31,17 @@ class TestH02SaveAndEconomyPerf(unittest.TestCase):
             world, _ = create_sol_universe(db, npc_count=DEFAULT_SOL_NPC_COUNT, player_ships=3)
             try:
                 world.runtime.start()
-                world.persist(clean_shutdown=False, create_checkpoint=True)
-                # Take median of 3 steady-state checkpoint saves to avoid periodic WAL truncate jitter
+                for _ in range(8):
+                    world.persist(clean_shutdown=False, create_checkpoint=True)
+                # Sample two full WAL truncation intervals, including maintenance saves.
                 samples: list[float] = []
                 last_res: dict = {}
-                for _ in range(3):
+                for _ in range(16):
                     t0 = time.perf_counter()
                     last_res = world.persist(clean_shutdown=False, create_checkpoint=True)
                     samples.append((time.perf_counter() - t0) * 1000.0)
-                med_ms = sorted(samples)[1]
+                med_ms = median(samples)
                 budget_ms = 120.0 if os.environ.get("GITHUB_ACTIONS") == "true" else 80.0
-                self.assertLess(
-                    med_ms, budget_ms, f"Median 105-NPC checkpoint save {med_ms:.1f} ms >= {budget_ms:.1f} ms (samples={samples})"
-                )
-
                 expected_hash = world.runtime.canonical_state_hash()
                 self.assertEqual(last_res["state_hash"], expected_hash)
 
@@ -50,16 +49,69 @@ class TestH02SaveAndEconomyPerf(unittest.TestCase):
                     "SELECT payload FROM checkpoints WHERE checkpoint_id=?",
                     (last_res["checkpoint_id"],),
                 ).fetchone()
-                parsed = json.loads(zlib.decompress(row[0]).decode("utf-8"))
                 ref_bundle = world.runtime.export_snapshot_bundle(copy_data=True)
                 ref_bundle["generation"] = last_res["generation"]
-                self.assertEqual(parsed, ref_bundle)
+                reference = json.dumps(ref_bundle, sort_keys=True, separators=(",", ":")).encode("utf-8")
+                self.assertTrue(zlib.decompress(row[0]) == reference, "Checkpoint differs from canonical JSON")
 
                 # Verify wipe clears incremental ship_state cache cleanly
                 world.store.reset_universe_data(world.runtime.universe_id, preserve_memberships=True)
                 self.assertEqual(len(world.store._persisted_ship_state_cache), 0)
+                self.assertLess(
+                    med_ms, budget_ms, f"Median 105-NPC checkpoint save {med_ms:.1f} ms >= {budget_ms:.1f} ms (samples={samples})"
+                )
             finally:
                 world.close(clean_shutdown=True)
+
+    def test_checkpoint_rollback_and_retry_persists_changed_config_and_ship(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="h02_retry_") as td:
+            db = Path(td) / "h02_ceres.db"
+            world, _ = create_ceres_universe(db, npc_count=2)
+            try:
+                world.runtime.start()
+                store = world.store
+                uid = world.runtime.universe_id
+                ship = world.runtime.registry.active_ships()[0]
+                cache_key = (uid, ship.entity_id)
+                previous = world.persist()["checkpoint_id"]
+                previous_config = store.get_universe_metadata(uid)["config_json"]
+                previous_ship = store._persisted_ship_state_cache[cache_key]
+                world.runtime.config["checkpoint_probe"] = {"name": "Éos"}
+                ship.revision += 1
+                ship_revision = ship.revision
+
+                save_services = world._in_tx_save_trade
+
+                def fail_after_service_writes(*args):
+                    save_services(*args)
+                    raise RuntimeError("injected checkpoint failure")
+
+                with patch.object(store, "_in_tx_save_hook", fail_after_service_writes):
+                    with self.assertRaisesRegex(RuntimeError, "injected checkpoint failure"):
+                        world.persist()
+
+                self.assertFalse(store.conn.in_transaction)
+                self.assertEqual(store.get_universe_metadata(uid)["config_json"], previous_config)
+                self.assertEqual(store._persisted_ship_state_cache[cache_key], previous_ship)
+                self.assertEqual(
+                    store.conn.execute("SELECT checkpoint_id FROM checkpoints ORDER BY rowid DESC LIMIT 1").fetchone()[0],
+                    previous,
+                )
+
+                saved = world.persist()
+                self.assertEqual(saved["state_hash"], world.runtime.canonical_state_hash())
+                self.assertNotEqual(saved["checkpoint_id"], previous)
+                self.assertNotEqual(store._persisted_ship_state_cache[cache_key], previous_ship)
+            finally:
+                world.store.close()
+
+            recovered = open_ceres_universe(db, require_recovery_if_unclean=True)
+            try:
+                self.assertEqual(recovered.runtime.lifecycle, "RECOVERY_REQUIRED")
+                self.assertEqual(recovered.runtime.config["checkpoint_probe"], {"name": "Éos"})
+                self.assertEqual(recovered.runtime.registry.get(ship.entity_id).revision, ship_revision)
+            finally:
+                recovered.close(clean_shutdown=True)
 
     def test_02_deferred_persist_flushes_at_end_of_advance_to(self) -> None:
         with tempfile.TemporaryDirectory(prefix="h02_defer_") as td:

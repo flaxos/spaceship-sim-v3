@@ -45,6 +45,17 @@ def _canonical_json(obj: Any) -> str:
     return _CANON_ENCODER.encode(obj)
 
 
+def _canonical_object_bytes(encoded_fields: dict[str, bytes]) -> bytes:
+    """Assemble canonical JSON from fields whose values are already encoded."""
+    parts = [b"{"]
+    separator = b""
+    for key in sorted(encoded_fields):
+        parts.extend((separator, _canonical_json(key).encode("utf-8"), b":", encoded_fields[key]))
+        separator = b","
+    parts.append(b"}")
+    return b"".join(parts)
+
+
 class UniverseStore:
     """Single-writer durable SQLite WAL persistence engine for Persistent Universe (ADR-081)."""
 
@@ -192,25 +203,29 @@ class UniverseStore:
             ej = _canonical_json(ent_d)
             ent_json_by_id[eid_s] = ej
             ent_json_ordered.append(ej)
-        reg_json = '{"entities":[' + ",".join(ent_json_ordered) + '],"universe_seed":' + str(int(bundle["registry"]["universe_seed"])) + "}"
+        registry_bytes = (
+            '{"entities":[' + ",".join(ent_json_ordered)
+            + '],"universe_seed":' + str(int(bundle["registry"]["universe_seed"])) + "}"
+        ).encode("utf-8")
+        config_json = _canonical_json(bundle["config"])
+        clock_json = _canonical_json(bundle["clock"])
 
-        # Compute deterministic canonical state_hash reusing pre-encoded entity JSON strings (zero double dumps!)
-        shared_top_json: dict[str, str] = {}
+        # Share the canonical field encodings across the database row, state hash and checkpoint.
+        shared_top_json: dict[str, bytes] = {"config": config_json.encode("utf-8")}
         for bk, bv in bundle.items():
-            if bk in ("registry", "generation", "clean_shutdown", "clock"):
+            if bk in ("registry", "generation", "clean_shutdown", "clock", "config"):
                 continue
-            shared_top_json[bk] = _canonical_json(bv)
+            shared_top_json[bk] = _canonical_json(bv).encode("utf-8")
         hash_clk = dict(bundle["clock"])
         hash_clk["last_wall_utc"] = ""
         hash_clk["rate_history"] = [
             {**entry, "wall_utc": ""} for entry in hash_clk.get("rate_history", ())
         ]
         hash_top_json = dict(shared_top_json)
-        hash_top_json["clean_shutdown"] = "false"
-        hash_top_json["clock"] = _canonical_json(hash_clk)
-        hash_top_json["registry"] = reg_json
-        hash_raw = "{" + ",".join(f'{json.dumps(k)}:{hash_top_json[k]}' for k in sorted(hash_top_json.keys())) + "}"
-        state_hash = _sha256_bytes(hash_raw.encode("utf-8"))
+        hash_top_json["clean_shutdown"] = b"false"
+        hash_top_json["clock"] = _canonical_json(hash_clk).encode("utf-8")
+        hash_top_json["registry"] = registry_bytes
+        state_hash = _sha256_bytes(_canonical_object_bytes(hash_top_json))
         bundle["generation"] = gen
 
         self.conn.execute("BEGIN IMMEDIATE")
@@ -261,10 +276,10 @@ class UniverseStore:
                     runtime.lifecycle,
                     now_utc,
                     c_shut,
-                    _canonical_json(runtime.clock.export_state()),
+                    clock_json,
                     _canonical_json(runtime.clock.rate_history),
                     _canonical_json(recovery_choice or {}),
-                    _canonical_json(runtime.config),
+                    config_json,
                 ),
             )
 
@@ -461,14 +476,11 @@ class UniverseStore:
             if create_checkpoint:
                 ckpt_id = f"ckpt_{gen}_{runtime.clock.sim_time_ns}_{uuid.uuid4().hex[:8]}"
                 ckpt_top_json = dict(shared_top_json)
-                ckpt_top_json["clean_shutdown"] = "true" if bundle["clean_shutdown"] else "false"
-                ckpt_top_json["clock"] = _canonical_json(bundle["clock"])
-                ckpt_top_json["generation"] = str(int(gen))
-                ckpt_top_json["registry"] = reg_json
-                raw_bytes = (
-                    "{" + ",".join(f'{json.dumps(k)}:{ckpt_top_json[k]}' for k in sorted(ckpt_top_json.keys())) + "}"
-                ).encode("utf-8")
-                blob = zlib.compress(raw_bytes, level=1)
+                ckpt_top_json["clean_shutdown"] = b"true" if bundle["clean_shutdown"] else b"false"
+                ckpt_top_json["clock"] = clock_json.encode("utf-8")
+                ckpt_top_json["generation"] = str(gen).encode("ascii")
+                ckpt_top_json["registry"] = registry_bytes
+                blob = zlib.compress(_canonical_object_bytes(ckpt_top_json), level=1)
                 blob_sha = _sha256_bytes(blob)
                 self.conn.execute(
                     """
