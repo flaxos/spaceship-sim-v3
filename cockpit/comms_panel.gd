@@ -245,6 +245,9 @@ func update_state(snapshot: Dictionary) -> void:
 					var ch_v: Variant = hd.get("choice", null)
 					var ch_str := "" if ch_v == null else str(ch_v)
 					var tail := (" -> " + ch_str) if not ch_str.is_empty() else " [OPEN]"
+					var outcome := str(hd.get("outcome_note", ""))
+					if not outcome.is_empty():
+						tail = " — " + outcome
 					var sec_t := maxi(0, int(int(hd.get("tick", 0)) / 60))
 					lines.append("%02d:%02d %s: %s%s" % [sec_t / 60, sec_t % 60, str(hd.get("sender", "")), str(hd.get("text", "")), tail])
 	_log_lbl.text = "\n".join(lines)

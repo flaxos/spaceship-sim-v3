@@ -4,6 +4,23 @@ import tempfile
 import unittest
 
 from flight_lab.universe.ceres_world import create_ceres_universe, open_ceres_universe
+from flight_lab.universe.rations_watch import new_watch
+from tools.sol_first_hour_trace import trace
+
+
+class CeresReceivingWatchTests(unittest.IsolatedAsyncioTestCase):
+    async def test_quiet_outbound_and_receiving_watch_round_trip(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result = await trace(Path(tmp) / "watch.db", "freight", 2026, watch="accept")
+        self.assertIn("receiving log signed", result["receiving_watch"]["receipt"])
+
+    def test_receiving_shift_varies_reproducibly_with_seed(self):
+        def sender(seed):
+            return new_watch(seed, "acc_captain", "hesper_01").sender
+
+        shifts = [sender(seed) for seed in range(16)]
+        self.assertEqual(shifts, [sender(seed) for seed in range(16)])
+        self.assertEqual(len(set(shifts)), 2)
 
 
 class CeresCareerRecoveryTests(unittest.TestCase):
