@@ -114,7 +114,7 @@ class TestF02AtmosphereAndPayoff(unittest.TestCase):
                 async def tick() -> None:
                     while True:
                         await asyncio.sleep(0.1)
-                        world.advance_by_seconds(0.1)
+                        world.advance_by_seconds(0.5)
 
                 ticking = asyncio.create_task(tick())
                 try:

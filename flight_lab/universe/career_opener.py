@@ -25,7 +25,7 @@ OPENER_STEP_SPECS: tuple[dict[str, str], ...] = (
     {
         "step_id": "undock",
         "title": "Undock & Clear Berth",
-        "prompt": "Cast off from berth or plot your first hop across Ceres orbit.",
+        "prompt": "At Ceres, pick up work before casting off for your first delivery.",
         "action_id": "plot_first_hop",
         "action_label": "PLOT FIRST HOP",
     },
@@ -133,10 +133,9 @@ class CareerOpenerTracker:
         # 1. Undock & clear berth
         ship_plans = []
         if autonomy is not None and isinstance(getattr(autonomy, "plans", None), dict):
-            ship_plans = [p for p in autonomy.plans.values() if str(getattr(p, "ship_id", "")) == str(ship_id)]
+            ship_plans = [p for p in autonomy.plans.values() if p.candidate.ship_id == ship_id]
         if (
             (node is not None and getattr(node, "fidelity", "") != "DOCKED")
-            or bool(ship_plans)
             or (dock_st and dock_st != "ceres_low_depot")
         ):
             found.add("undock")
@@ -144,7 +143,7 @@ class CareerOpenerTracker:
         # 2. Epstein flip-and-burn transfer
         active_or_done_plan = any(
             str(getattr(p, "status", "")).upper() in (
-                "ACTIVE", "BURNING", "COASTING", "FLIPPING", "BRAKING", "APPROACHING", "COMPLETED",
+                "EXECUTING", "COMPLETED",
             )
             for p in ship_plans
         )
@@ -152,7 +151,7 @@ class CareerOpenerTracker:
             found.add("undock")
             found.add("flip_burn")
 
-        # 3. Paid delivery (freight contract or trade sale / story payout)
+        # 3. Paid delivery (freight, passengers, or trade/story proceeds)
         acct_wid = trade.account_wallet_id(account_id) if trade is not None else ""
         if trade is not None:
             if any(
@@ -171,6 +170,13 @@ class CareerOpenerTracker:
                         ):
                             found.add("paid_delivery")
                             break
+
+        passenger_ops = getattr(world, "passengers", None)
+        if passenger_ops is not None and any(
+            m.status == "COMPLETED" and m.settled_minor > 0
+            and m.assigned_account_id == account_id for m in passenger_ops.manifests.values()
+        ):
+            found.add("paid_delivery")
 
         # 4. Refuel reaction mass
         if trade is not None:

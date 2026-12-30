@@ -8,8 +8,8 @@ func _initialize() -> void:
 	call_deferred("_run")
 
 
-func _until(condition: Callable) -> bool:
-	var deadline := Time.get_ticks_msec() + 6000
+func _until(condition: Callable, timeout_ms: int = 6000) -> bool:
+	var deadline := Time.get_ticks_msec() + timeout_ms
 	while not condition.call():
 		if Time.get_ticks_msec() >= deadline:
 			return false
@@ -94,6 +94,19 @@ func _run() -> void:
 		"Reclaim must work"):
 		return
 	if not _require(not client.is_armed(), "Reclaim must leave Helm disarmed"):
+		return
+	hud.open_drawer("TRADE")
+	var panel: Control = helm._cic_holotable.orbital_panel
+	var guide: Label = panel.find_child("PuCeresCareerMessage", true, false)
+	var deliver: Button = panel.find_child("PuMissionPrimaryBtn", true, false)
+	if not _require(await _until(func() -> bool:
+		return guide != null and "Hard latch confirmed" in guide.text and deliver != null and not deliver.disabled
+	), "Trade card should show the settled berth and deliver action after rejoin"):
+		return
+	deliver.pressed.emit()
+	if not _require(await _until(func() -> bool:
+		return "Freight landed" in guide.text and "return load" in guide.text
+	, 14000), "Trade card should show the real settlement and return decision. Readout: " + guide.text + " | " + hud._conn_lbl.text):
 		return
 	print("MOBILE FREIGHT REJOIN PASS")
 	quit()

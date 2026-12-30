@@ -767,7 +767,7 @@
     },
     "/api/v2/career-opener": {
       "get": {
-        "summary": "Read account 5-beat First-15-Minutes PU Career Opener progress and graduation bonus status (F-01, ADR-156)"
+        "summary": "Read account opener progress and, on eligible Ceres ships, the optional career_guide with next action, local offers and settlement feedback"
       }
     },
     "/api/v2/career-opener/action": {

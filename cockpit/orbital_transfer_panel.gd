@@ -13,6 +13,7 @@ signal candidate_selected(plan_id: String)
 signal plan_approve_requested(plan_id: String, candidate_hash: String)
 signal plan_action_requested(action: String)
 signal station_service_requested(service: String)
+signal career_refuel_requested(amount_kg: float)
 signal crew_ops_action_requested(payload: Dictionary)
 signal company_action_requested(payload: Dictionary)
 signal passenger_action_requested(payload: Dictionary)
@@ -325,6 +326,9 @@ var _contract_scope: String = "local"
 var _ctr_scope_local_btn: Button
 var _ctr_scope_all_btn: Button
 var _ctr_scope_note_lbl: Label
+var _ceres_career_label: Label
+var _ceres_career_actions: HFlowContainer
+var _ceres_career_signature := ""
 var _mission_card_panel: PanelContainer
 var _mission_card_sb: StyleBoxFlat
 var _mission_badge_lbl: Label
@@ -1618,6 +1622,16 @@ func _ready() -> void:
 	_mission_title_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_mission_title_lbl.add_theme_color_override("font_color", Color("eef4ff"))
 	mc_v.add_child(_mission_title_lbl)
+
+	_ceres_career_label = Label.new()
+	_ceres_career_label.name = "PuCeresCareerMessage"
+	_ceres_career_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_ceres_career_label.visible = false
+	mc_v.add_child(_ceres_career_label)
+
+	_ceres_career_actions = HFlowContainer.new()
+	_ceres_career_actions.name = "PuCeresCareerActions"
+	mc_v.add_child(_ceres_career_actions)
 
 	_mission_warn_lbl = Label.new()
 	_mission_warn_lbl.name = "PuMissionRemoteWarn"
@@ -4115,9 +4129,56 @@ func _refresh_mission_return_offer(my_ship: String, dock_st: String, has_active_
 	_mission_return_row.visible = true
 
 
+func _refresh_ceres_career() -> void:
+	var opener: Dictionary = _state.get("career_opener", {})
+	var my_ship := str(_state.get("ship_id", ""))
+	var guide: Dictionary = opener.get("career_guide", {}) if str(opener.get("ship_id", "")) == my_ship and not bool(opener.get("dismissed", false)) else {}
+	var message := str(guide.get("message", ""))
+	_ceres_career_label.text = message
+	_ceres_career_label.visible = not message.is_empty()
+	var offers: Array = guide.get("offers", [])
+	var signature := JSON.stringify([my_ship, offers])
+	if signature == _ceres_career_signature:
+		return
+	_ceres_career_signature = signature
+	for child in _ceres_career_actions.get_children():
+		_ceres_career_actions.remove_child(child)
+		child.queue_free()
+	for value in offers:
+		var offer: Dictionary = value
+		var button := Button.new()
+		button.text = str(offer.get("label", ""))
+		button.custom_minimum_size.y = 44.0
+		button.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		button.pressed.connect(func() -> void:
+			if signature != _ceres_career_signature:
+				return
+			var item_id := str(offer.get("id", ""))
+			match str(offer.get("kind", "")):
+				"freight":
+					contract_accept_requested.emit(item_id)
+				"passengers":
+					passenger_action_requested.emit({"action": "accept", "manifest_id": item_id, "expected_revision": int(offer.get("revision", 0))})
+				"refuel":
+					career_refuel_requested.emit(float(offer.get("amount_kg", 0.0)))
+				"return_freight":
+					trade_action_requested.emit("return_closed_freight", {"contract_id": item_id})
+				"services":
+					if not _mobile_decks.is_empty():
+						mobile_deck_requested.emit("SERVICE")
+					else:
+						set_workspace_view_mode("MARKET")
+						_loadout_refit_opt.grab_focus()
+		)
+		_ceres_career_actions.add_child(button)
+
+
 func _refresh_active_mission_card() -> void:
 	if _mission_card_panel == null:
 		return
+	_refresh_ceres_career()
+	_mission_title_lbl.show()
+	var ap: Dictionary = _state.get("active_plan", {})
 	var dock_st := str(_state.get("docked_station_id", ""))
 	var ship_body := _frame_primary_body(str(_state.get("frame_id", "BCI:ceres"))).to_lower()
 	var my_ship := str(_state.get("ship_id", ""))
@@ -4169,6 +4230,10 @@ func _refresh_active_mission_card() -> void:
 			elif p_st == "BOARDED" and dock_st == p_dst:
 				_mission_action = "pax_disembark"
 				_mission_primary_btn.text = "DISEMBARK (+%.0f Cr)" % p_fare
+			elif str(ap.get("dest_station_id", "")) == p_dst and str(ap.get("status", "")) in ["APPROVED", "QUEUED", "EXECUTING", "HOLDING"]:
+				_mission_action = ""
+				_mission_primary_btn.text = "EN ROUTE TO DESTINATION"
+				_mission_primary_btn.disabled = true
 			else:
 				_mission_action = "pax_plot"
 				_mission_pax_dest_sid = p_dst
@@ -4292,7 +4357,8 @@ func _refresh_active_mission_card() -> void:
 		_mission_warn_lbl.visible = false
 		_mission_steps_box.visible = false
 		_mission_cancel_btn.visible = false
-		_mission_title_lbl.text = "Pick a local freight job below (cargo is free — never buy contract cargo), or open Spot Market to buy/sell with your own credits."
+		_mission_title_lbl.text = "Choose local work, or open Spot Market to buy and sell with your own credits."
+		_mission_title_lbl.visible = not _ceres_career_label.visible
 		_mission_primary_btn.text = "BROWSE LOCAL JOBS"
 		_mission_primary_btn.disabled = false
 		return
@@ -4351,6 +4417,10 @@ func _refresh_active_mission_card() -> void:
 	elif at_dropoff:
 		_mission_action = "deliver"
 		_mission_primary_btn.text = "DELIVER CARGO (+%.0f Cr)" % reward_cr
+	elif str(ap.get("dest_station_id", "")) == dst_sid and str(ap.get("status", "")) in ["APPROVED", "QUEUED", "EXECUTING", "HOLDING"]:
+		_mission_action = ""
+		_mission_primary_btn.text = "EN ROUTE TO DROPOFF"
+		_mission_primary_btn.disabled = true
 	else:
 		_mission_action = "plot_dropoff"
 		_mission_primary_btn.text = "PLOT COURSE TO DROPOFF"

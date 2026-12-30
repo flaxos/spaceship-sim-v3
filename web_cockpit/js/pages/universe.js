@@ -1426,13 +1426,58 @@ function renderReturnFreight(shipId, dockStationId, hasActiveContract) {
   }
 }
 
+function renderCeresCareer() {
+  const panel = $("puCeresCareer");
+  if (!panel) return;
+  const opener = latestCareerOpener;
+  const guide = opener?.ship_id === activeShipId && !opener.dismissed ? opener.career_guide : null;
+  panel.hidden = !guide?.message;
+  if (panel.hidden) return;
+  $("puCeresCareerMessage").textContent = guide.message;
+  const actions = $("puCeresCareerActions");
+  const offers = guide.offers || [];
+  const signature = JSON.stringify([activeShipId, offers]);
+  if (actions.dataset.signature === signature) return;
+  actions.dataset.signature = signature;
+  actions.replaceChildren(...offers.map((offer) => {
+    const button = mkEl("button", {
+      type: "button", className: "btn teal", textContent: offer.label, "data-career-offer": offer.kind,
+    });
+    button.addEventListener("click", () => runGuardedBtn(button, async () => {
+      if (actions.dataset.signature !== signature || opener.ship_id !== activeShipId) return;
+      if (offer.kind === "freight") {
+        await acceptFreightContract(offer.id);
+      } else if (offer.kind === "passengers") {
+        await sendPassengerAction({action: "accept", manifest_id: offer.id, expected_revision: offer.revision}, "PASSENGER ROTATION ACCEPTED");
+      } else if (offer.kind === "refuel") {
+        await requestStationService("refuel_main", offer.amount_kg);
+      } else if (offer.kind === "return_freight") {
+        await submitTradeAction("return_closed_freight", {contract_id: offer.id});
+      } else if (offer.kind === "services") {
+        const drydock = $("puDrydockDetails");
+        if (drydock) {
+          applyPuUiMode("advanced");
+          applyPuDeckFilter("industry");
+          drydock.open = true;
+          drydock.scrollIntoView({behavior: "smooth", block: "nearest"});
+        }
+        return;
+      }
+      await refreshAll({forceState: true, includeSecondary: true});
+    }));
+    return button;
+  }));
+}
+
 function renderActiveMissionCard() {
   const cardEl = $("puActiveMissionCard");
   if (!cardEl) return;
+  renderCeresCareer();
   const badgeEl = $("puMissionBadge");
   const costPill = $("puMissionCostPill");
   const payPill = $("puMissionPayPill");
   const titleEl = $("puMissionTitle");
+  if (titleEl) titleEl.hidden = false;
   const warnEl = $("puMissionRemoteWarn");
   const stepsEl = $("puMissionSteps");
   const primaryBtn = $("puMissionPrimaryBtn");
@@ -1506,6 +1551,11 @@ function renderActiveMissionCard() {
           primaryBtn.dataset.missionAction = "pax_disembark";
           primaryBtn.dataset.destSid = "";
           primaryBtn.textContent = `DISEMBARK (+${paxFare.toFixed(0)} Cr)`;
+        } else if (latestCareerOpener?.ship_id === myShip && latestCareerOpener?.career_guide?.en_route
+                   && latestState?.active_plan?.dest_station_id === paxDest) {
+          primaryBtn.dataset.missionAction = "none";
+          primaryBtn.textContent = "EN ROUTE TO DESTINATION";
+          primaryBtn.disabled = true;
         } else {
           primaryBtn.dataset.missionAction = "pax_plot";
           primaryBtn.dataset.destSid = paxDest;
@@ -1657,7 +1707,9 @@ function renderActiveMissionCard() {
     if (stepsEl) stepsEl.hidden = true;
     if (cancelBtn) { cancelBtn.hidden = true; cancelBtn.dataset.contractId = ""; }
     if (titleEl) {
-      titleEl.textContent = "Pick a local freight job below (cargo is free — never buy contract cargo), or open Spot Market to buy and sell with your own credits.";
+      const hasGuide = !$("puCeresCareer")?.hidden;
+      titleEl.hidden = hasGuide;
+      titleEl.textContent = "Choose local work, or open Spot Market to buy and sell with your own credits.";
     }
     if (primaryBtn) {
       primaryBtn.disabled = false;
@@ -4425,6 +4477,7 @@ function renderAtmosphere() {
 }
 
 function renderCareerOpener() {
+  renderActiveMissionCard();
   const bar = $("puCareerOpenerBar");
   const resumeBtn = $("puResumeOpenerBtn");
   const co = latestCareerOpener;
@@ -4441,14 +4494,17 @@ function renderCareerOpener() {
     return;
   }
   bar.hidden = false;
-  const sig = JSON.stringify({ r: co.revision || 0, c: co.completed_count, b: co.bonus_claimed, s: co.ship_id || "" });
+  const hasGuide = Boolean(co.career_guide?.message);
+  const hasOutcome = Boolean(co.career_guide?.outcome?.paid_cr);
+  const sig = JSON.stringify({ r: co.revision || 0, c: co.completed_count, b: co.bonus_claimed,
+    s: co.ship_id || "", hasGuide, hasOutcome });
   if (sig === lastCareerOpenerSig && $("puOpenerBeats")?.children.length) return;
   lastCareerOpenerSig = sig;
   const badge = $("puOpenerBadge");
   if (badge) {
     badge.textContent = co.completed
       ? `OPENER COMPLETE · ${co.completed_count}/${co.total_steps}`
-      : `FIRST-15-MIN OPENER · ${co.completed_count}/${co.total_steps}`;
+      : `CAREER OPENER · ${co.completed_count}/${co.total_steps}`;
     badge.className = co.completed ? "pill ok" : "pill teal";
   }
   const rew = $("puOpenerRewardPill");
@@ -4478,7 +4534,13 @@ function renderCareerOpener() {
     if (actBtn) {
       actBtn.disabled = false;
       actBtn.dataset.openerAction = co.current_step.action_id || "plot_first_hop";
-      actBtn.textContent = co.current_step.action_label || "NEXT STEP";
+      if (hasGuide && ["undock", "flip_burn"].includes(co.current_step.step_id)) {
+        actBtn.textContent = "REVIEW CERES WORK";
+      } else if (hasOutcome && co.current_step.step_id === "refuel") {
+        actBtn.textContent = "REVIEW FUEL TOP-UP";
+      } else {
+        actBtn.textContent = co.current_step.action_label || "NEXT STEP";
+      }
     }
   }
 }
@@ -8134,7 +8196,7 @@ async function requestStationService(service, amount) {
       setStatusMsg(
         xfer <= 0.01
           ? `MAIN TANK ALREADY FULL (${cur.toFixed(0)} / ${cap.toFixed(0)} kg)`
-          : `REFUELED +${xfer.toFixed(0)} kg MAIN PROPELLANT (TANK ${cur.toFixed(0)} / ${cap.toFixed(0)} kg)`
+          : `REFUELED +${xfer.toFixed(1)} kg MAIN PROPELLANT · ${(Number(res.data.cost_minor || 0) / 100).toFixed(2)} Cr (TANK ${cur.toFixed(0)} / ${cap.toFixed(0)} kg)`
       );
     } else if (service === "rearm_weapons") {
       setStatusMsg(
@@ -8272,6 +8334,13 @@ if ($("puOpenerActionBtn")) {
       }
       return;
     }
+    const guide = latestCareerOpener?.career_guide;
+    if (guide?.message && ["plot_first_hop", "plot_flip_burn"].includes(act)) {
+      $("puActiveMissionCard")?.scrollIntoView({behavior: "smooth", block: "nearest"});
+      const next = $("puCeresCareerActions")?.querySelector("button") || $("puMissionPrimaryBtn");
+      next?.focus({preventScroll: true});
+      return;
+    }
     if (act === "plot_first_hop" || act === "plot_flip_burn") {
       const targetSt = dockSt === "ceres_high_depot" ? "ceres_low_depot" : "ceres_high_depot";
       plotCourseToStation(targetSt, "berth_alpha", `Course set to ${stationLabel(targetSt)} for your first flip-and-burn.`);
@@ -8286,6 +8355,17 @@ if ($("puOpenerActionBtn")) {
     if (act === "refuel_ship") {
       if (!dockSt) {
         setStatusMsg("Dock at any station berth first to refuel main propellant.", true);
+        return;
+      }
+      if (guide?.outcome?.paid_cr) {
+        const topUp = $("puCeresCareerActions")?.querySelector("[data-career-offer='refuel']");
+        if (topUp) {
+          topUp.scrollIntoView({behavior: "smooth", block: "nearest"});
+          topUp.focus({preventScroll: true});
+        } else {
+          applyPuDeckFilter("industry");
+          $("puStationStock")?.scrollIntoView({behavior: "smooth", block: "nearest"});
+        }
         return;
       }
       await requestStationService("refuel_main", 10000);

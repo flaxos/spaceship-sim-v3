@@ -3545,8 +3545,19 @@ func _on_contracts_completed(result: int, response_code: int, _headers: PackedSt
 	var raw_txt := body.get_string_from_utf8()
 	var parsed: Variant = JSON.parse_string(raw_txt) if not raw_txt.strip_edges().is_empty() else null
 	if parsed is Dictionary and (parsed as Dictionary).has("contracts"):
+		var previous := _ship_contract_statuses(latest_contracts)
 		latest_contracts = Array((parsed as Dictionary).get("contracts", []))
+		if _ship_contract_statuses(latest_contracts) != previous:
+			fetch_career_opener()
 		_emit_combined_snapshot()
+
+
+func _ship_contract_statuses(contracts: Array) -> Dictionary:
+	var statuses := {}
+	for contract: Dictionary in contracts:
+		if contract.get("assigned_ship_id") == ship_id:
+			statuses[contract.get("contract_id", "")] = contract.get("status", "")
+	return statuses
 
 
 func _on_standing_contracts_completed(result: int, response_code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
@@ -3765,7 +3776,10 @@ func _on_action_completed(result: int, response_code: int, _headers: PackedStrin
 				if xfer_kg <= 0.01:
 					status_message.emit("Main propellant tank already full (%.0f / %.0f kg)." % [ship_f, ship_c], false)
 				else:
-					status_message.emit("Refueled +%.0f kg main propellant (Tank: %.0f / %.0f kg)." % [xfer_kg, ship_f, ship_c], false)
+					status_message.emit("Refueled +%.1f kg main propellant for %.2f Cr (Tank %.0f / %.0f kg)." % [
+						xfer_kg, float(data.get("cost_minor", 0)) / 100.0, ship_f, ship_c,
+					], false)
+				fetch_career_opener()
 			elif kind in ["prospect_deposit", "extract_deposit"]:
 				var deposit_name := str(data.get("name", data.get("deposit_id", "deposit")))
 				if kind == "prospect_deposit":
@@ -3858,6 +3872,7 @@ func _on_action_completed(result: int, response_code: int, _headers: PackedStrin
 				fetch_trade_data(inspected_station_id)
 			if kind.begins_with("pax_") or kind == "drydock_refit":
 				fetch_passengers()
+				fetch_career_opener()
 				fetch_atmosphere()
 				fetch_companies()
 				fetch_trade_data(inspected_station_id)

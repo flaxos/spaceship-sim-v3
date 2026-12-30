@@ -389,6 +389,8 @@
       min-height: 36px;
       max-width: 100%;
     }
+    #puCeresCareer .btn { min-height: 44px; white-space: normal; }
+    #puCeresCareerMessage { margin: 0 0 8px; color: #dce8f5; }
     .pu-mission-return[hidden] { display: none; }
     .pu-mission-return {
       border-top: 1px solid rgba(141, 228, 221, 0.25);
@@ -1089,6 +1091,10 @@
           <span id="puMissionPayPill" class="pill teal mono" hidden></span>
         </div>
         <div id="puMissionTitle" class="pu-mission-title">Pick a local freight job below (cargo is free — never buy contract cargo), or open Spot Market to buy and sell with your own credits.</div>
+        <div id="puCeresCareer" hidden>
+          <p id="puCeresCareerMessage"></p>
+          <div id="puCeresCareerActions" class="pu-mission-actions"></div>
+        </div>
         <div id="puMissionRemoteWarn" class="pu-mission-warn" role="alert" hidden></div>
         <ol id="puMissionSteps" class="pu-mission-steps" hidden>
           <li id="puMissionStep1" data-step-state="todo">1. Accept job</li>
@@ -1110,9 +1116,9 @@
         </div>
       </section>
 
-      <section id="puCareerOpenerBar" class="pu-opener-bar" hidden aria-label="First-15-minutes career opener">
+      <section id="puCareerOpenerBar" class="pu-opener-bar" hidden aria-label="Career flight checklist">
         <div class="pu-opener-head">
-          <span id="puOpenerBadge" class="pill ok">FIRST-15-MIN OPENER · 0/5</span>
+          <span id="puOpenerBadge" class="pill ok">CAREER OPENER · 0/5</span>
           <span id="puOpenerRewardPill" class="pill teal mono">GRADUATION: +500 Cr · +5 STANDING</span>
         </div>
         <div id="puOpenerBeats" class="pu-opener-beats" aria-label="Career opener steps"></div>
