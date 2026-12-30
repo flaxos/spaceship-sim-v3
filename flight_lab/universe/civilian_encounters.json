@@ -1,0 +1,139 @@
+{
+  "schema_version": 1,
+  "templates": [
+    {
+      "id": "ceres_rations_watch", "version": 1, "title": "Ceres rations receiving watch",
+      "senders": ["Mara Venn · Low Depot Receiving", "Ivo Marek · Low Depot Receiving"],
+      "region_weights": {"belt": 8, "ceres": 8}, "cooldown_s": 86400, "once_per_account": true,
+      "entry": "report",
+      "beats": {
+        "report": {
+          "kind": "RATIONS_WATCH_REPORT", "mode": "coast", "station": "ceres_low_depot", "evidence": "freight_loaded",
+          "contract_id": "ctr_ceres_rations_return_03", "window_s": 300,
+          "reason": "Low Depot Receiving saw your loaded rations consignment on the approved coast.",
+          "text": "Receiving here. Your rations consignment is on our board and you're on a steady coast. Can you confirm it is on its way? Keep your current course and unload as usual.",
+          "expiry": "Receiving returned to the regular manifest. No additional action was taken.",
+          "choices": [
+            {"id": "confirm", "label": "Confirm rations inbound", "next": "receipt", "follow_up_s": 86400,
+             "outcome": "Low Depot logged your report. Deliver the full rations load to hear back."},
+            {"id": "decline", "label": "Leave it to the regular manifest", "terminal": "declined",
+             "outcome": "Receiving will use the regular manifest. Your freight job continues as booked."}
+          ]
+        },
+        "receipt": {
+          "kind": "RATIONS_WATCH_RECEIPT", "mode": "berth", "station": "ceres_low_depot", "evidence": "freight_delivered",
+          "contract_id": "ctr_ceres_rations_return_03", "window_s": 900,
+          "reason": "Low Depot received the rations. The receiving log is ready to sign.",
+          "text": "The full consignment is checked into Low Depot. Thanks for the heads-up. Sign our receiving log and I'll record your help with the Combine.",
+          "expiry": "Receiving closed the watch. The depot has the rations and your freight is settled.",
+          "choices": [
+            {"id": "sign", "label": "Sign the receiving log", "terminal": "completed", "standing_delta": 2,
+             "outcome": "Low Depot receiving log signed. Your help was recorded with the Ceres Combine (+2 standing)."},
+            {"id": "decline", "label": "Close the channel", "terminal": "declined",
+             "outcome": "Receiving closed the channel. The depot has the rations and your freight is settled."}
+          ]
+        }
+      }
+    },
+    {
+      "id": "rotation_roll_call", "version": 1, "title": "Rotation roll call",
+      "senders": ["Hana Solis · Passenger Desk", "Davi Okafor · Passenger Desk"],
+      "region_weights": {"belt": 5, "ceres": 5, "jupiter": 3, "saturn": 6}, "cooldown_s": 21600,
+      "entry": "arrival",
+      "beats": {
+        "arrival": {
+          "kind": "ROTATION_ROLL_CALL", "mode": "berth", "evidence": "passengers_arrived", "window_s": 600,
+          "reason": "Your latest passenger manifest is closed at this berth.",
+          "text": "Passenger desk. Your party is signed off the ship. Would you like a bridge copy of the head count before we close the shift?",
+          "expiry": "The passenger desk closed the shift. The completed manifest is on file.",
+          "choices": [
+            {"id": "keep", "label": "Keep the head count in Comms", "terminal": "completed",
+             "outcome": "Passenger desk confirmed the arrival. Your bridge has the closed-manifest acknowledgment."},
+            {"id": "decline", "label": "Use the passenger manifest", "terminal": "declined",
+             "outcome": "Passenger desk closed the channel. The manifest remains the arrival record."}
+          ]
+        }
+      }
+    },
+    {
+      "id": "yard_release_note", "version": 1, "title": "Yard release note",
+      "senders": ["Leena Rook · Dockyard Shift", "Jo Adebayo · Dockyard Shift"],
+      "region_weights": {"belt": 4, "ceres": 4, "jupiter": 7, "saturn": 2}, "cooldown_s": 28800,
+      "entry": "release",
+      "beats": {
+        "release": {
+          "kind": "YARD_RELEASE_NOTE", "mode": "berth", "evidence": "maintenance_completed", "window_s": 600,
+          "reason": "A workshop order for this ship finished at this berth.",
+          "text": "Dockyard shift. We've finished the work order and cleared the tools. Do you want the release read back on the bridge circuit?",
+          "expiry": "The yard closed the release channel. The work order records the repair.",
+          "choices": [
+            {"id": "readback", "label": "Log the yard's readback", "terminal": "completed",
+             "outcome": "Dockyard release acknowledged in Comms. The work order holds the repair details."},
+            {"id": "decline", "label": "Use the completed work order", "terminal": "declined",
+             "outcome": "The dockyard closed the channel. Your completed work order is available at the berth."}
+          ]
+        }
+      }
+    },
+    {
+      "id": "survey_archive_copy", "version": 1, "title": "Survey archive copy",
+      "senders": ["Neri Tan · Survey Archive", "Sef Mensah · Survey Archive"],
+      "region_weights": {"belt": 2, "ceres": 2, "jupiter": 8, "saturn": 5}, "cooldown_s": 43200,
+      "entry": "archive",
+      "beats": {
+        "archive": {
+          "kind": "SURVEY_ARCHIVE_COPY", "mode": "berth", "evidence": "survey_completed", "window_s": 600,
+          "reason": "Your survey was submitted and settled with this station's archive.",
+          "text": "Survey Archive to bridge. Your submission made it through our intake. Do you want an acknowledgment in your radio log for the next watch?",
+          "expiry": "The archive closed the acknowledgment window. Your survey submission stays on file.",
+          "choices": [
+            {"id": "archive", "label": "Keep the archive acknowledgment", "terminal": "completed",
+             "outcome": "The archive confirmed custody of the survey submission. The bridge copy is in Comms."},
+            {"id": "decline", "label": "Use the survey receipt", "terminal": "declined",
+             "outcome": "The archive signed off. The settled survey receipt is your reference."}
+          ]
+        }
+      }
+    },
+    {
+      "id": "recorder_case_note", "version": 1, "title": "Recorder case note",
+      "senders": ["Sal Ibarra · Harbour Records", "Rin Cole · Harbour Records"],
+      "region_weights": {"belt": 7, "ceres": 7, "jupiter": 2, "saturn": 3}, "cooldown_s": 43200,
+      "entry": "case_note",
+      "beats": {
+        "case_note": {
+          "kind": "RECORDER_CASE_NOTE", "mode": "berth", "evidence": "recorder_decoded", "window_s": 600,
+          "reason": "A recorder recovered by this ship was decoded at this port.",
+          "text": "Harbour Records. The recorder you brought in has been read. May we acknowledge the recovery on your bridge channel before we file the incident?",
+          "expiry": "Harbour Records closed the window and filed the decoded recorder.",
+          "choices": [
+            {"id": "note", "label": "Log the recorder handover", "terminal": "completed",
+             "outcome": "Harbour Records acknowledged the recorder handover. The decoded report stays in the recorder log."},
+            {"id": "decline", "label": "Close the records channel", "terminal": "declined",
+             "outcome": "Harbour Records signed off. Your decoded recorder stays on file."}
+          ]
+        }
+      }
+    },
+    {
+      "id": "relief_board_readback", "version": 1, "title": "Relief board readback",
+      "senders": ["Izzy Mbeki · Relief Desk", "Vera Cho · Relief Desk"],
+      "region_weights": {"belt": 3, "ceres": 3, "jupiter": 6, "saturn": 8}, "cooldown_s": 43200,
+      "entry": "bulletin",
+      "beats": {
+        "bulletin": {
+          "kind": "RELIEF_BOARD_READBACK", "mode": "berth", "evidence": "active_shortage", "window_s": 600,
+          "reason": "This port has an active public shortage on the Sector Crisis board.",
+          "text": "Relief desk. This port has an open shortage notice. Want a copy on the bridge? Check Sector Crises for the current requirement before booking cargo.",
+          "expiry": "The relief brief expired. Check Sector Crises for the current notice.",
+          "choices": [
+            {"id": "read", "label": "Keep the relief lead in Comms", "terminal": "completed",
+             "outcome": "Relief lead logged. Check Sector Crises for the live request before loading or diverting."},
+            {"id": "decline", "label": "Continue the current job", "terminal": "declined",
+             "outcome": "Relief desk closed the channel. Dispatch will use the public Sector Crisis board."}
+          ]
+        }
+      }
+    }
+  ]
+}

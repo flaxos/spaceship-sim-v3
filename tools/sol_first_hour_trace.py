@@ -5,6 +5,7 @@ import argparse
 import base64
 import asyncio
 import json
+import os
 import shutil
 from pathlib import Path
 import subprocess
@@ -14,13 +15,18 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 from flight_lab.universe.ceres_world import create_ceres_universe, open_ceres_universe
+from flight_lab.universe.civilian_encounters import RATIONS_ID
 from flight_lab.universe.gateway_v2 import PersistentApiGateway
-from flight_lab.universe.rations_watch import RECEIPT, REPORT
 from tools.tactical_browser_smoke import chrome
+
+
+REPORT = "RATIONS_WATCH_REPORT"
+RECEIPT = "RATIONS_WATCH_RECEIPT"
 
 
 async def trace(
     db: Path, career: str, seed: int, screenshots: Path | None = None, *, watch: str | None = None,
+    native: bool = False,
 ) -> dict:
     started = monotonic()
     world, creds = create_ceres_universe(db, seed=seed, player_ships=3)
@@ -76,8 +82,31 @@ async def trace(
         return await api(ship_path + "/comms/reply", hail_id=hail["id"], choice_id=choice, **request)
 
     async def answer(hail: dict, choice: str, expected_note: str) -> None:
+        if native:
+            cockpit = Path(__file__).resolve().parents[1] / "cockpit"
+            env = {**os.environ, "XDG_DATA_HOME": str(db.parent / "native-data"),
+                   "XDG_CONFIG_HOME": str(db.parent / "native-config"),
+                   "PU_TEST_URL": f"http://127.0.0.1:{gateway.bound_port}", "PU_TEST_TOKEN": account["token"],
+                   "PU_TEST_SHIP": ship, "PU_TEST_HAIL": hail["id"], "PU_TEST_CHOICE": choice,
+                   "PU_TEST_OUTCOME": expected_note}
+            godot = shutil.which("godot") or shutil.which("godot4")
+            assert godot, "Godot is required for the native Comms trace"
+            run = await asyncio.to_thread(
+                subprocess.run, [godot, "--headless", "--path", str(cockpit),
+                                 "--script", "res://tests/run_a2_civilian_comms.gd"],
+                env=env, capture_output=True, text=True, timeout=25,
+            )
+            assert run.returncode == 0 and "PASS Main Menu join" in run.stdout, (run.stdout, run.stderr)
+            watch_trace.setdefault("native", []).append(choice)
+            return
         if screenshots is None:
-            assert expected_note in (await reply(hail, choice))["outcome_note"]
+            command_id = f"trace-{hail['id']}:{choice}"
+            response = await reply(hail, choice, command_id=command_id)
+            assert expected_note in response["outcome_note"], response
+            assert (await reply(hail, choice, command_id=command_id)) == {**response, "replayed": True}
+            assert (await reply(hail, "wrong", command_id=command_id, expect=409))["reason"] == "command_id_conflict"
+            await rejoin()
+            assert (await reply(hail, choice, command_id=command_id)) == {**response, "replayed": True}
             return
         executable = shutil.which("google-chrome") or shutil.which("chromium")
         if not executable:
@@ -177,7 +206,7 @@ async def trace(
                     assert (crew_deck.get("active_hail") or {}).get("id") != hail["id"]
                     assert all(item["id"] != hail["id"] for item in crew_deck["comms_history"])
                     assert (await reply(hail, "confirm", token=crew_token, expect=404))["reason"] == "unknown_hail"
-                    watch_trace["report"] = {"sender": hail["sender"], "time_s": now}
+                    watch_trace["report"] = {"id": hail["id"], "sender": hail["sender"], "time_s": now}
                     if watch == "expire":
                         world.advance_by_seconds(hail["remaining_s"] + 2)
                         assert (await reply(hail, "confirm", expect=409))["reason"] == "hail_not_active:expired"
@@ -223,7 +252,7 @@ async def trace(
         await sample("loaded_or_boarded")
         await fly(high_st, checkpoints=True)
         if watch:
-            assert not world.ambient_events.rations_watches, "First voyage should have no receiving opportunity"
+            assert RATIONS_ID not in world.ambient_events.civilian_watch.journal.get(account["account_id"], {}), "First voyage should have no receiving opportunity"
         await rejoin()
         await sample("rejoined_before_settlement")
         if career == "freight":
@@ -254,7 +283,7 @@ async def trace(
             assert ((await comms())["active_hail"] or {}).get("encounter_kind") not in (REPORT, RECEIPT), \
                 "Freight unload takes priority"
         if watch == "accept":
-            assert world.ambient_events.rations_watches[account["account_id"]].phase == "awaiting_delivery"
+            assert world.ambient_events.civilian_watch.journal[account["account_id"]][RATIONS_ID].phase == "awaiting_follow_up"
         if career == "freight":
             await freight_action("deliver_contract", cid)
             world.advance_by_seconds(60)
@@ -276,7 +305,7 @@ async def trace(
                 assert active.get("encounter_kind") == RECEIPT, await comms()
                 await rejoin()
                 assert (await comms())["active_hail"]["id"] == active["id"]
-                await answer(active, "sign", "Receiving log signed")
+                await answer(active, "sign", "receiving log signed")
                 await rejoin()
                 assert (await reply(active, "sign", expect=409))["reason"] == "hail_not_active:resolved"
                 assert world.trade.get_account_standing(account["account_id"])["ceres_combine"]["points"] == watch_standing + 2
@@ -284,7 +313,7 @@ async def trace(
             else:
                 assert active.get("encounter_kind") not in (REPORT, RECEIPT)
                 expected = {"expire": "expired", "decline": "declined", "offline": None}[watch]
-                record = world.ambient_events.rations_watches.get(account["account_id"])
+                record = world.ambient_events.civilian_watch.journal.get(account["account_id"], {}).get(RATIONS_ID)
                 assert (record.phase if record else None) == expected
                 assert world.trade.get_account_standing(account["account_id"])["ceres_combine"]["points"] == watch_standing
             assert world.trade.contracts[cid].delivered_minor == 250_000
@@ -309,14 +338,17 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=2026)
     parser.add_argument("--career", choices=("freight", "passengers", "both"), default="both")
     parser.add_argument("--screenshots", type=Path)
+    parser.add_argument("--native", action="store_true", help="Answer via native Godot F2 instead of REST or Chrome")
     parser.add_argument("--watch", choices=("accept", "decline", "expire", "offline"))
     args = parser.parse_args()
+    if args.screenshots and args.native:
+        parser.error("Use separate traces for native replies and Chrome screenshots")
     if args.screenshots:
         args.screenshots.mkdir(parents=True, exist_ok=True)
     careers = ("freight", "passengers") if args.career == "both" else (args.career,)
     with tempfile.TemporaryDirectory(prefix="sol-first-hour-") as tmp:
         rows = [asyncio.run(trace(Path(tmp) / f"{career}.db", career, args.seed, args.screenshots,
-                                  watch=args.watch if career == "freight" else None)) for career in careers]
+                                  watch=args.watch if career == "freight" else None, native=args.native)) for career in careers]
     revision = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
     dirty = bool(subprocess.check_output(["git", "diff", "--name-only"], text=True).strip())
     print(json.dumps({"revision": revision, "tracked_worktree_changes": dirty, "runs": rows}, indent=2))

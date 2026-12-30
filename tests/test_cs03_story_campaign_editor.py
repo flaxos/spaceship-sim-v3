@@ -549,6 +549,18 @@ class TestCs03StoryCampaignEditor(unittest.TestCase):
                                 timeout=14.0,
                             )
 
+                            await browser.button("CIVILIAN ENCOUNTERS", "#storySubBtnEncounters")
+                            await browser.wait("document.getElementById('encounterTemplate').options.length === 7",
+                                               "six stock templates and seeded selection")
+                            await browser.evaluate("document.getElementById('encounterTemplate').value = 'ceres_rations_watch'")
+                            await browser.button("START REHEARSAL", "#encounterRun")
+                            await browser.button("Confirm rations inbound", "#encounterChoices button")
+                            await browser.button("Sign the receiving log", "#encounterChoices button")
+                            await browser.text("#encounterResult", "receiving log signed")
+                            await browser.button("START REHEARSAL", "#encounterRun")
+                            await browser.button("Let the offer expire", "#encounterChoices button")
+                            await browser.text("#encounterResult", "returned to the regular manifest")
+
                             # 1. Interactive Dialogue Walkthrough Simulator: switch IFF to MERCHANT & pass bluff
                             await browser.evaluate("""(() => {
                                 document.getElementById('storySubBtnSim').click();

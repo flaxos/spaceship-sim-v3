@@ -107,6 +107,18 @@ class InteractiveHail:
             "choice": self.resolved_choice_label or self.resolved_choice_id,
         }
 
+    def to_history_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.hail_id,
+            "tick": int(round(self.deliver_epoch_ns / NS_PER_SECOND * 60.0)),
+            "sender": self.sender,
+            "encounter_kind": self.encounter_kind,
+            "text": self.text,
+            "status": self.status,
+            "choice": self.resolved_choice_label or self.resolved_choice_id,
+            "outcome_note": self.outcome_note,
+        }
+
     @classmethod
     def from_storage_dict(cls, raw: dict[str, Any]) -> "InteractiveHail":
         res_ns = raw.get("resolved_ns")
@@ -411,6 +423,7 @@ class CommsRelayService:
         principal_id: str = "system",
         metadata: dict[str, Any] | None = None,
         notify: bool = True,
+        hail_id: str | None = None,
     ) -> dict[str, Any]:
         """Queue or activate an authoritative PU interactive radio hail (PU-31, ADR-119)."""
         sid = str(ship_id or "").strip()
@@ -441,7 +454,7 @@ class CommsRelayService:
         deliver_ns = t_now + delay_ns
         expires_ns = deliver_ns + int(round(t_out * NS_PER_SECOND))
         hail = InteractiveHail(
-            hail_id=f"hail_{uuid.uuid4().hex[:10]}",
+            hail_id=hail_id or f"hail_{uuid.uuid4().hex[:10]}",
             ship_id=sid,
             sender=str(sender or "SECTOR COMMS").strip()[:80],
             faction_id=str(faction_id or "ceres_combine").strip().lower(),
@@ -766,6 +779,16 @@ class CommsRelayService:
 
         target_hail: InteractiveHail | None = None
         req_hid = str(hail_id or "").strip()
+        raw_ch = str(choice_id or "").strip()
+        if cid_k:
+            for h in self.hails:
+                if h.ship_id != sid or h.principal_id != principal_id or not h.metadata.get("private_offer"):
+                    continue
+                receipt = h.metadata.get("reply_receipt")
+                if receipt and receipt["command_id"] == cid_k:
+                    if (req_hid and req_hid != h.hail_id) or raw_ch.lower() != receipt["choice"]:
+                        return {"ok": False, "reason": "command_id_conflict", "http_status": 409}
+                    return {**deepcopy(receipt["response"]), "replayed": True}
         if req_hid:
             for h in self.hails:
                 if h.ship_id == sid and h.hail_id == req_hid:
@@ -789,7 +812,6 @@ class CommsRelayService:
             if reason:
                 return {"ok": False, "reason": reason, "http_status": 409}
 
-        raw_ch = str(choice_id or "").strip()
         chosen: dict[str, Any] | None = None
         if raw_ch.isdigit():
             idx = int(raw_ch) - 1
@@ -944,9 +966,6 @@ class CommsRelayService:
 
         if is_private_offer:
             self.civilian_watch.record_watch_reply(target_hail)
-        if self.on_comms_mutated is not None:
-            self.on_comms_mutated(sid)
-
         out: dict[str, Any] = {
             "ok": True,
             "reason": "hail_resolved" if iff_matched else "hail_bluff_failed",
@@ -967,7 +986,15 @@ class CommsRelayService:
             "outcome_note": outcome,
             "hail": target_hail.to_public_dict(int(now_ns)),
         }
-        if cid_k:
+        if is_private_offer:
+            out["private_offer"] = True
+            if cid_k:
+                target_hail.metadata["reply_receipt"] = {
+                    "command_id": cid_k, "choice": raw_ch.lower(), "response": deepcopy(out),
+                }
+        if self.on_comms_mutated is not None:
+            self.on_comms_mutated(sid)
+        if cid_k and not is_private_offer:
             self._reply_receipts[(str(principal_id), cid_k)] = deepcopy(out)
             if len(self._reply_receipts) > 256:
                 self._reply_receipts.pop(next(iter(self._reply_receipts)))
@@ -1071,19 +1098,11 @@ class CommsRelayService:
             h for h in self.hails if h.ship_id == sid and h.status != "QUEUED_IN_TRANSIT"
             and (not h.metadata.get("private_offer") or h.principal_id == account_id)
         ]
-        hist = [
-            {
-                "id": h.hail_id,
-                "tick": int(round(int(h.deliver_epoch_ns) / float(NS_PER_SECOND) * 60.0)),
-                "sender": h.sender,
-                "encounter_kind": h.encounter_kind,
-                "text": h.text,
-                "status": h.status,
-                "choice": h.resolved_choice_label or h.resolved_choice_id,
-                "outcome_note": h.outcome_note,
-            }
-            for h in ship_hails[-8:]
-        ]
+        hist = {h.hail_id: h.to_history_dict() for h in ship_hails}
+        if self.civilian_watch and account_id:
+            for row in self.civilian_watch.history_for_ship(account_id, sid):
+                hist.setdefault(row["id"], row)
+        recent = sorted(hist.values(), key=lambda row: row["tick"])[-8:]
         boxes = [
             b.to_dict()
             for b in sorted(self.black_boxes.values(), key=lambda x: x.recovered_epoch_ns)[-12:]
@@ -1097,7 +1116,7 @@ class CommsRelayService:
         watch_note = self.civilian_watch.watch_summary(account_id, sid) if self.civilian_watch and account_id else ""
         return {
             "active_hail": ah.to_public_dict(int(now_ns)) if ah is not None else None,
-            "comms_history": hist,
+            "comms_history": recent,
             "black_boxes": boxes,
             "reputation": rep,
             "can_decode_docked": is_docked and any(not b.decoded for b in self.black_boxes.values()),
@@ -1153,36 +1172,47 @@ class CommsRelayService:
                 "one_way_delay_s": round(r.one_way_delay_s, 6),
             })
 
-        # 2. Deliver light-delayed interactive hails & expire timed-out hails (PU-31)
+        # Personal dispatch transitions are visible in the owner's deck, not the shared event feed.
+        changed_private_ships = set()
         for h in self.hails:
+            private = bool(h.metadata.get("private_offer"))
             if h.status == "QUEUED_IN_TRANSIT" and h.deliver_epoch_ns <= t_ns:
                 h.status = "ACTIVE"
-                events.append({
-                    "kind": "comms_delivered",
-                    "epoch_ns": int(h.deliver_epoch_ns),
-                    "ship_id": h.ship_id,
-                    "hail_id": h.hail_id,
-                    "sender_id": h.sender,
-                    "target_id": h.ship_id,
-                    "comms_kind": "INTERACTIVE_HAIL",
-                    "one_way_delay_s": round(h.one_way_delay_s, 6),
-                })
+                if private:
+                    changed_private_ships.add(h.ship_id)
+                else:
+                    events.append({
+                        "kind": "comms_delivered",
+                        "epoch_ns": int(h.deliver_epoch_ns),
+                        "ship_id": h.ship_id,
+                        "hail_id": h.hail_id,
+                        "sender_id": h.sender,
+                        "target_id": h.ship_id,
+                        "comms_kind": "INTERACTIVE_HAIL",
+                        "one_way_delay_s": round(h.one_way_delay_s, 6),
+                    })
             if h.status == "ACTIVE" and h.expires_epoch_ns <= t_ns:
                 h.status = "EXPIRED"
                 h.resolved_ns = int(h.expires_epoch_ns)
                 if not h.outcome_note:
                     h.outcome_note = h.metadata.get("expiry_note") or "Hail expired without bridge response."
-                if self.civilian_watch is not None and h.metadata.get("private_offer"):
-                    self.civilian_watch.expire_watch_hail(h)
-                events.append({
-                    "kind": "hail_expired",
-                    "epoch_ns": int(h.expires_epoch_ns),
-                    "ship_id": h.ship_id,
-                    "hail_id": h.hail_id,
-                    "sender_id": h.sender,
-                })
+                if private:
+                    changed_private_ships.add(h.ship_id)
+                    if self.civilian_watch is not None:
+                        self.civilian_watch.expire_watch_hail(h)
+                else:
+                    events.append({
+                        "kind": "hail_expired",
+                        "epoch_ns": int(h.expires_epoch_ns),
+                        "ship_id": h.ship_id,
+                        "hail_id": h.hail_id,
+                        "sender_id": h.sender,
+                    })
 
         self._trim()
+        if self.on_comms_mutated is not None:
+            for ship_id in sorted(changed_private_ships):
+                self.on_comms_mutated(ship_id)
         return events
 
     def list_ship_comms(
@@ -1242,7 +1272,10 @@ class CommsRelayService:
         if len(self.messages) > self.max_history:
             self.messages = self.messages[-self.max_history :]
         if len(self.hails) > self.max_history:
-            self.hails = self.hails[-self.max_history :]
+            recent_cutoff = len(self.hails) - self.max_history
+            self.hails = [h for index, h in enumerate(self.hails)
+                          if index >= recent_cutoff or (h.metadata.get("private_offer")
+                                                       and h.status in ("ACTIVE", "QUEUED_IN_TRANSIT"))]
 
     def export_state(self) -> dict[str, Any]:
         return {

@@ -481,7 +481,7 @@ class CeresPersistentWorld:
         self.runtime._charter_action_fn = self.manage_ship_charter
         self.runtime._rendezvous_fn = self.start_ship_rendezvous
         self.runtime._events_get_fn = self.get_ambient_events
-        self.runtime._note_captain_watch_fn = self.ambient_events.note_captain_watch
+        self.runtime._note_captain_watch_fn = self.ambient_events.civilian_watch.note_presence
         self.runtime._events_config_fn = self.configure_ambient_events
         self.runtime._crises_get_fn = self.get_sector_crises
         self.runtime._crises_trigger_fn = self.trigger_sector_crisis
@@ -549,7 +549,7 @@ class CeresPersistentWorld:
         self.comms.scheduler = self.scheduler
         self.comms.auth = self.auth
         self.comms.on_comms_mutated = self._on_comms_mutated
-        self.comms.civilian_watch = self.ambient_events
+        self.comms.civilian_watch = self.ambient_events.civilian_watch
         self.mining.catalogue = self.catalogue
         self.mining.scheduler = self.scheduler
         self.mining.on_mining_mutated = self._on_mining_mutated
@@ -2566,7 +2566,7 @@ class CeresPersistentWorld:
             runtime=self.runtime,
             command_id=command_id,
         )
-        if res.get("ok"):
+        if res.get("ok") and not res.get("private_offer"):
             ev = self.runtime._record_event(
                 kind="pu_hail_replied",
                 priority=15,
