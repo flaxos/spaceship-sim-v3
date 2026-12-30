@@ -625,6 +625,22 @@ def dispatch_creator_api(
     if not can_write:
         return 403, {"ok": False, "error": "creator_write_requires_admin"}
 
+    if method == "GET" and path == "/api/v2/creator/encounters/catalogue":
+        from ..universe.civilian_encounters import CONTENT_PATH, stock_anchors
+
+        return 200, {"ok": True, "regions": sorted(stock_anchors()[1]),
+                     "document": json.loads(CONTENT_PATH.read_text(encoding="utf-8"))}
+
+    if method == "POST" and path == "/api/v2/creator/encounters/rehearse":
+        from ..universe.civilian_encounters import rehearse
+
+        try:
+            preview = rehearse(data.get("document"), seed=data.get("seed", 2026), region=data.get("region", "belt"),
+                               template_id=data.get("template_id", ""), choices=data.get("choices", []))
+        except ValueError as exc:
+            return 400, {"ok": False, "error": str(exc)}
+        return 200, {"ok": True, "preview": preview}
+
     if method == "POST" and path == "/api/v2/creator/shipyard/save":
         cat_kind = str(data.get("category") or "hull").strip().lower()
         item_data = data.get("data")

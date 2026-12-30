@@ -13,13 +13,16 @@ let selectedBoxIdx = 0;
 let campaignDoc = null;
 let selectedCampNodeIdx = 0;
 
-let activeSTab = "hails"; // "hails" | "boxes" | "sim" | "campaign"
+let activeSTab = "hails";
 let graphMode = "hails"; // "hails" | "campaign"
 let simSteps = [];
 let storyDagEdges = [];
 let campDagEdges = [];
 let validateTimer = null;
 let initializedOnce = false;
+let encounterCatalogue = null;
+let encounterPath = [];
+let encounterRequest = 0;
 
 function bridge() {
   return window.__ssv3CreatorBridge;
@@ -77,6 +80,7 @@ function switchSTab(tab) {
     boxes: ["storySubBtnBoxes", "storyPaneBoxes"],
     sim: ["storySubBtnSim", "storyPaneSim"],
     campaign: ["storySubBtnCampaign", "storyPaneCampaign"],
+    encounters: ["storySubBtnEncounters", "storyPaneEncounters"],
   };
   for (const [key, [btnId, paneId]] of Object.entries(map)) {
     const active = key === tab;
@@ -91,7 +95,10 @@ function switchSTab(tab) {
     }
     if (pane) pane.classList.toggle("hidden", !active);
   }
-  if (tab === "campaign") {
+  $("storyGraphSvg").parentElement.classList.toggle("hidden", tab === "encounters");
+  if (tab === "encounters") {
+    loadEncounterCatalogue();
+  } else if (tab === "campaign") {
     setGraphMode("campaign");
   } else if (tab === "hails" || tab === "boxes") {
     setGraphMode("hails");
@@ -1468,10 +1475,86 @@ async function deleteCampaign() {
   setStoryToast(`Deleted custom campaign '${cid}' from overlay.`);
 }
 
+async function loadEncounterCatalogue() {
+  if (encounterCatalogue) return;
+  const res = await bridge().apiCall("GET", "/api/v2/creator/encounters/catalogue");
+  if (!res.ok) {
+    $("encounterResult").textContent = res.status === 403 ? "Administrator access is required on this server."
+      : (res.data?.error || "Could not load the encounter catalogue.");
+    return;
+  }
+  encounterCatalogue = res.data.document;
+  const templates = new Map(encounterCatalogue.templates.map((row) => [row.id, row.title]));
+  $("encounterTemplate").replaceChildren(new Option("Seeded regional selection", ""),
+    ...Array.from(templates, ([id, title]) => new Option(title, id)));
+  $("encounterRegion").replaceChildren(...res.data.regions.map((region) => new Option(region, region)));
+  $("encounterRegion").value = "belt";
+}
+
+async function rehearseEncounter(choice) {
+  const request = ++encounterRequest;
+  const choices = choice === undefined ? [] : [...encounterPath, choice];
+  const output = $("encounterResult");
+  const actions = $("encounterChoices");
+  actions.replaceChildren();
+  output.textContent = "Preparing rehearsal…";
+  let documentDraft = null;
+  const draft = $("encounterDraft").value.trim();
+  if (draft) {
+    try {
+      documentDraft = JSON.parse(draft);
+    } catch (error) {
+      output.textContent = error.message;
+      return;
+    }
+  }
+  const res = await bridge().apiCall("POST", "/api/v2/creator/encounters/rehearse", {
+    document: documentDraft, seed: Number($("encounterSeed").value), region: $("encounterRegion").value,
+    template_id: $("encounterTemplate").value, choices,
+  });
+  if (request !== encounterRequest) return;
+  if (!res.ok) {
+    output.textContent = res.data?.error || "Rehearsal failed.";
+    return;
+  }
+  encounterPath = choices;
+  const { title, version, sender, beats } = res.data.preview;
+  const heading = document.createElement("h3");
+  heading.textContent = `${title} · v${version} · ${sender}`;
+  output.replaceChildren(heading);
+  const append = (value) => {
+    const copy = document.createElement("p");
+    copy.textContent = value;
+    output.append(copy);
+  };
+  for (const beat of beats) {
+    append(`${beat.mode} · ${beat.evidence}${beat.station ? ` · ${beat.station}` : ""} · ${beat.window_s} s`);
+    append(beat.reason);
+    append(beat.text);
+    if (beat.outcome) append(beat.outcome);
+    if (beat.follow_up_s) append(`Follow-up window · ${beat.follow_up_s} s`);
+  }
+  const current = beats.at(-1);
+  if (current.state) return;
+  for (const option of [...current.choices, { id: "@expire", label: "Let the offer expire" }]) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "btn";
+    button.textContent = option.label;
+    button.addEventListener("click", () => rehearseEncounter(option.id));
+    actions.append(button);
+  }
+}
+
 function wireStoryEditorEvents() {
   // Sub-tabs
   document.querySelectorAll("#storyMain .sub-tab").forEach((btn) => {
     btn.addEventListener("click", () => switchSTab(btn.dataset.stab));
+  });
+
+  $("encounterRun").addEventListener("click", () => rehearseEncounter());
+  $("encounterLoadStock").addEventListener("click", () => {
+    if (encounterCatalogue) $("encounterDraft").value = JSON.stringify(encounterCatalogue, null, 2);
   });
 
   // Graph mode & presets

@@ -2024,6 +2024,36 @@
           <button type="button" id="storySubBtnBoxes" role="tab" aria-selected="false" class="sub-tab" data-stab="boxes">2. BLACK BOXES &amp; FLAGS</button>
           <button type="button" id="storySubBtnSim" role="tab" aria-selected="false" class="sub-tab" data-stab="sim">3. DIALOGUE SIMULATOR</button>
           <button type="button" id="storySubBtnCampaign" role="tab" aria-selected="false" class="sub-tab" data-stab="campaign">4. CAMPAIGN ARC GRAPH</button>
+          <button type="button" id="storySubBtnEncounters" role="tab" aria-selected="false" class="sub-tab" data-stab="encounters">CIVILIAN ENCOUNTERS</button>
+        </div>
+
+        <div id="storyPaneEncounters" role="tabpanel" aria-labelledby="storySubBtnEncounters" class="hidden">
+          <div class="form-grid">
+            <div class="field">
+              <label for="encounterTemplate">Template</label>
+              <select id="encounterTemplate"></select>
+            </div>
+            <div class="field">
+              <label for="encounterRegion">Region</label>
+              <select id="encounterRegion"></select>
+            </div>
+            <div class="field">
+              <label for="encounterSeed">Rehearsal seed</label>
+              <input id="encounterSeed" type="number" min="-2147483648" max="2147483647" step="1" value="2026">
+            </div>
+          </div>
+          <details>
+            <summary>Validate a draft catalogue</summary>
+            <div class="field">
+              <label for="encounterDraft">Catalogue JSON</label>
+              <textarea id="encounterDraft" rows="8" spellcheck="false"></textarea>
+            </div>
+            <button type="button" id="encounterLoadStock" class="btn">COPY STOCK JSON</button>
+          </details>
+          <button type="button" id="encounterRun" class="btn teal">START REHEARSAL</button>
+          <p>Rehearsal assumes the evidence listed on each beat. It runs without a live universe or save.</p>
+          <div id="encounterResult" class="story-sim-box" aria-live="polite"></div>
+          <div id="encounterChoices" class="msn-toolbar"></div>
         </div>
 
         <!-- TAB 1: RADIO HAILS, TELEMETRY TRIGGERS & BRANCHING CHOICES -->
