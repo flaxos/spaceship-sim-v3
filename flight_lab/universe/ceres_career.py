@@ -27,7 +27,7 @@ def _outcome(world, ship_id: str, freight: list, passengers: list) -> dict:
     receipts = [
         (int(row["epoch_ns"]), int(row["payout_minor"]), row["dest_station_id"], "Freight landed")
         for row in world.trade.custody_receipts.values()
-        if row["ship_id"] == ship_id and row["contract_id"] in freight_ids
+        if row.get("ship_id") == ship_id and row.get("contract_id") in freight_ids
     ]
     receipts.extend(
         (int(m.completed_ns), m.settled_minor, m.dest_station_id, "Passengers ashore")

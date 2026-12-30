@@ -3701,6 +3701,11 @@ function renderCommsDeck() {
   const boxes = Array.isArray(deck.black_boxes) ? deck.black_boxes : [];
   const hist = Array.isArray(deck.comms_history) ? deck.comms_history : [];
   const canDecode = Boolean(deck.can_decode_docked);
+  const watch = $("puCivilianWatch");
+  if (watch) {
+    watch.textContent = deck.civilian_watch || "";
+    watch.hidden = !watch.textContent;
+  }
 
   const sumEl = $("puCommsDeckSummary");
   if (sumEl) {
@@ -3738,7 +3743,8 @@ function renderCommsDeck() {
       ahBox.hidden = false;
       const remS = Number(ah.remaining_s ?? (Number(ah.ticks_left || 0) / 60));
       const maxS = Math.max(1, Number(ah.timeout_s ?? (Number(ah.timeout_ticks || 10800) / 60)));
-      ahSender.textContent = `INCOMING HAIL · ${ah.sender || "UNKNOWN"} (${remS.toFixed(0)}s remaining)`;
+      const prefix = ah.encounter_kind?.startsWith("RATIONS_WATCH_") ? "OPTIONAL HAIL" : "INCOMING HAIL";
+      ahSender.textContent = `${prefix} · ${ah.sender || "UNKNOWN"} (${remS.toFixed(0)}s remaining)`;
       ahText.textContent = String(ah.text || "");
       timerBar.max = maxS;
       timerBar.value = Math.max(0, Math.min(maxS, remS));

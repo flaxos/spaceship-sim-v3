@@ -1038,7 +1038,7 @@ def build_bridge_view(
     if comms_svc is not None and hasattr(comms_svc, "comms_deck_for_ship"):
         deck = comms_svc.comms_deck_for_ship(ship_id, now_ns=int(now_ns), account_id=account_id, trade=trade)
         has_standing = any(int(v) > 0 for v in (deck.get("reputation") or {}).values())
-        if deck.get("active_hail") or deck.get("comms_history") or deck.get("black_boxes") or has_standing:
+        if deck.get("active_hail") or deck.get("comms_history") or deck.get("black_boxes") or has_standing or deck.get("civilian_watch"):
             out_bv["comms_deck"] = deck
     ho_map = getattr(runtime, "handoff_offers", None)
     if isinstance(ho_map, dict):

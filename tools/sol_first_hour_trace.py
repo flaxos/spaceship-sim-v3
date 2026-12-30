@@ -10,14 +10,18 @@ from pathlib import Path
 import subprocess
 import tempfile
 from time import monotonic
+from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 from flight_lab.universe.ceres_world import create_ceres_universe, open_ceres_universe
 from flight_lab.universe.gateway_v2 import PersistentApiGateway
+from flight_lab.universe.rations_watch import RECEIPT, REPORT
 from tools.tactical_browser_smoke import chrome
 
 
-async def trace(db: Path, career: str, seed: int, screenshots: Path | None = None) -> dict:
+async def trace(
+    db: Path, career: str, seed: int, screenshots: Path | None = None, *, watch: str | None = None,
+) -> dict:
     started = monotonic()
     world, creds = create_ceres_universe(db, seed=seed, player_ships=3)
     account = creds["accounts"]["captain"]
@@ -27,6 +31,7 @@ async def trace(db: Path, career: str, seed: int, screenshots: Path | None = Non
     wallet = world.trade.account_wallet_id(account["account_id"])
     opening_balance = world.trade.wallets[wallet]["balance_minor"]
     rows = []
+    watch_trace = {}
 
     async def start_gateway() -> PersistentApiGateway:
         world.runtime.start()
@@ -40,19 +45,60 @@ async def trace(db: Path, career: str, seed: int, screenshots: Path | None = Non
 
     gateway = await start_gateway()
 
-    async def api(path: str, **payload) -> dict:
+    async def api(path: str, *, token=None, expect=200, **payload) -> dict:
         def request() -> dict:
             req = Request(
                 f"http://127.0.0.1:{gateway.bound_port}{path}",
                 data=json.dumps(payload).encode() if payload else None,
-                headers={"Authorization": f"Bearer {account['token']}", "Content-Type": "application/json"},
+                headers={"Authorization": f"Bearer {token or account['token']}", "Content-Type": "application/json"},
             )
-            with urlopen(req, timeout=5) as response:
-                data = json.load(response)
-            if data.get("ok") is False:
+            try:
+                with urlopen(req, timeout=5) as response:
+                    status, data = response.status, json.load(response)
+            except HTTPError as error:
+                status, data = error.code, json.load(error)
+            if status != expect or (expect == 200 and data.get("ok") is False):
                 raise RuntimeError((path, data))
             return data
         return await asyncio.to_thread(request)
+
+    async def rejoin() -> None:
+        nonlocal world, gateway
+        await gateway.close()
+        world.close(clean_shutdown=True)
+        world = open_ceres_universe(db)
+        gateway = await start_gateway()
+
+    async def comms() -> dict:
+        return await api(ship_path + "/comms")
+
+    async def reply(hail: dict, choice: str, **request) -> dict:
+        return await api(ship_path + "/comms/reply", hail_id=hail["id"], choice_id=choice, **request)
+
+    async def answer(hail: dict, choice: str, expected_note: str) -> None:
+        if screenshots is None:
+            assert expected_note in (await reply(hail, choice))["outcome_note"]
+            return
+        executable = shutil.which("google-chrome") or shutil.which("chromium")
+        if not executable:
+            raise RuntimeError("Chrome or Chromium is required for Comms UI checks")
+        async with chrome(executable, db.parent, choice) as browser:
+            await browser.navigate(f"http://127.0.0.1:{gateway.bound_port}/universe#token={account['token']}&ship={ship}")
+            number, label = next((idx, c["label"]) for idx, c in enumerate(hail["choices"], 1) if c["id"] == choice)
+            for _ in range(2):
+                await browser.button(f"[{number}] {label}", "#puHailChoices button")
+                for _ in range(10):
+                    await asyncio.sleep(0.1)
+                    current = (await comms())["active_hail"] or {}
+                    if current.get("id") != hail["id"]:
+                        break
+                if current.get("id") != hail["id"]:
+                    break
+            assert any(expected_note in h["outcome_note"] for h in (await comms())["comms_history"]), await comms()
+            await browser.text("#puHailHistoryLog", expected_note)
+            await browser.evaluate("document.getElementById('puHailHistoryLog').scrollIntoView({block:'center'})")
+            shot = await browser.call("Page.captureScreenshot", format="png", fromSurface=True)
+            (screenshots / f"rations-watch-{choice}.png").write_bytes(base64.b64decode(shot["data"]))
 
     async def sample(beat: str) -> None:
         state = await api(ship_path + "/state")
@@ -120,6 +166,26 @@ async def trace(db: Path, career: str, seed: int, screenshots: Path | None = Non
             remaining = max(0, limits[0] - now) if limits else 60
             world.advance_by_seconds(min(60, remaining, end - now))
             now = world.runtime.clock.sim_time_ns / 1e9
+            if watch and destination == start_st and not watch_trace and watch != "offline":
+                state = await api(ship_path + "/state")
+                hail = (state.get("bridge_view", {}).get("comms_deck", {}).get("active_hail") or {})
+                if hail.get("encounter_kind") == REPORT:
+                    await rejoin()
+                    assert (await comms())["active_hail"]["id"] == hail["id"]
+                    crew_token = creds["accounts"]["crew"]["token"]
+                    crew_deck = await api(ship_path + "/comms", token=crew_token)
+                    assert (crew_deck.get("active_hail") or {}).get("id") != hail["id"]
+                    assert all(item["id"] != hail["id"] for item in crew_deck["comms_history"])
+                    assert (await reply(hail, "confirm", token=crew_token, expect=404))["reason"] == "unknown_hail"
+                    watch_trace["report"] = {"sender": hail["sender"], "time_s": now}
+                    if watch == "expire":
+                        world.advance_by_seconds(hail["remaining_s"] + 2)
+                        assert (await reply(hail, "confirm", expect=409))["reason"] == "hail_not_active:expired"
+                    else:
+                        choice = "confirm" if watch == "accept" else "decline"
+                        note = "Low Depot logged your report" if watch == "accept" else "Receiving will use the regular manifest"
+                        await answer(hail, choice, note)
+                        assert (await reply(hail, choice, expect=409))["reason"] == "hail_not_active:resolved"
             if limits and now + 0.001 >= limits[0]:
                 await sample(f"checkpoint_{limits.pop(0) // 60}m")
             if world.scheduler.nodes[ship].docked_station_id == destination:
@@ -156,10 +222,9 @@ async def trace(db: Path, career: str, seed: int, screenshots: Path | None = Non
             manifest = await pax_action("board", manifest)
         await sample("loaded_or_boarded")
         await fly(high_st, checkpoints=True)
-        await gateway.close()
-        world.close(clean_shutdown=True)
-        world = open_ceres_universe(db)
-        gateway = await start_gateway()
+        if watch:
+            assert not world.ambient_events.rations_watches, "First voyage should have no receiving opportunity"
+        await rejoin()
         await sample("rejoined_before_settlement")
         if career == "freight":
             await freight_action("deliver_contract", cid)
@@ -185,18 +250,54 @@ async def trace(db: Path, career: str, seed: int, screenshots: Path | None = Non
             manifest = await pax_action("accept", manifest)
             manifest = await pax_action("board", manifest)
         await fly(start_st)
+        if watch:
+            assert ((await comms())["active_hail"] or {}).get("encounter_kind") not in (REPORT, RECEIPT), \
+                "Freight unload takes priority"
+        if watch == "accept":
+            assert world.ambient_events.rations_watches[account["account_id"]].phase == "awaiting_delivery"
         if career == "freight":
             await freight_action("deliver_contract", cid)
             world.advance_by_seconds(60)
         else:
             await pax_action("disembark", manifest)
         await sample("return_settled")
+        if watch:
+            watch_standing = world.trade.get_account_standing(account["account_id"])["ceres_combine"]["points"]
+            watch_balance = world.trade.wallets[wallet]["balance_minor"]
+            world.advance_by_seconds(65)
+            active = (await comms())["active_hail"] or {}
+            if watch == "accept":
+                for _ in range(6):
+                    if active.get("encounter_kind") == RECEIPT:
+                        break
+                    await api(ship_path + "/state")
+                    world.advance_by_seconds(60)
+                    active = (await comms())["active_hail"] or {}
+                assert active.get("encounter_kind") == RECEIPT, await comms()
+                await rejoin()
+                assert (await comms())["active_hail"]["id"] == active["id"]
+                await answer(active, "sign", "Receiving log signed")
+                await rejoin()
+                assert (await reply(active, "sign", expect=409))["reason"] == "hail_not_active:resolved"
+                assert world.trade.get_account_standing(account["account_id"])["ceres_combine"]["points"] == watch_standing + 2
+                watch_trace["receipt"] = (await comms())["civilian_watch"]
+            else:
+                assert active.get("encounter_kind") not in (REPORT, RECEIPT)
+                expected = {"expire": "expired", "decline": "declined", "offline": None}[watch]
+                record = world.ambient_events.rations_watches.get(account["account_id"])
+                assert (record.phase if record else None) == expected
+                assert world.trade.get_account_standing(account["account_id"])["ceres_combine"]["points"] == watch_standing
+            assert world.trade.contracts[cid].delivered_minor == 250_000
+            assert world.trade.wallets[wallet]["balance_minor"] == watch_balance
+            payouts = [entry["amount_minor"] for entry in world.trade.money_ledger
+                       if entry["reason"] == f"contract_payout:{cid}"]
+            assert payouts == [140_000], payouts
         assert world.trade.reconcile_ledger()["ok"]
         if guide:
             assert guide["outcome"]["paid_cr"] == (2200 if career == "freight" else 850)
             assert rows[-1]["paid_cr"] > (3500 if career == "freight" else 1600)
             assert any(o["kind"] == "services" for o in rows[-1]["career_guide"]["offers"])
-        return {"career": career, "seed": seed, "ship": ship, "trace": rows,
+        return {"career": career, "seed": seed, "ship": ship, "trace": rows, "receiving_watch": watch_trace,
                 "elapsed_wall_s": round(monotonic() - started, 3)}
     finally:
         await gateway.close()
@@ -208,12 +309,14 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=2026)
     parser.add_argument("--career", choices=("freight", "passengers", "both"), default="both")
     parser.add_argument("--screenshots", type=Path)
+    parser.add_argument("--watch", choices=("accept", "decline", "expire", "offline"))
     args = parser.parse_args()
     if args.screenshots:
         args.screenshots.mkdir(parents=True, exist_ok=True)
     careers = ("freight", "passengers") if args.career == "both" else (args.career,)
     with tempfile.TemporaryDirectory(prefix="sol-first-hour-") as tmp:
-        rows = [asyncio.run(trace(Path(tmp) / f"{career}.db", career, args.seed, args.screenshots)) for career in careers]
+        rows = [asyncio.run(trace(Path(tmp) / f"{career}.db", career, args.seed, args.screenshots,
+                                  watch=args.watch if career == "freight" else None)) for career in careers]
     revision = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
     dirty = bool(subprocess.check_output(["git", "diff", "--name-only"], text=True).strip())
     print(json.dumps({"revision": revision, "tracked_worktree_changes": dirty, "runs": rows}, indent=2))

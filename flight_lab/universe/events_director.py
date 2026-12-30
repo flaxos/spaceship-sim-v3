@@ -13,19 +13,24 @@ Sol events over long-format multi-day play:
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 import math
+from time import monotonic
 from typing import Any, Callable
 import uuid
 
 from ..motion import add, norm, scale, sub
 from .clock import NS_PER_SECOND
+from . import rations_watch as rations
 
 EVENTS_CONFIG_KEY = "_pu_ambient_events"
 DEFAULT_EVENT_CADENCE_S = 900.0  # 15 sim-minutes between organic ambient events
 MIN_EVENT_CADENCE_S = 120.0
 MAX_EVENT_CADENCE_S = 7200.0
 MAX_STORED_AMBIENT_EVENTS = 24
+WATCH_CHECK_NS = 60 * NS_PER_SECOND
+WATCH_PRESENCE_NS = 600 * NS_PER_SECOND
+WATCH_PRESENCE_WALL_S = 30
 AMBIENT_EVENT_CYCLE = (
     "DISTRESS_BEACON",
     "CUSTOMS_INSPECTION",
@@ -93,6 +98,136 @@ class AmbientEventDirector:
         self.events: list[AmbientEventRecord] = []
         self.revision: int = 1
         self.on_mutated = on_mutated
+        self.rations_watches: dict[str, rations.RationsWatch] = {}
+        self._watch_presence: dict[str, tuple[str, int, float]] = {}
+        self._next_watch_check_ns = 0
+
+    def note_captain_watch(self, account_id: str, ship_id: str) -> None:
+        """Transient activity from an authenticated owner viewing this bridge."""
+        runtime = self.world.runtime
+        rec = runtime.registry.get(ship_id)
+        contract = self.world.trade.contracts.get(rations.CONTRACT_ID)
+        watch = self.rations_watches.get(account_id)
+        if (rec is not None and rec.owner_account_id == account_id and contract is not None
+                and contract.assigned_ship_id == ship_id and contract.assigned_account_id == account_id
+                and (watch is None or watch.phase == "awaiting_delivery")):
+            self._watch_presence[account_id] = (
+                ship_id, int(runtime.clock.sim_time_ns) + WATCH_PRESENCE_NS,
+                monotonic() + WATCH_PRESENCE_WALL_S,
+            )
+
+    def _watch_hail_busy(self, ship_id: str) -> bool:
+        return any(h.ship_id == ship_id and h.status in ("ACTIVE", "QUEUED_IN_TRANSIT")
+                   for h in self.world.comms.hails)
+
+    def watch_summary(self, account_id: str, ship_id: str) -> str:
+        rec = self.world.runtime.registry.get(ship_id)
+        if rec is None or rec.owner_account_id != account_id:
+            return ""
+        node = self.world.scheduler.nodes.get(ship_id)
+        if node is None or node.primary_body_id != "ceres" or rations.CONTRACT_ID not in self.world.trade.contracts:
+            return ""
+        if not self.enabled:
+            return "Civilian watch opportunities are paused."
+        watch = self.rations_watches.get(account_id)
+        if watch is not None:
+            if watch.ship_id != ship_id:
+                return "The receiving watch belongs to the ship that carried the rations."
+            phase = watch.phase
+            if phase == "awaiting_delivery" and self.world.runtime.clock.sim_time_ns >= watch.follow_up_until_ns:
+                phase = "expired"
+            return {
+                "offered": watch.reason,
+                "awaiting_delivery": "Report logged. Deliver the full rations load at Low Depot to hear back.",
+                "receipt_offered": "Low Depot received the rations. The receiving log is ready to sign.",
+                "completed": "Low Depot receiving log signed. Your help was recorded with the Ceres Combine.",
+                "declined": "You left Receiving to the regular manifest.",
+                "expired": "Receiving closed the watch. No additional action was taken.",
+            }[phase]
+        reason, _ = rations.report_context(self.world, account_id, ship_id)
+        if reason:
+            return reason
+        if self._watch_hail_busy(ship_id):
+            return "Current radio traffic takes priority over the optional receiving watch."
+        return "The civilian watch listens for Low Depot Receiving during this coast."
+
+    def guard_watch_reply(self, hail: Any, now_ns: int) -> str | None:
+        if now_ns >= hail.expires_epoch_ns:
+            return "hail_not_active:expired"
+        if any(h.ship_id == hail.ship_id and h.status == "ACTIVE" and not h.metadata.get("private_offer")
+               for h in self.world.comms.hails):
+            return "other_radio_traffic_takes_priority"
+        if hail.encounter_kind == rations.REPORT:
+            reason, _ = rations.report_context(self.world, hail.principal_id, hail.ship_id)
+            if reason:
+                return "receiving_watch_window_closed"
+        elif not rations.receipt_context(self.world, hail.principal_id, hail.ship_id):
+            return "receiving_log_requires_completed_delivery_at_berth"
+        return None
+
+    def record_watch_reply(self, hail: Any) -> None:
+        watch = self.rations_watches.get(hail.principal_id)
+        if watch is None:
+            return
+        if hail.hail_id == watch.report_id:
+            if hail.resolved_choice_id == "confirm":
+                watch.phase = "awaiting_delivery"
+                watch.follow_up_until_ns = rations.follow_up_deadline(hail.resolved_ns)
+            else:
+                watch.phase = "declined"
+        elif hail.hail_id == watch.receipt_id:
+            watch.phase = "completed" if hail.resolved_choice_id == "sign" else "declined"
+
+    def _advance_watches(self, now_ns: int) -> None:
+        if now_ns < self._next_watch_check_ns:
+            return
+        self._next_watch_check_ns = now_ns + WATCH_CHECK_NS
+        wall_now = monotonic()
+        changed_ships = set()
+        for account_id, (ship_id, until_ns, until_wall) in sorted(self._watch_presence.items()):
+            if now_ns >= until_ns or wall_now >= until_wall:
+                del self._watch_presence[account_id]
+                continue
+            rec = self.world.runtime.registry.get(ship_id)
+            if rec is None or rec.owner_account_id != account_id:
+                continue
+            watch = self.rations_watches.get(account_id)
+            if watch is not None and watch.phase == "awaiting_delivery" and now_ns >= watch.follow_up_until_ns:
+                watch.phase = "expired"
+                del self._watch_presence[account_id]
+                changed_ships.add(ship_id)
+                continue
+            if self._watch_hail_busy(ship_id):
+                continue
+            if watch is None and self.enabled:
+                reason, seconds = rations.report_context(self.world, account_id, ship_id)
+                if reason:
+                    continue
+                watch = rations.new_watch(self.world.runtime.seed, account_id, ship_id)
+                watch.report_id = rations.queue_beat(self.world, account_id, watch, rations.REPORT, now_ns, seconds)
+                if watch.report_id:
+                    self.rations_watches[account_id] = watch
+                    del self._watch_presence[account_id]
+                    changed_ships.add(ship_id)
+            elif (
+                self.enabled and watch is not None and watch.ship_id == ship_id
+                and watch.phase == "awaiting_delivery"
+                and rations.receipt_context(self.world, account_id, ship_id)
+            ):
+                watch.receipt_id = rations.queue_beat(
+                    self.world, account_id, watch, rations.RECEIPT, now_ns, rations.RECEIPT_WINDOW_S,
+                )
+                if watch.receipt_id:
+                    watch.phase = "receipt_offered"
+                    del self._watch_presence[account_id]
+                    changed_ships.add(ship_id)
+        for ship_id in sorted(changed_ships):
+            self.world._on_comms_mutated(ship_id)
+
+    def expire_watch_hail(self, hail: Any) -> None:
+        watch = self.rations_watches.get(hail.principal_id)
+        if watch is not None and hail.hail_id in (watch.report_id, watch.receipt_id):
+            watch.phase = "expired"
 
     def _player_ships(self) -> list[tuple[str, Any, Any]]:
         out: list[tuple[str, Any, Any]] = []
@@ -357,6 +492,8 @@ class AmbientEventDirector:
 
     def advance_to(self, now_ns: int) -> list[dict[str, Any]]:
         """O(1) idle fast-path step firing at most one ambient world event when due."""
+        if self._watch_presence:
+            self._advance_watches(int(now_ns))
         if not self.enabled:
             return []
         now_i = int(now_ns)
@@ -436,6 +573,7 @@ class AmbientEventDirector:
             "total_triggered": int(self.total_triggered),
             "revision": int(self.revision),
             "events": [e.to_dict() for e in self.events[-MAX_STORED_AMBIENT_EVENTS:]],
+            "rations_watch_v1": {account: asdict(watch) for account, watch in self.rations_watches.items()},
         }
 
     def restore_state(self, saved: dict[str, Any]) -> None:
@@ -452,3 +590,9 @@ class AmbientEventDirector:
             for item in (saved.get("events") or ())
             if isinstance(item, dict)
         ][-MAX_STORED_AMBIENT_EVENTS:]
+        self.rations_watches = {
+            account: rations.RationsWatch(**watch)
+            for account, watch in saved.get("rations_watch_v1", {}).items()
+        }
+        self._watch_presence.clear()
+        self._next_watch_check_ns = 0

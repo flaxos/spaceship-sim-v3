@@ -1495,6 +1495,9 @@ class PersistentApiGateway:
 
             sub = parts[4:]
             if method == "GET" and sub == ["state"]:
+                note_watch = getattr(self.runtime, "_note_captain_watch_fn", None)
+                if note_watch is not None:
+                    note_watch(principal.account_id, ship_id)
                 sn = self._build_ship_snapshot(principal.account_id, ship_id)
                 if sn is None:
                     await self._send_json(writer, 404, {"error": "not_visible"}, "Not Found")

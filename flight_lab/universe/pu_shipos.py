@@ -96,7 +96,7 @@ def _format_pu_status(
     return lines
 
 
-def _format_pu_alerts(*, ship_id: str, world: Any) -> list[str]:
+def _format_pu_alerts(*, ship_id: str, account_id: str, world: Any) -> list[str]:
     node = world.scheduler.nodes.get(ship_id)
     rec = world.runtime.registry.get(ship_id)
     if node is None or rec is None or not isinstance(rec.actor, ShipActor):
@@ -122,7 +122,7 @@ def _format_pu_alerts(*, ship_id: str, world: Any) -> list[str]:
     if eng.main_fuel_kg <= 50.0:
         alerts.append(f"[WARN] LOW MAIN FUEL ({eng.main_fuel_kg:.1f} kg)")
     if hasattr(world, "comms") and hasattr(world.comms, "active_hail_for_ship"):
-        ah = world.comms.active_hail_for_ship(ship_id)
+        ah = world.comms.active_hail_for_ship(ship_id, account_id=account_id)
         if ah is not None:
             alerts.append(f"[COMMS] INCOMING HAIL from {ah.sender}: `{ah.text[:80]}` — run `comms` or `reply <1..{len(ah.choices)}>`")
     ho_s = getattr(world.runtime, "handoff_offers", {}).get(ship_id) or {}
@@ -300,6 +300,8 @@ def _format_pu_comms(*, ship_id: str, account_id: str, world: Any) -> list[str]:
             lines.append(f"    [{idx + 1}] {ch['id']}: {ch['label']}{extra}")
     else:
         lines.append("COMMS DECK: No active interactive hail.")
+    if deck.get("civilian_watch"):
+        lines.append(deck["civilian_watch"])
     hist = deck.get("comms_history") or ()
     if hist:
         lines.append("RECENT HAILS:")
@@ -1262,7 +1264,8 @@ def execute_pu_shipos_line(
         if rk == "status":
             return {"ok": True, "http_status": 200, "mode": "read", "lines": _format_pu_status(ship_id=ship_id, account_id=principal_id, world=world)}
         if rk == "alerts":
-            return {"ok": True, "http_status": 200, "mode": "read", "lines": _format_pu_alerts(ship_id=ship_id, world=world)}
+            return {"ok": True, "http_status": 200, "mode": "read",
+                    "lines": _format_pu_alerts(ship_id=ship_id, account_id=principal_id, world=world)}
         if rk == "targets":
             return {"ok": True, "http_status": 200, "mode": "read", "lines": _format_pu_targets(ship_id=ship_id, account_id=principal_id, world=world)}
         if rk == "pins":
