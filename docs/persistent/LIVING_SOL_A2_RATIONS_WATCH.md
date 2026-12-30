@@ -64,8 +64,21 @@ Run `python3 -m tools.sol_first_hour_trace --career freight --watch accept --nat
 
 Run `python3 -m tools.sol_first_hour_trace --career passengers --roll-call --native` for the native passenger trace, or replace `--native` with `--screenshots /tmp/sol-a2-passenger` for Chrome. Run `python3 -m unittest tests.test_sol_civilian_consequences` for the local workflow fixtures. Set `SOL_A2_CLIENT=native` or `SOL_A2_CLIENT=chrome` for the same fixtures with live Comms controls.
 
+## Scheduler and settlement checkpoint
+
+| Check | Observed result |
+| --- | --- |
+| Seeded multi-region recurrence | Two disposable full-Sol saves with seed 2026, three player ships and eight NPCs each ran for 26.28 simulation hours. Reversing the owner presence order produced the same relief offer IDs, ordinals, voices and creation times. Belt (Ceres Low Depot) and Saturn (Titan Industrial Hub) both withheld fresh shortage evidence on the last scripted scan before the 12-hour cooldown and offered it on the first scripted scan after it. |
+| Mixed work and exact settlement | A real drive overhaul elicited the yard dispatch in the same run as three rounds of regional shortage work. Each Ceres sale delivered 240 kg and produced one persisted custody receipt and one treasury payout for the full posted reward. The Titan requests received one extension each. Replaying both Comms replies and the spot buy and sell command IDs after each SQLite reopen returned the original results and preserved ledger reconciliation. |
+| Save and Comms observations | The journal held two templates for the Ceres owner and one for the Titan owner after three relief rounds. Both Comms histories stayed within eight unique entries. DB/WAL byte samples after each round were 1,323,008/4,544,392, 1,789,952/4,577,352, and 2,146,304/4,853,392 in both runs. Whole-fixture CPU was 1.76–1.85 seconds per run on Flax's devbox. These are short accelerated fixtures with scripted presence, seeded berths, and unrelated organic events deferred. The SQLite samples include ordinary ledger and checkpoint writes. |
+| Representative NPC count | A separate run of the same fixture with the stock 105 NPCs and three player ships passed in 11.33 seconds wall and 7.59 seconds CPU. Timing the civilian watch callback measured 2.46 ms of CPU across 14 coarse-advance calls, including work triggered by those calls. The final sample was 8,101,888 DB bytes and 7,160,592 WAL bytes. This samples bulk simulator advancement with two scripted owners. |
+| Native interruption | On the PR #150 baseline, the existing yard test used the real undock command and rejected the pending reply away from berth. It then fixture-positioned at the original yard and answered through native Godot F2 after admin Freeze recovery. |
+| Local regressions | Six civilian consequence tests passed on this checkpoint. On the PR #150 baseline, the 16 consequence, first-hour and Creator tests passed, including the REST freight/passenger traces. Lore lint and the strict 50-scenario audit passed. |
+
+Run `SOL_A2_SOAK_METRICS=1 python3 -m unittest tests.test_sol_civilian_consequences.CivilianSchedulerSoakTests -v` for the two seeded runs. Run `SOL_A2_CLIENT=native python3 -m unittest tests.test_sol_civilian_consequences.CivilianConsequencesTests.test_yard_prep_waits_for_return_and_is_used_once -v` for the native interruption fixture.
+
 ## Remaining A2 acceptance
 
-- Fly the full survey and rescue approaches and the repeat-yard voyage through the clients. Run training isolation, an interrupted latch during approach, and mixed-workload recurrence with fresh evidence across multiple regions.
-- Measure long-run scheduler cost and Comms and save growth with a representative Sol population.
-- Packaged Android, physical-device acceptance and human play are pending.
+- Fly the full survey and rescue approaches and repeat-yard voyage through production clients. Exercise a latch interruption during an actual approach and verify that tutorial or training traffic stays isolated from the persistent civilian director.
+- Profile representative live owner concurrency and long-duration scheduler CPU, memory, DB/WAL and traffic growth against an established baseline. Verify Comms bounds under sustained traffic and rendered frame time with live clients.
+- Run the packaged Android client on a physical device through private Comms, reconnect and a visible job consequence. Record separate human UAT through the normal game entry points, including a quiet voyage, decline or expiry, a completed dispatch and a later consequence.
