@@ -675,6 +675,17 @@ class SectorCrisisDirector:
             self.on_mutated()
         return {"ok": True, "crisis": crisis.to_dict(now_ns=int(now_ns))}
 
+    def extend_shortage_window(self, crisis_id: str, now_ns: int, source: str) -> int | None:
+        """Give a live shortage one dispatch extension. No new escrow or change to the goal."""
+        crisis = self.active_crises.get(crisis_id)
+        if (crisis is None or crisis.kind != "STATION_SHORTAGE_CRISIS" or crisis.status != "ACTIVE"
+                or crisis.deadline_ns <= now_ns or crisis.metadata.get("dispatch_extension_id")):
+            return None
+        crisis.deadline_ns += 30 * 60 * NS_PER_SECOND
+        crisis.metadata["dispatch_extension_id"] = source
+        self.revision += 1
+        return crisis.deadline_ns
+
     # --- Conserved World Progress Hooks ---
 
     def on_station_delivery(

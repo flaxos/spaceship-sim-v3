@@ -569,7 +569,39 @@ class StoryArcDirector:
         self._progress: dict[tuple[str, str], dict[str, Any]] = {}
         # unlocks[account_id] -> sorted list of granted career unlock IDs (F-04)
         self._unlocks: dict[str, list[str]] = {}
+        # Latest agreed dispatch per account and desk. Operative terms are scoped to the ship and source.
+        self._civilian_contacts: dict[str, dict[str, dict[str, Any]]] = {}
         self.revision: int = 0
+
+    def civilian_contact(self, account: str, kind: str, ship: str, station: str, now_ns: int,
+                         *, include_used: bool = False) -> dict[str, Any]:
+        row = self._civilian_contacts.get(account, {}).get(kind)
+        if (row and row["ship_id"] == ship and row["station_id"] == station
+                and now_ns < row["until_ns"] and (include_used or not row["used_id"])):
+            if kind == "relief" and row["target_id"] not in self.world.crises.active_crises:
+                return {}
+            return row
+        return {}
+
+    def file_civilian_contact(self, account: str, kind: str, *, source_id: str, ship: str,
+                              station: str, target_id: str, until_ns: int, note: str) -> None:
+        contacts = self._civilian_contacts.setdefault(account, {})
+        if contacts.get(kind, {}).get("source_id") == source_id:
+            return
+        contacts[kind] = {"source_id": source_id, "ship_id": ship, "station_id": station,
+                          "target_id": target_id, "until_ns": until_ns, "note": note, "used_id": ""}
+        # Called inside the normal Comms mutation. Save the receipt and its effect together.
+        self.revision += 1
+
+    def use_civilian_contact(self, row: dict[str, Any], used_id: str) -> None:
+        row["used_id"] = used_id
+        self.revision += 1
+
+    def civilian_contact_notes(self, account: str, ship: str) -> list[str]:
+        now_ns = self.world.runtime.clock.sim_time_ns
+        return [row["note"] for kind, row in sorted(self._civilian_contacts.get(account, {}).items())
+                if row["ship_id"] == ship and self.civilian_contact(account, kind, ship, row["station_id"], now_ns)]
+
 
     def account_unlocks(self, account_id: str) -> list[str]:
         aid = str(account_id or "").strip()
@@ -588,9 +620,11 @@ class StoryArcDirector:
                 "choices_history": dict(st.get("choices_history", {})),
             })
         unlocks_out = {str(k): sorted(set(v)) for k, v in sorted(self._unlocks.items()) if v}
-        return {"revision": int(self.revision), "progress": rows, "unlocks": unlocks_out}
+        return {"revision": int(self.revision), "progress": rows, "unlocks": unlocks_out,
+                "civilian_contacts": self._civilian_contacts}
 
     def restore_state(self, saved: dict[str, Any]) -> None:
+        self._civilian_contacts = saved.get("civilian_contacts", {})
         self._progress.clear()
         self._unlocks.clear()
         self.revision = int(saved.get("revision", 0))
@@ -786,6 +820,7 @@ class StoryArcDirector:
             "unlock_ids": uid_list,
             "unlocks": [UNLOCK_DESCRIPTIONS[u] for u in uid_list if u in UNLOCK_DESCRIPTIONS],
             "active_arc": active_arc,
+            "civilian_contacts": self.civilian_contact_notes(account_id, ship_id),
             "arcs": arcs_out,
         }
 

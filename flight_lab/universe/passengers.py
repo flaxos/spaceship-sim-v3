@@ -196,9 +196,26 @@ class PassengerServiceDirector:
         self.on_mutated = on_mutated
         self.manifests: dict[str, PassengerManifest] = {}
         self.station_arrivals: dict[str, list[dict[str, Any]]] = {}
+        self.civilian_holds: dict[str, tuple[str, str, int]] = {}
         self.last_step_ns: int = 0
         self._seq: int = 0
         self._command_cache: dict[tuple[str, str], tuple[str, dict[str, Any]]] = {}
+
+    def hold_paired_service(self, arrived: PassengerManifest, account: str, ship: str,
+                            now_ns: int) -> tuple[PassengerManifest, int] | None:
+        if not arrived.paired_return_code:
+            return None
+        for service in self.manifests.values():
+            if (service.status == "OFFERED" and service.origin_station_id == arrived.dest_station_id
+                    and service.dest_station_id == arrived.origin_station_id
+                    and service.service_code == arrived.paired_return_code
+                    and service.manifest_id not in self.civilian_holds
+                    and self.committed_passenger_count(ship) + service.pax_count <= self.ship_hab_berths(ship)
+                    and CABIN_CLASS_RANK[self.ship_cabin_class(ship)] >= CABIN_CLASS_RANK[service.cabin_class]):
+                until_ns = now_ns + 15 * 60 * NS_PER_SECOND
+                self.civilian_holds[service.manifest_id] = (account, ship, until_ns)
+                return service, until_ns
+        return None
 
     def _next_seq(self) -> int:
         self._seq += 1
@@ -588,6 +605,11 @@ class PassengerServiceDirector:
         if action == "accept":
             if m.status != "OFFERED":
                 return self._store_idempotent(pid, cid_k, dig, {"ok": False, "reason": f"manifest_not_offered:{m.status}", "http_status": 409})
+            hold = self.civilian_holds.get(mid)
+            if hold and now_ns < hold[2] and (pid, sid) != tuple(hold[:2]):
+                return self._store_idempotent(pid, cid_k, dig, {
+                    "ok": False, "reason": "manifest_temporarily_held_by_passenger_desk", "http_status": 409,
+                })
             req_cls_rank = int(CABIN_CLASS_RANK.get(str(m.cabin_class), 2))
             if ship_cls_rank < req_cls_rank:
                 return self._store_idempotent(pid, cid_k, dig, {
@@ -623,6 +645,10 @@ class PassengerServiceDirector:
             if err_e != "already_settled":
                 m.escrow_minor = m.fare_minor
             m.status = "ACCEPTED"
+            if self.civilian_holds.pop(mid, None):
+                contact = self.world.story_arcs.civilian_contact(pid, "passengers", sid, m.origin_station_id, now_ns)
+                if contact and contact["target_id"] == mid:
+                    self.world.story_arcs.use_civilian_contact(contact, mid)
             m.assigned_ship_id = sid
             m.assigned_account_id = pid
             m.revision += 1
@@ -866,6 +892,9 @@ class PassengerServiceDirector:
                 m.updated_ns = int(epoch_ns)
 
     def advance_to(self, target_ns: int) -> list[dict[str, Any]]:
+        for manifest_id, (_, _, until_ns) in tuple(self.civilian_holds.items()):
+            if target_ns >= until_ns:
+                del self.civilian_holds[manifest_id]
         t_ns = int(target_ns)
         if self.world is None:
             self.last_step_ns = max(self.last_step_ns, t_ns)
@@ -995,6 +1024,7 @@ class PassengerServiceDirector:
             "seq": int(self._seq),
             "manifests": [self.manifests[k].to_dict() for k in sorted(self.manifests.keys())],
             "station_arrivals": {k: list(v[-20:]) for k, v in sorted(self.station_arrivals.items())},
+            "civilian_holds": self.civilian_holds,
             "command_cache": {
                 f"{k[0]}::{k[1]}": [v[0], v[1]] for k, v in sorted(self._command_cache.items())
             },
@@ -1010,6 +1040,8 @@ class PassengerServiceDirector:
             for m in saved.get("manifests", ())
             if isinstance(m, dict) and m.get("manifest_id")
         }
+        self.civilian_holds = {mid: (str(a), str(s), int(until))
+                               for mid, (a, s, until) in saved.get("civilian_holds", {}).items()}
         self.station_arrivals = {
             str(k): [dict(x) for x in v if isinstance(x, dict)]
             for k, v in (saved.get("station_arrivals") or {}).items()

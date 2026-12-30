@@ -7045,6 +7045,9 @@ func _refresh_story_arcs() -> void:
 		]
 	else:
 		_story_arcs_readout_lbl.text = "%d Story Arcs (%d completed) — start an arc to unlock multi-chapter objectives & payouts.%s" % [arcs.size(), done_cnt, u_suffix]
+	var contacts: Variant = sa.get("civilian_contacts", [])
+	if contacts is Array and not contacts.is_empty():
+		_story_arcs_readout_lbl.text += "\n" + "\n".join(PackedStringArray(contacts))
 	_sync_story_arcs_toggle_label(arcs.size(), _story_arcs_box.visible if _story_arcs_box != null else false)
 
 	var new_sig := ";".join(sig_parts)
