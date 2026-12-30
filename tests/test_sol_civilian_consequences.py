@@ -1,6 +1,8 @@
 """Living Sol A2 dispatch consequences through the authoritative jobs and SQLite."""
 import asyncio
+from contextlib import AsyncExitStack
 import os
+import shutil
 from pathlib import Path
 import tempfile
 from time import perf_counter, process_time
@@ -8,10 +10,11 @@ import unittest
 
 from flight_lab.universe.ceres_world import create_ceres_universe, create_sol_universe, open_ceres_universe
 from flight_lab.universe.clock import NS_PER_SECOND
-from tests.test_ls02_freight_economy_and_career_depth import _make_gateway, _move_and_dock
+from tests.test_ls02_freight_economy_and_career_depth import _http_json, _make_gateway, _move_and_dock
 from tests.test_pu31_interactive_comms_and_blackbox import _spawn_wreck_near
 
 from tools.sol_first_hour_trace import answer_chrome, answer_native
+from tools.tactical_browser_smoke import chrome
 
 SHIP = "hesper_01"
 CAPTAIN = "acc_captain"
@@ -60,7 +63,7 @@ class CivilianConsequencesTests(unittest.TestCase):
     def reply(self, hail_id, choice, **kwargs):
         return self.world.reply_ship_hail(SHIP, hail_id=hail_id, choice_id=choice, principal_id=CAPTAIN, **kwargs)
 
-    def accept_and_reopen(self, hail_id, choice, expected):
+    def accept_and_reopen(self, hail_id, choice, expected, *, contact=True):
         self.reopen()
         client = os.environ.get("SOL_A2_CLIENT")
         if client:
@@ -82,12 +85,20 @@ class CivilianConsequencesTests(unittest.TestCase):
             self.reopen()
             self.assertEqual(self.reply(hail_id, choice)["reason"], "hail_not_active:resolved")
         else:
-            receipt = self.reply(hail_id, choice, command_id="civilian-dispatch")
+            command_id = f"civilian-dispatch-{hail_id}"
+            receipt = self.reply(hail_id, choice, command_id=command_id)
             self.assertTrue(receipt["ok"], receipt)
             self.assertIn(expected, receipt["outcome_note"])
             self.reopen()
-            self.assertEqual(self.reply(hail_id, choice, command_id="civilian-dispatch"), {**receipt, "replayed": True})
-        self.assertIn(expected, self.world.get_story_arcs(SHIP, account_id=CAPTAIN)["civilian_contacts"][0])
+            self.assertEqual(self.reply(hail_id, choice, command_id=command_id), {**receipt, "replayed": True})
+        if contact:
+            self.assertIn(expected, self.world.get_story_arcs(SHIP, account_id=CAPTAIN)["civilian_contacts"][0])
+        else:
+            deck = self.world.comms.comms_deck_for_ship(
+                SHIP, account_id=CAPTAIN, now_ns=self.world.runtime.clock.sim_time_ns)
+            history = deck["comms_history"]
+            outcome = next(row for row in history if row["id"] == hail_id)
+            self.assertIn(expected, outcome["outcome_note"])
 
     def test_yard_prep_waits_for_return_and_is_used_once(self):
         def overhaul(command_id):
@@ -123,40 +134,117 @@ class CivilianConsequencesTests(unittest.TestCase):
         self.assertTrue(self.world.trade.reconcile_ledger()["ok"])
 
     def test_real_sample_settlement_calibrates_the_next_survey(self):
-        def accept():
-            survey = next(s for s in self.world.get_ship_fleet_ops(SHIP)["surveys"]
-                          if s["code"] == "SCI-CERES-PLUME" and s["status"] == "OFFERED")
-            return action("accept_survey", survey["survey_id"])["survey"]
+        async def play_survey(*, deliver, public_crisis=None):
+            gateway = _make_gateway(self.world)
+            await gateway.start()
+            async with AsyncExitStack() as stack:
+                stack.push_async_callback(gateway.close)
+                base = f"http://127.0.0.1:{gateway.bound_port}"
+                path = f"/api/v2/ships/{SHIP}"
+                use_chrome = os.environ.get("SOL_A2_CLIENT") == "chrome"
 
-        def action(name, sid):
-            result = self.world.ship_fleet_ops_action(
-                SHIP, principal_id=CAPTAIN, payload={"action": name, "survey_id": sid})
-            self.assertTrue(result["ok"], result)
-            return result
+                async def api(route, **body):
+                    status, data = await asyncio.to_thread(
+                        _http_json, base, route, method="POST" if body else "GET",
+                        token=self.token, body=body or None,
+                    )
+                    self.assertEqual(status, 200, data)
+                    return data
 
-        survey = accept()
-        now = self.world.runtime.clock.sim_time_ns
-        _, pos, vel = self.world.mining.get_deposit_state_bci(survey["target_deposit_id"], now)
-        node = self.world.scheduler.nodes[SHIP]
-        node.fidelity, node.docked_station_id, node.docked_berth_id = "COAST_NUMERIC", None, None
-        node.position_m, node.velocity_mps = pos, vel
-        action("collect_sample", survey["survey_id"])
+                def survey(status):
+                    return next(s for s in self.world.get_ship_fleet_ops(SHIP)["surveys"]
+                                if s["code"] == "SCI-CERES-PLUME" and s["status"] == status)
+
+                async def jobs(action, label):
+                    if use_chrome:
+                        await browser.button(label, "#puScienceList button")
+                    else:
+                        await api(path + "/fleet-ops/action", action=action, survey_id=survey_id)
+
+                async def visit(target, *, from_board=False):
+                    before = self.world.runtime.clock.sim_time_ns
+                    if use_chrome and from_board:
+                        await browser.button("FLY TO SITE", "#puScienceList button")
+                        await browser.text("#puAdminMsg", f"RENDEZVOUS ON_STATION -> {target}")
+                    else:
+                        result = await api(path + "/rendezvous", target_id=target, advance=True)
+                        self.assertTrue(result["reached"], result)
+                    actor = self.world.runtime.registry.get(SHIP).actor
+                    self.assertEqual(actor.assist.target_id, target)
+                    self.assertEqual(actor.assist.phase, "ON_STATION")
+                    self.assertGreater(self.world.runtime.clock.sim_time_ns, before)
+                    self.assertIsNone(self.world.scheduler.nodes[SHIP].docked_station_id)
+
+                if public_crisis:
+                    board = await api("/api/v2/crises")
+                    claim = next(c for c in board["active_crises"] if c["crisis_id"] == public_crisis["crisis_id"])
+                    self.assertEqual(claim["target_entity_id"], public_crisis["target_entity_id"])
+                original = survey("OFFERED")
+                survey_id = original["survey_id"]
+                if use_chrome:
+                    executable = shutil.which("google-chrome") or shutil.which("chromium")
+                    self.assertIsNotNone(executable)
+                    browser = await stack.enter_async_context(chrome(executable, self.db.parent, survey_id))
+                    await browser.navigate(f"{base}/universe#token={self.token}&ship={SHIP}")
+                    await browser.text("#puScienceList", original["title"])
+                    await browser.evaluate("""(() => {
+                        document.getElementById('puUiAdvancedBtn').click();
+                        document.getElementById('puModeMarketBtn').click();
+                        document.getElementById('puFleetOpsDetails').open = true;
+                    })()""")
+                await jobs("accept_survey", "ACCEPT SURVEY")
+                if use_chrome:
+                    await browser.text("#puScienceList", "[SCIENCE · ACTIVE")
+                active = survey("ACTIVE")
+                await visit(active["rendezvous_target_id"], from_board=True)
+                await jobs("collect_sample", "COLLECT SAMPLE")
+                if use_chrome:
+                    await browser.text("#puScienceList", "[SCIENCE · SAMPLED")
+                sampled = survey("SAMPLED")
+                self.assertIsNotNone(sampled["sampled_ns"])
+                if deliver:
+                    await visit(LOW)
+                    await jobs("deliver_sample", "DELIVER (1200 Cr)")
+                    if use_chrome:
+                        await browser.text("#puAdminMsg", "SAMPLE DELIVERED")
+                    paid = self.world.phase_b.surveys[survey_id]
+                    self.assertEqual(paid.status, "COMPLETED")
+                    self.assertEqual(paid.settled_minor, original["bounty_minor"])
+                return sampled
+
+        wallet_id = self.world.trade.account_wallet_id(CAPTAIN)
+        opening_balance = self.world.trade.wallets[wallet_id]["balance_minor"]
+        first = asyncio.run(play_survey(deliver=True))
+        # The archive requires a berth. The flight above ends at sponsor standoff.
         _move_and_dock(self.world, SHIP, LOW)
-        paid = action("deliver_sample", survey["survey_id"])
-        self.assertEqual(paid["settled_minor"], survey["bounty_minor"])
+        self.world.persist()
         hail_id = self.offer("SURVEY_ARCHIVE_COPY")
         self.accept_and_reopen(hail_id, "archive", "20% more sampling range")
-        calibrated = accept()
-        self.assertAlmostEqual(calibrated["survey_range_m"], survey["survey_range_m"] * 1.2)
-        self.assertEqual(calibrated["bounty_minor"], survey["bounty_minor"])
-        self.assertTrue(self.world.trade.reconcile_ledger()["ok"])
+        completed = self.world.phase_b.surveys[first["survey_id"]]
+        self.assertEqual(completed.status, "COMPLETED")
+        self.assertEqual(completed.settled_minor, first["bounty_minor"])
 
         self.advance(1800)
         result = self.world.trigger_sector_crisis(kind="BELT_MINERAL_RUSH", station_id=LOW)
         self.assertTrue(result["ok"], result)
+        crisis = result["crisis"]
         bulletin = self.offer("ARCHIVE_RUSH_DISPATCH")
-        reply = self.reply(bulletin, "read")
-        self.assertIn(result["crisis"]["target_entity_id"], reply["outcome_note"])
+        self.accept_and_reopen(bulletin, "read", crisis["target_entity_id"], contact=False)
+
+        calibrated = asyncio.run(play_survey(deliver=False, public_crisis=crisis))
+        self.assertAlmostEqual(calibrated["survey_range_m"], first["survey_range_m"] * 1.2)
+        self.assertEqual(calibrated["bounty_minor"], first["bounty_minor"])
+        self.reopen()
+        persisted = self.world.phase_b.surveys[calibrated["survey_id"]]
+        self.assertEqual(persisted.status, "SAMPLED")
+        self.assertEqual(persisted.sampled_ns, calibrated["sampled_ns"])
+        self.assertEqual(persisted.survey_range_m, calibrated["survey_range_m"])
+        contact = self.world.story_arcs.civilian_contact(
+            CAPTAIN, "survey", SHIP, LOW, self.world.runtime.clock.sim_time_ns, include_used=True)
+        self.assertEqual(contact["used_id"], calibrated["survey_id"])
+        self.assertEqual(self.world.trade.wallets[wallet_id]["balance_minor"],
+                         opening_balance + first["bounty_minor"])
+        self.assertTrue(self.world.trade.reconcile_ledger()["ok"])
 
     def test_recovered_recorder_opens_a_later_rescue_dispatch(self):
         self.world.runtime.dispatch({"type": "claim", "ship_id": SHIP, "seat": "ops",
