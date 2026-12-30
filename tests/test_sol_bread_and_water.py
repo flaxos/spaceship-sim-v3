@@ -50,17 +50,23 @@ class BreadAndWaterTests(unittest.TestCase):
         result = await api(f"{ARC}?ship_id={SHIP}")
         return next(row for row in result["journeys"] if row["arc_id"] == bread.ARC_ID)
 
-    async def dispatch(self, api, browser, *, resume=False):
+    async def dispatch(self, api, browser, *, resume=False, native=None):
         if browser:
             await browser.button("Resume journey" if resume else bread.START_LABEL, CARD + " button")
+        elif native:
+            await native("resume" if resume else "journey", bread.ARC_ID)
         else:
             await api(f"{ARC}/{bread.ARC_ID}/start", ship_id=SHIP)
         return await self.hear(api, "BREAD_WATER_DISPATCH")
 
-    async def fly(self, destination, api, browser):
-        await flight_harness.QuietLanternTests.fly(self, destination, api, browser, crossing_fuel_floor_kg=0)
+    async def fly(self, destination, api, browser, *, native=None):
+        await flight_harness.QuietLanternTests.fly(self, destination, api, browser,
+                                                  crossing_fuel_floor_kg=0, native=native)
 
-    async def passengers(self, api, browser, action, manifest_id):
+    async def passengers(self, api, browser, action, manifest_id, *, native=None):
+        if native:
+            await native("pax_" + action, manifest_id)
+            return
         if not browser:
             return await api(SHIP_PATH + "/passengers/action", action=action, manifest_id=manifest_id)
         await browser.evaluate("""document.getElementById('puDeckAllBtn').click();
@@ -91,14 +97,14 @@ class BreadAndWaterTests(unittest.TestCase):
         initial_price = self.world.trade.unit_price_minor(*field)
 
         async def outbound():
-            async with self._journey("bread-outbound") as (api, _, _, browser, _):
-                hail = await self.dispatch(api, browser)
-                await self.reply(api, hail, "carry", browser=browser, note="Emergency Filter Shipment")
+            async with self._journey("bread-outbound") as (api, _, native, browser, _):
+                hail = await self.dispatch(api, browser, native=native)
+                await self.reply(api, hail, "carry", browser=browser, native=native, note="Emergency Filter Shipment")
                 self.assertEqual((await api(f"{ARC}?ship_id={SHIP}", token=self.crew_token))["journeys"], [])
                 order, = (c for c in self.world.trade.contracts.values() if c.title == bread.ORDER_TITLE)
                 before = self.world.trade.inventory[(bread.SOURCE, bread.COMMODITY)].quantity_minor
-                await self.trade(api, browser, "accept", order.contract_id)
-                await self.trade(api, browser, "load_contract", order.contract_id)
+                await self.trade(api, browser, "accept", order.contract_id, native=native)
+                await self.trade(api, browser, "load_contract", order.contract_id, native=native)
                 self.advance(15)
                 self.assertEqual(before - self.world.trade.inventory[(bread.SOURCE, bread.COMMODITY)].quantity_minor,
                                  60 * MINOR_PER_UNIT)
@@ -106,14 +112,14 @@ class BreadAndWaterTests(unittest.TestCase):
                              if m.service_code == "SATURN-FILTER-CREW")
                 node = self.world.scheduler.nodes[SHIP]
                 mass_before = node.engineering.total_mass_kg
-                await self.passengers(api, browser, "accept", manifest.manifest_id)
-                await self.passengers(api, browser, "board", manifest.manifest_id)
+                await self.passengers(api, browser, "accept", manifest.manifest_id, native=native)
+                await self.passengers(api, browser, "board", manifest.manifest_id, native=native)
                 self.assertAlmostEqual(node.engineering.total_mass_kg - mass_before, 285.0)
-                await self.fly(bread.PORT, api, browser)
+                await self.fly(bread.PORT, api, browser, native=native)
                 self.assertEqual(bread.batch_count(self.world), 0)
-                await self.passengers(api, browser, "disembark", manifest.manifest_id)
+                await self.passengers(api, browser, "disembark", manifest.manifest_id, native=native)
                 self.assertEqual(node.engineering.passenger_mass_kg, 0)
-                await self.trade(api, browser, "deliver_contract", order.contract_id)
+                await self.trade(api, browser, "deliver_contract", order.contract_id, native=native)
                 self.advance(20)
                 self.assertEqual(self.world.trade.inventory[field].quantity_minor, 60 * MINOR_PER_UNIT)
                 self.assertEqual(bread.case_for(self.world).status, "RESOLVED")
@@ -121,29 +127,31 @@ class BreadAndWaterTests(unittest.TestCase):
                 self.assertFalse((await self.journal(api))["revisit_recognized"])
                 self.advance(8 * 3600)
                 self.assertGreater(bread.batch_count(self.world), 0)
-                return order.contract_id
+                return order.contract_id, manifest.manifest_id
 
-        order_id = asyncio.run(outbound())
+        order_id, manifest_id = asyncio.run(outbound())
         self.reopen()
 
         async def log_return():
-            async with self._journey("bread-return") as (api, command, _, browser, _):
+            async with self._journey("bread-return") as (api, command, native, browser, _):
                 hail = await self.hear(api, "BREAD_WATER_INTAKE")
-                await self.reply(api, hail, "decline", browser=browser, note="Resume at Enceladus")
+                await self.reply(api, hail, "decline", browser=browser, native=native, note="Resume at Enceladus")
                 if browser:
                     await browser.button("Resume journey", CARD + " button")
+                elif native:
+                    await native("resume", bread.ARC_ID)
                 else:
                     await api(f"{ARC}/{bread.ARC_ID}/start", ship_id=SHIP)
                 hail = await self.hear(api, "BREAD_WATER_INTAKE")
-                await self.reply(api, hail, "file", browser=browser, note="processed new water")
+                await self.reply(api, hail, "file", browser=browser, native=native, note="processed new water")
                 self.assertFalse((await self.journal(api))["revisit_recognized"])
                 follow = self.world.trade.contracts[bread.case_for(self.world).metadata["water_order_id"]]
                 self.assertEqual(follow.title, bread.FOLLOW_UP)
                 self.assertEqual(follow.quantity_minor, 28 * MINOR_PER_UNIT)
-                await self.cast_off(command, browser)
-                await self.fly(bread.PORT, api, browser)
+                await self.cast_off(command, browser, native=native)
+                await self.fly(bread.PORT, api, browser, native=native)
                 hail = await self.hear(api, "BREAD_WATER_RETURN")
-                await self.reply(api, hail, "log", browser=browser, note="processed new water")
+                await self.reply(api, hail, "log", browser=browser, native=native, note="processed new water")
                 self.assertEqual((await self.journal(api))["status"], "completed")
                 return_price = self.world.trade.unit_price_minor(*field)
                 self.assertLess(return_price, initial_price)
@@ -159,6 +167,12 @@ class BreadAndWaterTests(unittest.TestCase):
         receipt, = (row for row in self.world.trade.custody_receipts.values()
                     if row.get("contract_id") == order_id)
         self.assertEqual((receipt["delivered_minor"], receipt["payout_minor"]), (60 * MINOR_PER_UNIT, 240_000))
+        manifest = self.world.passengers.manifests[manifest_id]
+        fare_ref = f"pax_payout:{self.world.trade.universe_id}:{manifest_id}"
+        fare, = (row for row in self.world.trade.money_ledger if row["settlement_ref"] == fare_ref)
+        self.assertEqual(fare["amount_minor"], manifest.settled_minor)
+        self.assertGreater(manifest.settled_minor, 0)
+        self.assertEqual(manifest.escrow_minor, 0)
         self.assertEqual(sum(c.title == bread.FOLLOW_UP for c in self.world.trade.contracts.values()), 1)
         self.assertEqual(self.world.ambient_events.civilian_watch.journal[CAPTAIN][bread.ARC_ID].phase, "completed")
         self.assertTrue(self.world.trade.reconcile_ledger()["ok"])

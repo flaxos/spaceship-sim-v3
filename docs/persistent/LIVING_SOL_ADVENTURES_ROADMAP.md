@@ -10,7 +10,7 @@ The [GDD](../../GDD.md) sets the product direction. The numbered sections preser
 | [A0](#a0--experience-baseline-current-state-reconciliation-and-design-contracts) | Baseline recorded | Fresh Ceres freight and passenger traces with an isolated starting save and repeatable harness. [A0/A1 report](LIVING_SOL_A0_A1.md) |
 | [A1](#a1--first-hour-career-progression-and-meaningful-decisions) | Starter career slice merged | Guided freight and passenger voyages with custody, settlement and SQLite rejoin. [PR #147](https://github.com/flaxos/spaceship-sim-v3/pull/147) |
 | [A2](#a2--context-aware-encounter-orchestration) | Automated gate passed | Civilian encounter catalogue, schedule, outcomes, survey, rescue and repeat yard with live two-owner and native-render evidence. [A2 report](LIVING_SOL_A2_RATIONS_WATCH.md) |
-| [A3](#a3--authored-journeys-and-systemic-aftermath) | In progress | [The Last Shift](LIVING_SOL_A3_LAST_SHIFT.md), [The Quiet Lantern](LIVING_SOL_A3_QUIET_LANTERN.md), and [Bread and Water](LIVING_SOL_A3_BREAD_AND_WATER.md) are playable. Twelve current templates ship. The remaining journey acceptance checks are open. [Kickoff checklist](#a3-kickoff-checklist) |
+| [A3](#a3--authored-journeys-and-systemic-aftermath) | Automated gate passed | Three complete desktop journeys and twelve reusable encounter templates. [A3 acceptance evidence](#a3-automated-acceptance) records client coverage and open human and physical Android checks. |
 | [A4](#a4--voyage-life-crew-return-brief-and-interruption-handling) | Planned | Depends on A2 and integrates A3. |
 | [A5](#a5--busier-distinctive-sol) | Planned | Depends on A3 and A4. |
 | [A6](#a6--career-balancing-economies-of-attention-and-replayability) | Planned | Depends on A1–A5. |
@@ -24,7 +24,7 @@ The [GDD](../../GDD.md) sets the product direction. The numbered sections preser
 
 1. Start with **The Last Shift** at Ceres. Write its beat graph and role variants using existing freight, rescue, hails, receipts and dockyard services. Map the normal delivery, player assistance and relay branches, including decline, expiry, partial completion and reconnect.
 2. Use one disposable Sol save and ordinary player entry points to prove the whole chain before expanding. Verify real movement, cargo and service changes, exactly-once rewards and a later arrival at the changed port. Record the commit, seed, entry point and observed results.
-3. [The Quiet Lantern](LIVING_SOL_A3_QUIET_LANTERN.md) extends the same journal and validation to Ceres-to-Tycho science and freight. [Bread and Water](LIVING_SOL_A3_BREAD_AND_WATER.md) connects Saturn market, passenger and fleet work, and the catalogue now has twelve current templates. Keep the remaining [A3 exit checks](#a3--authored-journeys-and-systemic-aftermath) open and record browser, native, physical and human evidence separately.
+3. [The Quiet Lantern](LIVING_SOL_A3_QUIET_LANTERN.md) extends the same journal and validation to Ceres-to-Tycho science and freight. [Bread and Water](LIVING_SOL_A3_BREAD_AND_WATER.md) connects Saturn market, passenger and fleet work, and the catalogue now has twelve current templates. Record browser, native, physical and human evidence separately against the [A3 exit checks](#a3--authored-journeys-and-systemic-aftermath).
 
 ## 1. The experience we are building
 
@@ -157,6 +157,18 @@ A large programme, not a one-feature prototype. Each sprint is a full end-to-end
 - Author and test branches with actual actors, cargo, existing hails and economy outcomes. Reuse story graph/campaign validation and independent world instance. All decline/partial outcomes recover. Link a resulting port change to finite resources or existing service recovery rather than set dressing.
 - Each chain supports at least two relevant career roles, one reasonable alternative solution and one later revisit-visible effect. Do not require every ship to be good at every job.
 **Exit:** three ordinary-input playthroughs; alternate branch + decline + reconnect for each; no dead-end, free resources, duplicate credits, lost actors, premature completion or unresolved mission journal. Test agent authors a new valid opportunity using documented tools; invalid pack rejected.
+
+#### A3 automated acceptance
+
+The seed-2026 playthroughs used disposable full-Sol saves and the production desktop controls. The test host advanced the shared simulation clock. Python checked flight, latches, resource custody, payments and journal state.
+
+| Journey | Ordinary input and revisit | Alternate, decline and recovery |
+| --- | --- | --- |
+| [The Last Shift](LIVING_SOL_A3_LAST_SHIFT.md#evidence) | Chrome and headless Godot recovered Finch’s recorder and carried two loads. High Depot consumed 120 kg of parts once, commissioned 25% faster cargo transfer and recognized the later hard latch. | Ordinary ice freight and NPC relay passed through the gateway. Decline and offline expiry preserved the public rescue. SQLite rejoin preserved custody and single grant and freight settlements. |
+| [The Quiet Lantern](LIVING_SOL_A3_QUIET_LANTERN.md#verification) | Chrome freight commissioned the Tycho cradle. Chrome and headless Godot collected a physical sample, rejoined with custody, delivered for the full bounty and closed the journal after a new latch. Pump throughput rose 15% after the yard consumed 60 kg of parts. | The gateway also verified 65% telemetry settlement. Declining the freight agreement preserved the receipt and allowed release on resume. An offline dispatch expiry remained recoverable. |
+| [Bread and Water](LIVING_SOL_A3_BREAD_AND_WATER.md#verification) | Chrome and headless Godot delivered 60 kg of filters and the three-person rotation. The restored refinery posted the water return order. The second Enceladus latch recognized the captain, and the spares ask fell from 22.00 to 21.50 Cr/kg. | A gateway charter and an NPC delivered real filters against the same shortage. SQLite recovery preserved the charter and the deferred intake report. The zero-delivery expiry path could also close the journal. |
+
+Creator rehearsed both routes and rejected invalid evidence transitions. In Chrome, the test authored a new Saturn draft in the Civilian Encounters JSON field, rehearsed it through return, then confirmed that a draft bypassing the refinery was rejected. Physical Android and human play remain open.
 
 ### A4 — Voyage life, crew, return brief and interruption handling
 **Depends:** A2, integrates A3. **Outputs:** watch-officer context, bridge activity, meaningful optional mid-voyage work, return brief.

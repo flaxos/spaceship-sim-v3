@@ -576,6 +576,36 @@ class TestCs03StoryCampaignEditor(unittest.TestCase):
                             await browser.button("Log the new pump rate", "#encounterChoices button")
                             await browser.text("#encounterResult", "15% higher")
 
+                            # Author a Saturn draft using the same JSON field available to players.
+                            await browser.evaluate("document.getElementById('encounterLoadStock').closest('details').open = true")
+                            await browser.button("COPY STOCK JSON", "#encounterLoadStock")
+                            draft = json.loads(await browser.evaluate("document.getElementById('encounterDraft').value"))
+                            template = next(row for row in draft["templates"] if row["id"] == "saturn_bread_and_water")
+                            template.update(id="test_moon_works_relief", title="Moon Works Relief")
+                            template["senders"] = ["Sana · Moon Works Desk"]
+                            template["beats"]["dispatch"]["text"] = (
+                                "The next filter shipment will cover a refinery restart. The rotation crew still need berths."
+                            )
+                            draft["templates"] = [template]
+                            await browser.evaluate(f"""(() => {{
+                                document.getElementById('encounterTemplate').value = '';
+                                document.getElementById('encounterRegion').value = 'saturn';
+                                document.getElementById('encounterDraft').value = {json.dumps(json.dumps(draft))};
+                            }})()""")
+                            await browser.button("START REHEARSAL", "#encounterRun")
+                            await browser.text("#encounterResult", "Sana · Moon Works Desk")
+                            await browser.button("Assign a fleet charter", "#encounterChoices button")
+                            await browser.button("File the refinery report", "#encounterChoices button")
+                            await browser.button("Close the relief journal", "#encounterChoices button")
+                            await browser.text("#encounterResult", "The port filed the return log.")
+
+                            template["beats"]["dispatch"]["choices"][0]["next"] = "return"
+                            await browser.evaluate(
+                                f"document.getElementById('encounterDraft').value = {json.dumps(json.dumps(draft))}"
+                            )
+                            await browser.button("START REHEARSAL", "#encounterRun")
+                            await browser.text("#encounterResult", "advance the journey evidence")
+
                             # 1. Interactive Dialogue Walkthrough Simulator: switch IFF to MERCHANT & pass bluff
                             await browser.evaluate("""(() => {
                                 document.getElementById('storySubBtnSim').click();

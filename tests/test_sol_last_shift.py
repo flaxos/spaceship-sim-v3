@@ -67,7 +67,7 @@ class LastShiftTests(unittest.TestCase):
         self.fail(f"Missing {kind}: {hail}; journal={await self.journal(api)}; "
                   f"watch={self.world.ambient_events.civilian_watch.reasons}")
 
-    async def reply(self, api, hail, choice, *, browser=None, note=None):
+    async def reply(self, api, hail, choice, *, browser=None, native=None, note=None):
         if browser:
             await browser.button("Open Comms", "#puJourneyCard button")
             number, label = next((i, row["label"]) for i, row in enumerate(hail["choices"], 1)
@@ -76,10 +76,16 @@ class LastShiftTests(unittest.TestCase):
             await browser.text("#puHailHistoryLog", note)
             await browser.evaluate("document.getElementById('puDeckAllBtn').click()")
             return
+        if native:
+            await native("reply", hail["id"], choice=choice, note=note)
+            return
         return await api(SHIP_PATH + "/comms/reply", hail_id=hail["id"], choice_id=choice,
                          command_id=f"last-shift-{hail['id']}")
 
-    async def trade(self, api, browser, action, contract_id):
+    async def trade(self, api, browser, action, contract_id, *, native=None):
+        if native:
+            await native(action, contract_id)
+            return
         if not browser:
             if action == "accept":
                 await api(f"/api/v2/contracts/{contract_id}/accept", ship_id=SHIP)
@@ -105,10 +111,12 @@ class LastShiftTests(unittest.TestCase):
             await browser.text("#puAdminMsg", f"TRADE {action.upper()} ACCEPTED")
         await browser.evaluate("document.getElementById('puDeckAllBtn').click()")
 
-    async def open_dispatch(self, api, browser):
+    async def open_dispatch(self, api, browser, *, native=None):
         if browser:
             await browser.button("Open Mara’s dispatch", "#puJourneyCard button")
             await browser.text("#puJourneyCard", "Answer in Comms")
+        elif native:
+            await native("journey", last_shift.ARC_ID)
         else:
             await api(f"{ARC}/{last_shift.ARC_ID}/start", ship_id=SHIP)
         self.assertEqual((await self.journal(api))["beat"], "distress")
@@ -120,10 +128,12 @@ class LastShiftTests(unittest.TestCase):
         node = self.world.scheduler.nodes[SHIP]
         initial_range = math.dist(node.position_m, wreck.manifest["position_m"])
         self.assertGreater(initial_range, 17_000)
-        await command("claim", seat="helm")
-        await command("claim", seat="ops")
-        await command("undock")
         if browser:
+            await browser.button("SPLIT BRIDGE", "#puModeSplitBtn")
+            await browser.button("CLAIM HELM SEAT", "#puClaimHelmBtn")
+            await browser.button("CLAIM OPS", "#puClaimOpsBtn")
+            await browser.button("UNDOCK", "#puUndockBtn")
+            await browser.text("#puDockPill", "IN ORBIT")
             await browser.button("Open Sector Events", "#puJourneyCard button")
             await browser.text("#puCrisesActiveList", "Finch")
             await browser.wait("""Array.from(document.querySelectorAll("#puCrisesActiveList button"))
@@ -143,7 +153,13 @@ class LastShiftTests(unittest.TestCase):
             await browser.button("SALVAGE READY (1) [T]", "#puSalvageWreckBtn")
             await browser.text("#puAdminMsg", "salvage_recovered")
             await browser.button("ABORT ASSIST", "#puAssistAbortBtn")
+        elif native:
+            await native("undock", "")
+            await native("rescue", wreck.entity_id)
         else:
+            await command("claim", seat="helm")
+            await command("claim", seat="ops")
+            await command("undock")
             visit = await api(SHIP_PATH + "/rendezvous", target_id=wreck.entity_id, advance=True, session=session)
             self.assertTrue(visit["reached"], visit)
             await command("salvage_wreck", wreck_id=wreck.entity_id)
@@ -160,13 +176,13 @@ class LastShiftTests(unittest.TestCase):
 
         async def dispatch_and_recover():
             async with self._journey("last-shift-distress") as (api, command, native, browser, session):
-                await self.trade(api, browser, "accept", ICE)
-                await self.trade(api, browser, "load_contract", ICE)
+                await self.trade(api, browser, "accept", ICE, native=native)
+                await self.trade(api, browser, "load_contract", ICE, native=native)
                 self.advance(150)
                 ice = self.world.trade.contracts[ICE]
                 self.assertEqual(ice.loaded_minor, ice.quantity_minor)
-                hail = await self.open_dispatch(api, browser)
-                await self.reply(api, hail, "assist", browser=browser, note="Use FLY TO SITE")
+                hail = await self.open_dispatch(api, browser, native=native)
+                await self.reply(api, hail, "assist", browser=browser, native=native, note="Use FLY TO SITE")
                 await self.recover(api, command, native, browser, session)
 
         async def decode_and_deliver():
@@ -179,6 +195,8 @@ class LastShiftTests(unittest.TestCase):
                     await browser.evaluate("document.getElementById('puCommsDeckDetails').open = true")
                     await browser.button("DECODE (+2 REP)", f"#puBlackBoxList [data-decode-box-id='{box_id}']")
                     await browser.text("#puAdminMsg", "BLACK BOX DECODED")
+                elif native:
+                    await native("decode", box_id)
                 else:
                     await api(SHIP_PATH + "/comms/blackbox-decode", box_id=box_id)
                 result = await api(SHIP_PATH + "/comms/blackbox-decode", box_id=box_id, expect=409)
@@ -188,21 +206,21 @@ class LastShiftTests(unittest.TestCase):
                 cid = project["contract_id"]
                 self.assertEqual(project["source_ref"], box_id)
                 hail = await self.hear(api, "LAST_SHIFT_RECORDER")
-                await self.reply(api, hail, "carry", browser=browser, note="Accept and load")
+                await self.reply(api, hail, "carry", browser=browser, native=native, note="Accept and load")
                 part_before = self.world.trade.inventory[(LOW, "machine_parts_kg")].quantity_minor
-                await self.trade(api, browser, "accept", cid)
-                await self.trade(api, browser, "load_contract", cid)
+                await self.trade(api, browser, "accept", cid, native=native)
+                await self.trade(api, browser, "load_contract", cid, native=native)
                 self.advance(15)
                 freight = self.world.trade.contracts[cid]
                 self.assertEqual(part_before - self.world.trade.inventory[(LOW, "machine_parts_kg")].quantity_minor,
                                  freight.quantity_minor)
                 self.assertEqual(freight.loaded_minor, freight.quantity_minor)
                 await self._fly_yard(HIGH, api, native, browser)
-                await self.trade(api, browser, "deliver_contract", cid)
+                await self.trade(api, browser, "deliver_contract", cid, native=native)
                 self.advance(30)
                 self.assertEqual(project["status"], "COMMISSIONING")
                 self.assertEqual(project["materials_consumed_minor"], {"machine_parts_kg": freight.quantity_minor})
-                await self.trade(api, browser, "deliver_contract", ICE)
+                await self.trade(api, browser, "deliver_contract", ICE, native=native)
                 self.advance(150)
                 # The existing gantry can also be built by the economy. Measure this project's rate separately.
                 self.assertNotIn(last_shift.PROJECT_ID, self.world.trade.commissioned_station_projects)
@@ -211,7 +229,7 @@ class LastShiftTests(unittest.TestCase):
                 after_release = self.world.trade.station_services(HIGH)["service_rates"]["cargo_kg_s"]
                 self.assertAlmostEqual(after_release, before_release * 1.25)
                 hail = await self.hear(api, "LAST_SHIFT_YARD")
-                await self.reply(api, hail, "revisit", browser=browser, note="hard latch here on a later visit")
+                await self.reply(api, hail, "revisit", browser=browser, native=native, note="hard latch here on a later visit")
                 self.assertFalse((await self.journal(api))["revisit_recognized"])
                 return cid
 
@@ -224,7 +242,7 @@ class LastShiftTests(unittest.TestCase):
                 await self._fly_yard(HIGH, api, native, browser)
                 hail = await self.hear(api, "LAST_SHIFT_RETURN")
                 self.assertIn("I remember your call about Finch", hail["text"])
-                await self.reply(api, hail, "log", browser=browser, note="Return logged")
+                await self.reply(api, hail, "log", browser=browser, native=native, note="Return logged")
                 if browser:
                     await browser.text("#puJourneyCard", "Return logged")
                 self.assertEqual((await self.journal(api))["status"], "completed")
