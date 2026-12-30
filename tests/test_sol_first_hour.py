@@ -31,6 +31,17 @@ class CeresReceivingWatchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(set(shifts)), 2)
 
 
+class PassengerDeskTraceTests(unittest.IsolatedAsyncioTestCase):
+    async def test_rotation_hold_is_booked_on_the_real_return(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result = await trace(Path(tmp) / "passenger.db", "passengers", 2026, roll_call=True)
+        self.assertTrue(result["rotation_hold"].startswith("pax_ceres_rot_ret_"))
+        trace_rows = {row["beat"]: row for row in result["trace"]}
+        self.assertEqual(trace_rows["outbound_settled"]["paid_cr"], 850)
+        self.assertAlmostEqual(trace_rows["return_settled"]["paid_cr"]
+                               - trace_rows["arrived_ceres_low_depot"]["paid_cr"], 850)
+
+
 class CivilianEncounterCatalogueTests(unittest.TestCase):
     def test_seeded_selection_is_order_independent_and_region_weighted(self):
         catalogue = stock_catalogue()
