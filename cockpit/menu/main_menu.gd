@@ -169,11 +169,12 @@ var _pu_selected_role := "captain"
 var _pu_probe_http: HTTPRequest
 var _pu_worker_thread: Thread
 var _pu_worker_busy := false
+const PU_LOCAL_URL := "http://127.0.0.1:8770"
 var _pu_last_online := false
+var _pu_probe_url := PU_LOCAL_URL
 var _pu_probed_once := false
 var _pu_offline_warned := false
 var _pu_loaded_initial := false
-var _pu_url_dirty := false
 var _pu_ship_dirty := false
 var _pu_tok_dirty := false
 var _diff_row: HBoxContainer
@@ -428,11 +429,21 @@ func _ready() -> void:
 		role_row.add_child(rb)
 		_pu_role_btns[rk] = rb
 
-	_pu_url_edit = _mk_input(_pu_box, "SERVER URL:", "http://127.0.0.1:8770")
+	_pu_url_edit = _mk_input(_pu_box, "SERVER URL:", PU_LOCAL_URL)
 	_pu_url_edit.name = "PersistentUrlEdit"
 	_pu_url_edit.text_changed.connect(func(_t: String) -> void:
-		_pu_url_dirty = true
+		_pu_probe_http.cancel_request()
+		_pu_ships_http.cancel_request()
+		_pu_probed_once = false
+		_pu_last_online = false
 		_pu_offline_warned = false
+		_pu_tok_edit.clear()
+		_pu_tok_dirty = false
+		_pu_admin_token = ""
+		_pu_local_tokens = {}
+		_pu_refresh_role_buttons()
+		_qs_btn.visible = _pu_uses_local_quickstart()
+		_pu_status_lbl.text = "SERVER STATUS: Click CHECK STATUS"
 	)
 	_pu_tok_edit = _mk_input(_pu_box, "ACCOUNT TOKEN:", "")
 	_pu_tok_edit.name = "PersistentTokenEdit"
@@ -1281,13 +1292,10 @@ func trigger_launch() -> void:
 	if _launching:
 		return
 	if _active_tab == "persistent":
-		var url := _pu_url_edit.text.strip_edges() if _pu_url_edit != null else "http://127.0.0.1:8770"
-		if _pu_is_local_url(url) and not _pu_last_online:
+		if _pu_uses_local_quickstart() and (not _pu_last_online or _pu_tok_edit.text.strip_edges().is_empty()):
 			_pu_quickstart_and_connect()
-		elif _pu_tok_edit != null and not _pu_tok_edit.text.strip_edges().is_empty():
-			_pu_emit_connect()
 		else:
-			_pu_quickstart_and_connect()
+			_pu_emit_connect()
 		return
 	if _active_tab == "multiplayer":
 		_multi_emit_connect()
@@ -1633,7 +1641,7 @@ func _refresh_summary() -> void:
 	var compat_note := _is_custom_hull_compatible(_selected_scenario, _selected_hull) if _custom_outfit else ""
 	if _detail_lbl != null:
 		if _active_tab == "persistent":
-			_detail_lbl.text = "PERSISTENT UNIVERSE · DAWN CERES SECTOR\nReal-time orbital server (Ceres Low Depot 700 km ↔ Ceres High Depot 1,000 km).\n\nClick START & ENTER LOCAL CERES UNIVERSE to auto-create and start a detached background server on 127.0.0.1:8770, or enter a friend's Server URL & Account Token.\n\nClosing Godot leaves your persistent universe running unattended."
+			_detail_lbl.text = "PERSISTENT UNIVERSE · DAWN CERES SECTOR\nReal-time orbital server (Ceres Low Depot 700 km ↔ Ceres High Depot 1,000 km).\n\nFor a running service, enter its Server URL and matching Account Token, then click CONNECT PERSISTENT UNIVERSE. The menu remembers the connection.\n\nUse START & ENTER LOCAL CERES UNIVERSE with the default loopback URL.\n\nClosing Godot leaves your persistent universe running unattended."
 		elif _active_tab == "multiplayer":
 			_detail_lbl.text = "MULTIPLAYER SQUADRON / DEDICATED BRIDGE\nConnect to a running multiplayer session by entering Host IP, TCP Port, optional Join Token, and picking your bridge station on the left."
 		else:
@@ -1710,7 +1718,7 @@ func _pu_load_saved_and_local_tokens() -> void:
 		var parsed: Variant = JSON.parse_string(FileAccess.get_file_as_string(save_p))
 		if parsed is Dictionary:
 			var d: Dictionary = parsed
-			if _pu_url_edit != null and not _pu_url_dirty and not str(d.get("server_url", "")).is_empty():
+			if _pu_url_edit != null and not str(d.get("server_url", "")).is_empty():
 				_pu_url_edit.text = str(d.get("server_url"))
 			if _pu_ship_edit != null and not _pu_ship_dirty and not str(d.get("ship_id", "")).is_empty():
 				_pu_ship_edit.text = str(d.get("ship_id"))
@@ -1719,7 +1727,10 @@ func _pu_load_saved_and_local_tokens() -> void:
 			if not str(d.get("admin_token", "")).is_empty():
 				_pu_admin_token = str(d.get("admin_token"))
 
-	# 2. Auto-discover local ceres_tokens.json created by quickstart or CLI
+	_qs_btn.visible = _pu_uses_local_quickstart()
+	# Local profile credentials belong to the default local endpoint.
+	if not _pu_uses_local_quickstart():
+		return
 	var home := OS.get_environment("HOME")
 	var candidates := [
 		home.path_join(".local/share/spaceship-sim-v3/pu/ceres_tokens.json"),
@@ -1730,7 +1741,7 @@ func _pu_load_saved_and_local_tokens() -> void:
 			var raw: Variant = JSON.parse_string(FileAccess.get_file_as_string(tp))
 			if raw is Dictionary and (raw as Dictionary).has("accounts"):
 				_pu_local_tokens = (raw as Dictionary).get("accounts", {})
-				if _pu_local_tokens.has("admin"):
+				if _pu_admin_token.is_empty() and _pu_local_tokens.has("admin"):
 					_pu_admin_token = str((_pu_local_tokens["admin"] as Dictionary).get("token", ""))
 				if _pu_tok_edit != null and not _pu_tok_dirty and _pu_tok_edit.text.is_empty():
 					_pu_select_local_role("captain")
@@ -1834,8 +1845,11 @@ func _pu_save_connection() -> void:
 		f.close()
 
 
+func _pu_uses_local_quickstart() -> bool:
+	return _pu_url_edit.text.strip_edges().trim_suffix("/") == PU_LOCAL_URL
+
+
 func _pu_emit_connect(force_offline: bool = false) -> void:
-	_pu_save_connection()
 	var url := _pu_url_edit.text.strip_edges() if _pu_url_edit != null else "http://127.0.0.1:8770"
 	var tok := _pu_tok_edit.text.strip_edges() if _pu_tok_edit != null else ""
 	var ship := _pu_ship_edit.text.strip_edges() if _pu_ship_edit != null else "hesper_01"
@@ -1843,13 +1857,14 @@ func _pu_emit_connect(force_offline: bool = false) -> void:
 		set_launch_status("Server URL must start with http:// or https://", true)
 		return
 	if tok.is_empty():
-		set_launch_status("Paste an Account Token or click START & ENTER LOCAL CERES UNIVERSE.", true)
+		set_launch_status("Enter the Account Token for this Server URL.", true)
 		return
 	if _pu_probed_once and not _pu_last_online and not force_offline and not _pu_offline_warned:
 		_pu_offline_warned = true
-		set_launch_status("Server is currently offline at %s — click START & ENTER LOCAL CERES UNIVERSE, or click CONNECT again to connect anyway." % url, true)
+		set_launch_status("Unable to reach %s. Check the Server URL and network, or click CONNECT again to retry." % url, true)
 		return
 	_pu_offline_warned = false
+	_pu_save_connection()
 	join_persistent_requested.emit({
 		"server_url": url,
 		"account_token": tok,
@@ -1926,6 +1941,8 @@ func _on_pu_worker_finished(action: String, rc: int, parsed: Variant, ctx: Dicti
 	elif action == "quickstart":
 		if _qs_btn != null:
 			_qs_btn.disabled = false
+		if _pu_url_edit.text.strip_edges() != str(ctx.get("url", "")):
+			return
 		if rc != 0 or not bool(d.get("ok", false)):
 			var msg := str(d.get("message", d.get("reason", "Could not start local Persistent Universe (rc=%d)" % rc))) if not d.is_empty() else ("Could not start local Persistent Universe (rc=%d)" % rc)
 			set_launch_status(msg, true)
@@ -1935,7 +1952,6 @@ func _on_pu_worker_finished(action: String, rc: int, parsed: Variant, ctx: Dicti
 		_pu_offline_warned = false
 		if _pu_url_edit != null:
 			_pu_url_edit.text = str(d.get("server_url", "http://127.0.0.1:8770"))
-			_pu_url_dirty = false
 		if _pu_ship_edit != null:
 			_pu_ship_edit.text = str(d.get("ship_id", "hesper_01"))
 			_pu_ship_dirty = false
@@ -1955,7 +1971,9 @@ func _on_pu_worker_finished(action: String, rc: int, parsed: Variant, ctx: Dicti
 			set_launch_status("Sent clean shutdown (SIGTERM) to local Persistent Universe server.", false)
 		probe_persistent_server()
 	elif action == "open_web":
-		var url := str(ctx.get("url", "http://127.0.0.1:8770"))
+		var url := str(ctx.get("url", PU_LOCAL_URL))
+		if _pu_url_edit.text.strip_edges().trim_suffix("/") != url:
+			return
 		var ship := str(ctx.get("ship", "hesper_01"))
 		var tok := _pu_tok_edit.text.strip_edges() if _pu_tok_edit != null else ""
 		if rc == 0 and bool(d.get("matched", false)):
@@ -1973,7 +1991,7 @@ func _on_pu_worker_finished(action: String, rc: int, parsed: Variant, ctx: Dicti
 				frag += "&admin_token=%s" % _pu_admin_token.uri_encode()
 			full = "%s/universe#%s" % [url, frag]
 		OS.shell_open(full)
-		set_launch_status("Opened Web Station in browser (%s/universe) with verified credentials" % url, false)
+		set_launch_status("Opened Web Station in browser (%s/universe)" % url, false)
 
 
 func probe_persistent_server() -> void:
@@ -1985,16 +2003,19 @@ func probe_persistent_server() -> void:
 	if _pu_status_lbl != null:
 		_pu_status_lbl.text = "SERVER STATUS: Probing %s..." % url
 	_pu_probe_http.cancel_request()
-	_pu_probe_http.request(url + "/ready", PackedStringArray(), HTTPClient.METHOD_GET)
+	_pu_probe_url = url
+	if _pu_probe_http.request(url + "/ready", PackedStringArray(), HTTPClient.METHOD_GET) != OK:
+		_pu_status_lbl.text = "SERVER STATUS: Enter a valid HTTP or HTTPS Server URL"
 
 
 func _on_pu_probe_completed(result: int, response_code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
-	if _pu_status_lbl == null:
+	if _pu_status_lbl == null or _pu_url_edit.text.strip_edges().trim_suffix("/") != _pu_probe_url:
 		return
 	_pu_probed_once = true
 	if result != HTTPRequest.RESULT_SUCCESS:
 		_pu_last_online = false
-		_pu_status_lbl.text = "SERVER STATUS: OFFLINE — Click START & ENTER LOCAL CERES UNIVERSE"
+		_pu_status_lbl.text = ("SERVER STATUS: OFFLINE · Start local Ceres or enter the running server’s URL"
+			if _pu_uses_local_quickstart() else "SERVER STATUS: OFFLINE · Check the Server URL and network")
 		_pu_status_lbl.add_theme_color_override("font_color", Color("ffb84d"))
 		return
 	_pu_last_online = true
@@ -2010,19 +2031,25 @@ func _on_pu_probe_completed(result: int, response_code: int, _headers: PackedStr
 		_pu_status_lbl.text = "SERVER STATUS: ONLINE · %s (Needs admin recovery or resume)" % lc
 		_pu_status_lbl.add_theme_color_override("font_color", Color("ff8066"))
 	var url := _pu_url_edit.text.strip_edges().trim_suffix("/") if _pu_url_edit != null else ""
-	if _pu_is_local_url(url) and not _pu_worker_busy:
+	if _pu_uses_local_quickstart() and not _pu_worker_busy:
 		_start_pu_worker("discover", PackedStringArray(["discover", "--url", url]), {"url": url, "lifecycle": lc, "ready": rdy})
 	else:
 		fetch_pu_available_ships()
 
 
 func _pu_quickstart_and_connect() -> void:
+	if not _pu_uses_local_quickstart():
+		_pu_emit_connect()
+		return
+	if OS.has_feature("mobile"):
+		set_launch_status("Enter the Server URL and Account Token for your Persistent Universe service.", true)
+		return
 	if _pu_worker_busy:
 		return
 	if _qs_btn != null:
 		_qs_btn.disabled = true
 	set_launch_status("Starting detached local Persistent Universe (%s · Epstein Torch · 3 starter ships)..." % active_pu_catalogue_id, false)
-	_start_pu_worker("quickstart", PackedStringArray(["quickstart", "--catalogue", active_pu_catalogue_id, "--drive", "epstein_torch", "--player-ships", "3", "--port", "8770", "--rate", "4"]))
+	_start_pu_worker("quickstart", PackedStringArray(["quickstart", "--catalogue", active_pu_catalogue_id, "--drive", "epstein_torch", "--player-ships", "3", "--port", "8770", "--rate", "4"]), {"url": _pu_url_edit.text.strip_edges()})
 
 
 func _pu_stop_local_server() -> void:
@@ -2032,7 +2059,7 @@ func _pu_stop_local_server() -> void:
 func _pu_open_web_station() -> void:
 	var url := _pu_url_edit.text.strip_edges().trim_suffix("/") if _pu_url_edit != null else "http://127.0.0.1:8770"
 	var ship := _pu_ship_edit.text.strip_edges() if _pu_ship_edit != null else "hesper_01"
-	if _pu_is_local_url(url) and not _pu_worker_busy:
+	if _pu_uses_local_quickstart() and not _pu_worker_busy:
 		_start_pu_worker("open_web", PackedStringArray(["discover", "--url", url]), {"url": url, "ship": ship})
 		return
 	var tok := _pu_tok_edit.text.strip_edges() if _pu_tok_edit != null else ""
@@ -2043,7 +2070,7 @@ func _pu_open_web_station() -> void:
 			frag += "&admin_token=%s" % _pu_admin_token.uri_encode()
 		full = "%s/universe#%s" % [url, frag]
 	OS.shell_open(full)
-	set_launch_status("Opened Web Station in browser (%s/universe) with verified credentials" % url, false)
+	set_launch_status("Opened Web Station in browser (%s/universe)" % url, false)
 
 
 func reload_proving_replays() -> int:

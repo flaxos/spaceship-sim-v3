@@ -251,15 +251,22 @@ class PU07CeresTransferE2ETests(unittest.TestCase):
                 # Run real headless Godot Helm scene connecting via join_persistent_requested -> PuClient -> real HTTP!
                 import os
                 g_env = dict(os.environ)
+                g_env["HOME"] = tmp
+                g_env["XDG_DATA_HOME"] = tmp
+                g_env["XDG_CONFIG_HOME"] = tmp
+                launcher = Path(tmp) / "godot-headless"
+                launcher.write_text(
+                    '#!/bin/sh\nexec godot --headless --script res://tests/run_pu07_live_godot_client.gd "$@"\n',
+                    encoding="utf-8",
+                )
+                launcher.chmod(0o700)
+                g_env["GODOT"] = str(launcher)
                 g_env["PU_TEST_URL"] = srv_url
                 g_env["PU_TEST_TOKEN"] = cap_tok
                 g_env["PU_TEST_ADMIN_TOKEN"] = adm_tok
                 g_env["PU_TEST_SHIP"] = "hesper_01"
                 g_res = subprocess.run(
-                    [
-                        "godot", "--headless", "--path", "cockpit",
-                        "--script", "res://tests/run_pu07_live_godot_client.gd",
-                    ],
+                    ["./play.sh"],
                     env=g_env,
                     capture_output=True, text=True, timeout=25,
                 )
@@ -330,6 +337,25 @@ class PU07CeresTransferE2ETests(unittest.TestCase):
                 self.assertEqual(Path(qm["tokens_path"]).resolve(), ext_tok.resolve())
                 st_ok, _ = _http_json(f"http://127.0.0.1:{port}/api/v2/ships/hesper_01/state", token=qm["accounts"]["captain"]["token"])
                 self.assertEqual(st_ok, 200)
+
+                # A different endpoint with the same save must report ownership before spawning.
+                with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as unused:
+                    unused.bind(("127.0.0.1", 0))
+                    unused_port = unused.getsockname()[1]
+                    lock_path = ext_db.with_suffix(".db.lock")
+                    lock_before = lock_path.read_bytes()
+                    blocked = subprocess.run(
+                        [sys.executable, "-m", "flight_lab.universe_cli", "quickstart",
+                         "--dir", str(pu_fresh_dir), "--db", str(ext_db), "--port", str(unused_port)],
+                        env=env_match, capture_output=True, text=True, timeout=10,
+                    )
+                self.assertEqual(blocked.returncode, 4, blocked.stderr)
+                blocked_result = json.loads(blocked.stdout)
+                self.assertEqual(blocked_result["reason"], "universe_db_locked")
+                self.assertIn("CONNECT PERSISTENT UNIVERSE", blocked_result["message"])
+                self.assertEqual(lock_path.read_bytes(), lock_before)
+                self.assertFalse(pu_fresh_dir.exists())
+                self.assertEqual(_http_json(f"http://127.0.0.1:{port}/health")[0], 200)
 
                 # 2. Calling quickstart when NO matching token file exists MUST fail cleanly with port_in_use_token_mismatch (NOT silent 401!)
                 env_miss = dict(os.environ)

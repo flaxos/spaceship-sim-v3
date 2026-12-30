@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -36,7 +37,7 @@ from .universe.clock import NS_PER_SECOND
 from .universe.ephemeris import CATALOGUE_VERSION_CERES, CATALOGUE_VERSION_SOL
 from .universe.gateway_v2 import PersistentApiGateway
 from .universe.importer import import_legacy_checkpoint
-from .universe.storage import UniverseStore
+from .universe.storage import SingleWriterLockError, UniverseStore
 
 DEFAULT_PU_DIR = Path.home() / ".local" / "share" / "spaceship-sim-v3" / "pu"
 
@@ -203,6 +204,22 @@ def _discover_local(args: argparse.Namespace) -> int:
     return 0
 
 
+_WRITER_LOCKED_EXIT = 4
+
+
+def _report_quickstart_lock() -> int:
+    print(json.dumps({
+        "ok": False,
+        "reason": "universe_db_locked",
+        "message": (
+            "Another process holds this universe save's writer lock. "
+            "If it is your running Persistent Universe server, enter its Server URL "
+            "and matching Account Token, then click CONNECT PERSISTENT UNIVERSE."
+        ),
+    }, indent=2))
+    return _WRITER_LOCKED_EXIT
+
+
 def _quickstart_local(args: argparse.Namespace) -> int:
     pu_dir = Path(args.dir) if args.dir else DEFAULT_PU_DIR
     db_path = Path(args.db) if args.db else (pu_dir / "ceres_pu.db")
@@ -232,7 +249,7 @@ def _quickstart_local(args: argparse.Namespace) -> int:
                 "message": (
                     f"A Persistent Universe server is already running at {base_url}, "
                     "but none of your local ceres_tokens.json files authenticate with it. "
-                    "Stop that server or supply its matching --tokens file or a different --port."
+                    "Connect with the matching Account Token or supply its --tokens file."
                 ),
             }, indent=2))
             return 3
@@ -244,6 +261,15 @@ def _quickstart_local(args: argparse.Namespace) -> int:
             except Exception:
                 pid = None
     else:
+        # Check an existing lock without changing its contents or opening the save.
+        try:
+            with Path(f"{db_path}.lock").open("rb") as lock:
+                fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except FileNotFoundError:
+            pass
+        except BlockingIOError:
+            return _report_quickstart_lock()
+
         pu_dir.mkdir(parents=True, exist_ok=True)
         if not db_path.exists():
             cat_ver = _resolve_cli_catalogue_version(getattr(args, "catalogue", "ceres"))
@@ -312,7 +338,14 @@ def _quickstart_local(args: argparse.Namespace) -> int:
                 except Exception:
                     pass
             pid_path.unlink(missing_ok=True)
-            print(json.dumps({"ok": False, "reason": "server_failed_to_become_healthy", "log": str(log_path)}, indent=2))
+            if proc.returncode == _WRITER_LOCKED_EXIT:
+                return _report_quickstart_lock()
+            print(json.dumps({
+                "ok": False,
+                "reason": "server_failed_to_become_healthy",
+                "log": str(log_path),
+                "message": f"Local Persistent Universe did not become healthy. See {log_path}.",
+            }, indent=2))
             return 2
 
         # Verify live auth right after startup so we guarantee 200 OK credentials!
@@ -806,7 +839,10 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
 
     if args.cmd == "quickstart":
-        return _quickstart_local(args)
+        try:
+            return _quickstart_local(args)
+        except SingleWriterLockError:
+            return _report_quickstart_lock()
 
     if args.cmd == "discover":
         return _discover_local(args)
@@ -1024,7 +1060,11 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.cmd == "serve":
-        return asyncio.run(_serve_loop(args))
+        try:
+            return asyncio.run(_serve_loop(args))
+        except SingleWriterLockError as exc:
+            print(f"SingleWriterLockError: {exc}", file=sys.stderr)
+            return _WRITER_LOCKED_EXIT
 
     if args.cmd == "status":
         world = _open_world_or_exit(args.db, universe_id=args.universe_id, require_recovery_if_unclean=True, read_only=True)
