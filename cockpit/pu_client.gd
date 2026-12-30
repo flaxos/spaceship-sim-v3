@@ -972,6 +972,8 @@ func _on_poll_completed(result: int, response_code: int, _headers: PackedStringA
 				fetch_fleet_ops()
 			if latest_crises.is_empty() or (_poll_cycle_count % 6) == 0:
 				fetch_crises()
+			if latest_story_arcs.is_empty() or (_poll_cycle_count % 5) == 0:
+				fetch_story_arcs()
 			if not dock_st.is_empty():
 				_poll_stage = 3
 				var err := _poll_http.request(
@@ -1001,8 +1003,6 @@ func _on_poll_completed(result: int, response_code: int, _headers: PackedStringA
 				fetch_sol_markets()
 			if latest_grants.is_empty() or (_poll_cycle_count % 6) == 0:
 				fetch_ship_grants()
-			if latest_story_arcs.is_empty() or (_poll_cycle_count % 5) == 0:
-				fetch_story_arcs()
 			if latest_atmosphere.is_empty() or (_poll_cycle_count % 4) == 0:
 				fetch_atmosphere()
 			if latest_standing_orders.is_empty() or (_poll_cycle_count % 4) == 0:

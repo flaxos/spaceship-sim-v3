@@ -12,6 +12,7 @@ from .civilian_encounters import (
     live_evidence, select_template, stable_number, stock_catalogue,
 )
 from .clock import NS_PER_SECOND
+from . import last_shift
 
 CHECK_NS = 60 * NS_PER_SECOND
 PRESENCE_NS = 600 * NS_PER_SECOND
@@ -46,6 +47,8 @@ class Opportunity:
     closed_ns: int = 0
     note: str = ""
     history: list[dict] = field(default_factory=list)
+    first_yard_latch_ns: int = 0
+    revisited_ns: int = 0
 
     @property
     def key(self) -> tuple[str, int]:
@@ -72,6 +75,135 @@ class CivilianWatch:
     def _owns(self, account: str, ship: str) -> bool:
         rec = self.world.runtime.registry.get(ship)
         return rec is not None and rec.owner_account_id == account
+
+    def start_journey(self, template_id: str, account: str, ship: str, now_ns: int) -> dict:
+        template = next((row for row in self.templates if row.id == template_id and row.manual_start), None)
+        if template is None or template.id != last_shift.ARC_ID:
+            return {"ok": False, "reason": "unknown_arc", "http_status": 404}
+        if not self._owns(account, ship):
+            return {"ok": False, "reason": "journey_requires_ship_owner", "http_status": 403}
+        if not self.director.enabled:
+            return {"ok": False, "reason": "civilian_dispatches_paused", "http_status": 409}
+        existing = self.journal.get(account, {}).get(template_id)
+        if existing:
+            if existing.ship_id != ship:
+                return {"ok": False, "reason": "journey_is_logged_on_another_ship", "http_status": 409}
+            if existing.phase in ("declined", "expired", "partial"):
+                saved_template = self.catalogue[existing.key]
+                if existing.beat == saved_template.entry:
+                    existing.beat = next(ch.next for ch in saved_template.beats[existing.beat].choices if ch.next)
+                beat = saved_template.beats[existing.beat]
+                existing.station_id = beat.station
+                existing.phase = "awaiting_follow_up"
+                existing.hail_id = ""
+                existing.closed_ns = 0
+                existing.deadline_ns = now_ns + 604800 * NS_PER_SECOND
+                existing.note = beat.reason
+                heapq.heappush(self.deadlines, (existing.deadline_ns, account, existing.instance_id))
+                self.note_presence(account, ship)
+                self.world._on_comms_mutated(ship)
+                return {"ok": True, "resumed_arc_id": template_id}
+            return {"ok": True, "already_started": True}
+        beat = template.beats[template.entry]
+        mode, port, seconds = arrival_window(self.world, ship)
+        if mode != beat.mode or port != beat.station:
+            return {"ok": False, "reason": "dock_at_ceres_low_depot_first", "http_status": 409}
+        if self.active.get(account) or any(h.ship_id == ship and h.status in ("ACTIVE", "QUEUED_IN_TRANSIT")
+                                           for h in self.world.comms.hails):
+            return {"ok": False, "reason": "civilian_radio_busy", "http_status": 409}
+        case = self.world.crises.open_ceres_tender_call(now_ns)
+        if not case["ok"]:
+            return case
+        seed = self.world.runtime.seed
+        ordinal = max((row.ordinal for row in self.journal[account].values()), default=0) + 1
+        instance = f"civ_{stable_number(seed, account, ordinal, template.key, 'instance'):016x}"
+        record = Opportunity(instance, ordinal, template.id, template.version, ship, port,
+                             case["wreck_id"], dispatch_voice(template, seed, account, ordinal),
+                             template.entry, now_ns)
+        if not self._queue(account, record, seconds, now_ns):
+            return {"ok": False, "reason": "civilian_radio_busy", "http_status": 409}
+        self.world._on_comms_mutated(ship)
+        return {"ok": True, "started_arc_id": template_id}
+
+    def journey_card(self, account: str, ship: str, now_ns: int) -> dict | None:
+        if not self._owns(account, ship):
+            return None
+        node = self.world.scheduler.nodes.get(ship)
+        record = self.journal.get(account, {}).get(last_shift.ARC_ID)
+        if record is None:
+            if node is None or node.primary_body_id != "ceres":
+                return None
+            return {"arc_id": last_shift.ARC_ID, "title": "The Last Shift", "status": "available",
+                    "task": "At Low Depot, book the High Depot ice run in Freight or stand by as a rescue operator. Open Mara Dain's dispatch before casting off.",
+                    "can_start": node.fidelity == "DOCKED" and node.docked_station_id == last_shift.LOW}
+        if record.ship_id != ship:
+            return None
+        template = self.catalogue[record.key]
+        beat = template.beats[record.beat]
+        hail = next((h for h in reversed(self.world.comms.hails) if h.hail_id == record.hail_id), None) if record.hail_id else None
+        deadline = hail.expires_epoch_ns if hail else record.deadline_ns
+        case = last_shift.case_for(self.world)
+        project = self.world.trade.station_project_states.get(last_shift.PROJECT_ID, {})
+        contract = self.world.trade.contracts.get(project.get("contract_id"))
+        task, action = "", ""
+        if record.phase == "offered":
+            task, action = "Answer in Comms.", "comms"
+        elif record.phase == "awaiting_follow_up":
+            task = beat.task
+            if beat.evidence == "journey_recorder":
+                box = self.world.comms.black_boxes.get(f"bbox_{record.evidence_id}")
+                if box and box.decoded:
+                    task = "Meet Mara on the radio at Low Depot. The decoded recorder has released public yard work."
+                elif box and box.recovered_by_account_id == account and box.recovered_by_ship_id == ship:
+                    task = "Finch’s recorder is aboard. Hard latch at Low Depot and decode it in Comms."
+                    action = "comms"
+                elif case:
+                    action = "rescue"
+                else:
+                    task = "The grant window closed. Check Finch in the salvage display, recover its recorder and decode it at Low Depot."
+                    action = "salvage"
+            elif beat.evidence == "journey_commissioned":
+                if project.get("status") in ("COMMISSIONING", "DEFERRED_COMMISSIONING"):
+                    task = "The yard has the kit. Check the High Depot station project for the load test and service release."
+                elif project.get("status") == "COMMISSIONED":
+                    task = "The handling line is online. At High Depot, wait for Mara’s release call."
+                else:
+                    action = "freight"
+                    task = ("Accept and load the drive-bank kit at Low Depot, then deliver it at High."
+                            if contract and contract.status == "OFFERED"
+                            else "Check Freight for the drive-bank order. Load it at Low Depot and settle it at High.")
+        return {"arc_id": template.id, "title": template.title, "status": record.phase, "beat": record.beat,
+                "task": task, "action": action, "note": record.note, "can_start": False,
+                "can_resume": record.phase in ("declined", "expired", "partial"),
+                "remaining_s": max(0, (deadline - now_ns) // NS_PER_SECOND) if deadline else None,
+                "rescue_remaining_s": max(0, (case.deadline_ns - now_ns) // NS_PER_SECOND) if case and record.phase in (
+                    "offered", "awaiting_follow_up") and beat.evidence in ("journey_dispatch", "journey_recorder") else None,
+                "freight_status": contract.status if contract and beat.evidence == "journey_commissioned" else None,
+                "choices": [{"id": entry.get("choice_id"), "label": entry["choice"]}
+                            for entry in record.history if entry.get("choice")],
+                "yard_status": project.get("status"),
+                "revisit_recognized": bool(record.revisited_ns),
+                }
+
+    def on_ship_docked(self, ship: str, port: str, now_ns: int) -> None:
+        commissioned = self.world.trade.commissioned_station_projects.get(last_shift.PROJECT_ID)
+        if port != last_shift.HIGH:
+            return
+        entity = self.world.runtime.registry.get(ship)
+        account = entity.owner_account_id if entity else None
+        record = self.journal.get(account, {}).get(last_shift.ARC_ID)
+        if not record or record.ship_id != ship:
+            return
+        if not record.first_yard_latch_ns:
+            record.first_yard_latch_ns = now_ns
+        elif not record.revisited_ns and commissioned is not None and now_ns > commissioned:
+            record.revisited_ns = now_ns
+
+    def _has_evidence(self, beat, record: Opportunity, account: str, port: str, now_ns: int) -> bool:
+        if self.catalogue[record.key].manual_start:
+            return last_shift.evidence(self.world, beat.evidence, record, account)
+        return live_evidence(self.world, beat, account, record.ship_id, port, now_ns,
+                             source_id=record.evidence_id) == record.evidence_id
 
     def note_presence(self, account: str, ship: str) -> None:
         if self._owns(account, ship):
@@ -122,8 +254,7 @@ class CivilianWatch:
         beat = self.catalogue[record.key].beats[record.beat]
         mode, port, _ = arrival_window(self.world, hail.ship_id)
         if (mode != beat.mode or port != record.station_id or
-                live_evidence(self.world, beat, hail.principal_id, hail.ship_id, port, now_ns,
-                              source_id=record.evidence_id) != record.evidence_id):
+                not self._has_evidence(beat, record, hail.principal_id, port, now_ns)):
             if record.template_id == RATIONS_ID:
                 return ("receiving_watch_window_closed" if record.beat == "report"
                         else "receiving_log_requires_completed_delivery_at_berth")
@@ -135,7 +266,8 @@ class CivilianWatch:
         record.closed_ns = now_ns
         record.note = note
         record.deadline_ns = 0
-        self.active.pop(account, None)
+        if self.active.get(account) is record:
+            self.active.pop(account, None)
 
     def _apply_desk_reply(self, account: str, record: Opportunity, desk: str,
                          now_ns: int, note: str) -> tuple[str, str]:
@@ -180,10 +312,19 @@ class CivilianWatch:
         if record.template_id in CRISIS_DISPATCHES and phase == "completed":
             crisis = self.world.crises.active_crises[record.evidence_id]
             note = f"{crisis.title}. {crisis.summary}"
+        manual = self.catalogue[record.key].manual_start
+        if choice.action == "relay_rescue":
+            note = last_shift.relay(self.world, hail.resolved_ns)
         hail.outcome_note = note
-        record.history.append(hail.to_history_dict())
+        entry = hail.to_history_dict()
+        if manual:
+            entry["choice_id"] = choice.id
+        record.history.append(entry)
         if choice.next:
             record.beat = choice.next
+            record.station_id = self.catalogue[record.key].beats[choice.next].station or record.station_id
+            if manual:
+                self.active.pop(hail.principal_id, None)
             record.phase = "awaiting_follow_up"
             record.hail_id = ""
             record.deadline_ns = hail.resolved_ns + choice.follow_up_s * NS_PER_SECOND
@@ -202,8 +343,9 @@ class CivilianWatch:
         changed: set[str] = set()
         while self.deadlines and self.deadlines[0][0] <= now_ns:
             deadline, account, instance_id = heapq.heappop(self.deadlines)
-            record = self.active.get(account)
-            if record and record.instance_id == instance_id and record.phase == "awaiting_follow_up":
+            record = next((row for row in self.journal.get(account, {}).values()
+                           if row.instance_id == instance_id), None)
+            if record and record.deadline_ns == deadline and record.phase == "awaiting_follow_up":
                 beat = self.catalogue[record.key].beats[record.beat]
                 note = "The follow-up window closed. " + beat.expiry
                 self._finish(account, record, "expired", deadline, note)
@@ -221,12 +363,16 @@ class CivilianWatch:
         if record.template_id in CRISIS_DISPATCHES:
             crisis = self.world.crises.active_crises[record.evidence_id]
             text = f"{crisis.title}. {text}"
+        hail_id = f"hail_{record.instance_id}_{record.beat}"
+        if self.catalogue[record.key].manual_start:
+            hail_id += f"_{len(record.history)}"
         res = self.world.comms.queue_interactive_hail(
             ship_id=record.ship_id, sender=record.sender, text=text,
             choices=[ch.hail_choice() for ch in beat.choices], now_ns=now_ns,
             encounter_kind=beat.kind, timeout_s=min(beat.window_s, seconds), principal_id=account,
-            respect_light_delay=True, light_source_id=record.station_id, notify=False,
-            hail_id=f"hail_{record.instance_id}_{record.beat}",
+            respect_light_delay=not self.catalogue[record.key].manual_start,
+            light_source_id=record.station_id, notify=False,
+            hail_id=hail_id,
             metadata={"opportunity_template": record.template_id, "opportunity_version": record.version,
                       "opportunity_instance": record.instance_id, "private_offer": True, "expiry_note": beat.expiry},
         )
@@ -253,20 +399,26 @@ class CivilianWatch:
             return False, "Optional hails wait for a quiet coast or a completed latch at a public berth."
         if record:
             beat = self.catalogue[record.key].beats[record.beat]
-            if (mode == beat.mode and port == record.station_id and
-                    live_evidence(self.world, beat, account, ship, port, now_ns,
-                                  source_id=record.evidence_id) == record.evidence_id):
+            if (mode == beat.mode and port == record.station_id
+                    and self._has_evidence(beat, record, account, port, now_ns)):
                 return self._queue(account, record, seconds, now_ns), record.note
             return False, record.note
         previous = self.journal.get(account, {})
-        if previous and now_ns < max(row.closed_ns for row in previous.values()) + QUIET_NS:
+        journey = previous.get(last_shift.ARC_ID)
+        if journey and journey.phase == "awaiting_follow_up" and journey.ship_id == ship:
+            beat = self.catalogue[journey.key].beats[journey.beat]
+            if (mode == beat.mode and port == journey.station_id
+                    and self._has_evidence(beat, journey, account, port, now_ns)):
+                return self._queue(account, journey, seconds, now_ns), journey.note
+        closed = [row.closed_ns for row in previous.values() if row.phase not in ("offered", "awaiting_follow_up")]
+        if closed and now_ns < max(closed) + QUIET_NS:
             return False, "Civilian channels are quiet following your last opportunity."
         region = station.region_id or self.world.catalogue.body_region(station.parent_body_id)
         sources = {}
         cooling_down = False
         for template in self.templates:
             beat = template.beats[template.entry]
-            if not template.weight(region) or beat.mode != mode or (beat.station and beat.station != port):
+            if template.manual_start or not template.weight(region) or beat.mode != mode or (beat.station and beat.station != port):
                 continue
             evidence = live_evidence(self.world, beat, account, ship, port, now_ns)
             if not evidence:
@@ -365,6 +517,7 @@ class CivilianWatch:
                     continue
                 if row.key not in self.catalogue or row.beat not in self.catalogue[row.key].beats:
                     raise ValueError(f"Missing civilian encounter revision {row.key} beat {row.beat}")
-                self.active[account] = row
+                if row.phase == "offered" or not self.catalogue[row.key].manual_start:
+                    self.active[account] = row
                 if row.phase == "awaiting_follow_up":
                     heapq.heappush(self.deadlines, (row.deadline_ns, account, row.instance_id))

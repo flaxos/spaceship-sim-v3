@@ -722,12 +722,12 @@
     },
     "/api/v2/story-arcs": {
       "get": {
-        "summary": "Inspect account Faction Story Arcs and live ship-state chapter objectives (PU-45, ADR-133)"
+        "summary": "Inspect Faction Story Arcs, ship-state objectives and the owning captain’s civilian journey journal (PU-45, ADR-133)"
       }
     },
     "/api/v2/story-arcs/{arc_id}/start": {
       "post": {
-        "summary": "Enroll in a Persistent Universe Faction Story Arc (PU-45, ADR-133)"
+        "summary": "Enroll in a Faction Story Arc or open or resume the owning captain’s supported civilian journey (PU-45, ADR-133)"
       }
     },
     "/api/v2/story-arcs/{arc_id}/choose": {

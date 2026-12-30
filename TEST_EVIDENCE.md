@@ -2205,6 +2205,10 @@ Branch `antigravity/track-j-spatial-creator-phase-c` (extending merged `ADR-170`
 
 The [A0/A1 sprint report](docs/persistent/LIVING_SOL_A0_A1.md) records baseline `42d1a430bca08e622050a0ba66f7f30e7da39261`, the paired seed-2026 freight and passenger traces, checkout-safe reproduction, real SQLite rejoin, measured costs and handoff. The first outbound hard latches occurred at 179 and 168 simulation minutes. Headless mobile, desktop Chrome and emulated Chrome touch are separate from physical Android and human timing. Manual/crew timing remains unverified.
 
+## Living Sol Adventures A3 · The Last Shift
+
+See [The Last Shift evidence](docs/persistent/LIVING_SOL_A3_LAST_SHIFT.md#evidence) for the first authored journey, disposable-save flight and release checks, and client coverage.
+
 ## Living Sol Adventures A2 and checkpoint follow-up
 
 - **Launcher and save lock.** [PR #157](https://github.com/flaxos/spaceship-sim-v3/pull/157) remembers the configured PU endpoint and handles a held save lock safely. Use the [game quickstart](README.md#persistent-universe--built-in-creation-suite) to reconnect to an existing server.

@@ -821,6 +821,8 @@ class StoryArcDirector:
             "unlocks": [UNLOCK_DESCRIPTIONS[u] for u in uid_list if u in UNLOCK_DESCRIPTIONS],
             "active_arc": active_arc,
             "civilian_contacts": self.civilian_contact_notes(account_id, ship_id),
+            "journey": self.world.ambient_events.civilian_watch.journey_card(
+                account_id, ship_id, self.world.runtime.clock.sim_time_ns),
             "arcs": arcs_out,
         }
 

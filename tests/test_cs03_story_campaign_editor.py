@@ -550,8 +550,8 @@ class TestCs03StoryCampaignEditor(unittest.TestCase):
                             )
 
                             await browser.button("CIVILIAN ENCOUNTERS", "#storySubBtnEncounters")
-                            await browser.wait("document.getElementById('encounterTemplate').options.length === 9",
-                                               "eight stock templates and seeded selection")
+                            await browser.wait("document.getElementById('encounterTemplate').options.length === 10",
+                                               "nine stock templates and seeded selection")
                             await browser.evaluate("document.getElementById('encounterTemplate').value = 'ceres_rations_watch'")
                             await browser.button("START REHEARSAL", "#encounterRun")
                             await browser.button("Confirm rations inbound", "#encounterChoices button")
@@ -560,6 +560,13 @@ class TestCs03StoryCampaignEditor(unittest.TestCase):
                             await browser.button("START REHEARSAL", "#encounterRun")
                             await browser.button("Let the offer expire", "#encounterChoices button")
                             await browser.text("#encounterResult", "returned to the regular manifest")
+                            await browser.evaluate("document.getElementById('encounterTemplate').value = 'ceres_last_shift'")
+                            await browser.button("START REHEARSAL", "#encounterRun")
+                            await browser.button("Take the Finch call", "#encounterChoices button")
+                            await browser.button("Check the replacement order in Freight", "#encounterChoices button")
+                            await browser.button("Log the yard release", "#encounterChoices button")
+                            await browser.button("Close The Last Shift", "#encounterChoices button")
+                            await browser.text("#encounterResult", "Return logged")
 
                             # 1. Interactive Dialogue Walkthrough Simulator: switch IFF to MERCHANT & pass bluff
                             await browser.evaluate("""(() => {

@@ -52,6 +52,7 @@ from .passengers import PASSENGER_CONFIG_KEY, PassengerServiceDirector
 from .fleet_ops_phase_b import PHASE_B_CONFIG_KEY, PhaseBFleetOpsDirector
 from .crew_ops import CREW_OPS_CONFIG_KEY, CrewAndMaintenanceDirector
 from .stealth_and_consequences import compute_ship_stealth_profile
+from . import last_shift
 from .story_arcs import STORY_ARCS_CONFIG_KEY, StoryArcDirector
 from .propulsion import (
     PROPULSION_PROFILES,
@@ -1763,6 +1764,7 @@ class CeresPersistentWorld:
         self.trade.on_docked(ship_id, station_id, berth_id, epoch_ns)
         if ship_id.startswith("npc_"):
             return
+        self.ambient_events.civilian_watch.on_ship_docked(ship_id, station_id, epoch_ns)
         station = self.catalogue.stations[station_id]
         berth_label = berth_id.replace("_", " ").title()
         fuel_kg = self.scheduler.nodes[ship_id].engineering.main_fuel_kg
@@ -1838,6 +1840,10 @@ class CeresPersistentWorld:
         return self.story_arcs.get_state(account_id=str(account_id), ship_id=str(ship_id))
 
     def start_story_arc(self, arc_id: str, *, account_id: str, ship_id: str) -> dict[str, Any]:
+        if arc_id == last_shift.ARC_ID:
+            result = self.ambient_events.civilian_watch.start_journey(
+                arc_id, account_id, ship_id, self.runtime.clock.sim_time_ns)
+            return {**result, **self.get_story_arcs(ship_id, account_id=account_id)} if result["ok"] else result
         return self.story_arcs.start_arc(str(arc_id), account_id=str(account_id), ship_id=str(ship_id))
 
     def choose_story_arc_option(self, arc_id: str, choice_id: str, *, account_id: str, ship_id: str) -> dict[str, Any]:
@@ -2660,6 +2666,7 @@ class CeresPersistentWorld:
                             principal_id=str(principal_id),
                             payload=cev,
                         )
+            last_shift.recorder_decoded(self, box_id, now_ns)
             self._on_comms_mutated(str(ship_id))
         return res
 

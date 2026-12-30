@@ -25,6 +25,10 @@ EVIDENCE_MODES = {
     "active_shortage": "berth",
     "active_rescue_case": "berth",
     "active_archive_rush": "berth",
+    "journey_dispatch": "berth",
+    "journey_recorder": "berth",
+    "journey_commissioned": "berth",
+    "journey_revisit": "berth",
 }
 RECENT_WORK_NS = 3600 * NS_PER_SECOND
 APPROACH_BUFFER_S = 120
@@ -39,6 +43,7 @@ class Choice:
     next: str = ""
     follow_up_s: int = 0
     standing_delta: int = 0
+    action: str = ""
 
     def hail_choice(self) -> dict:
         return {"id": self.id, "label": self.label, "outcome_text": self.outcome,
@@ -57,6 +62,7 @@ class Beat:
     text: str
     expiry: str
     choices: tuple[Choice, ...]
+    task: str = ""
 
 
 @dataclass(frozen=True)
@@ -70,6 +76,7 @@ class Template:
     once_per_account: bool
     entry: str
     beats: dict[str, Beat]
+    manual_start: bool = False
 
     @property
     def key(self) -> tuple[str, int]:
@@ -117,7 +124,7 @@ def _int(value: Any, minimum: int, maximum: int) -> int:
 
 
 def _parse_beat(raw: dict, anchors: dict[str, set[str]], once: bool) -> Beat:
-    _fields(raw, "kind mode evidence window_s reason text expiry choices", "station contract_id")
+    _fields(raw, "kind mode evidence window_s reason text expiry choices", "station contract_id task")
     evidence, mode = _id(raw["evidence"]), _id(raw["mode"])
     if EVIDENCE_MODES.get(evidence) != mode:
         raise ValueError(f"Evidence {evidence} cannot be used in {mode} mode.")
@@ -134,7 +141,7 @@ def _parse_beat(raw: dict, anchors: dict[str, set[str]], once: bool) -> Beat:
         raise ValueError("Every beat needs two to four choices.")
     choices = []
     for ch in raw["choices"]:
-        _fields(ch, "id label outcome", "terminal next follow_up_s standing_delta")
+        _fields(ch, "id label outcome", "terminal next follow_up_s standing_delta action")
         terminal = ch.get("terminal", "")
         next_beat = _id(ch["next"]) if "next" in ch else ""
         if next_beat:
@@ -148,16 +155,26 @@ def _parse_beat(raw: dict, anchors: dict[str, set[str]], once: bool) -> Beat:
         standing = _int(ch.get("standing_delta", 0), 0, 2)
         if standing and (not once or evidence != "freight_delivered" or terminal != "completed"):
             raise ValueError("Standing requires a one-time completed delivery outcome.")
+        action = _id(ch["action"]) if "action" in ch else ""
+        if action and (action != "relay_rescue" or evidence != "journey_dispatch" or not next_beat):
+            raise ValueError("The rescue relay requires a dispatch reply with a follow-up.")
         choices.append(Choice(_id(ch["id"]), _text(ch["label"], 80), _text(ch["outcome"], 240),
-                              terminal, next_beat, follow_up_s, standing))
+                              terminal, next_beat, follow_up_s, standing, action))
     if len({ch.id for ch in choices}) != len(choices) or not any(ch.terminal == "declined" for ch in choices):
         raise ValueError("Choice IDs must be unique and every beat needs a decline choice.")
     return Beat(_id(raw["kind"], upper=True), mode, station, evidence, contract_id,
                 _int(raw["window_s"], 15, 3600), _text(raw["reason"], 200), _text(raw["text"], 480),
-                _text(raw["expiry"], 240), tuple(choices))
+                _text(raw["expiry"], 240), tuple(choices), _text(raw["task"], 300) if "task" in raw else "")
 
 
-def _validate_graph(entry: str, beats: dict[str, Beat]) -> None:
+JOURNEY_TRANSITIONS = {
+    ("journey_dispatch", "journey_recorder"),
+    ("journey_recorder", "journey_commissioned"),
+    ("journey_commissioned", "journey_revisit"),
+}
+
+
+def _validate_graph(entry: str, beats: dict[str, Beat], manual_start: bool) -> None:
     visited: set[str] = set()
 
     def visit(beat_id: str, path: set[str]) -> None:
@@ -170,7 +187,10 @@ def _validate_graph(entry: str, beats: dict[str, Beat]) -> None:
             if not ch.next:
                 continue
             candidate = beats.get(ch.next)
-            if candidate and (candidate.station != beat.station or candidate.contract_id != beat.contract_id
+            if manual_start:
+                if candidate and (beat.evidence, candidate.evidence) not in JOURNEY_TRANSITIONS:
+                    raise ValueError(f"Follow-up {ch.next} must advance the journey evidence.")
+            elif candidate and (candidate.station != beat.station or candidate.contract_id != beat.contract_id
                               or (candidate.evidence != beat.evidence and
                                   (beat.evidence, candidate.evidence) != ("freight_loaded", "freight_delivered"))):
                 raise ValueError(f"Follow-up {ch.next} must retain the same journey and evidence source.")
@@ -194,12 +214,15 @@ def validate_catalogue(document: Any) -> dict[tuple[str, int], Template]:
     result = {}
     standing_owners: dict[str, str] = {}
     for raw in rows:
-        _fields(raw, "id version title senders region_weights cooldown_s entry beats", "once_per_account")
+        _fields(raw, "id version title senders region_weights cooldown_s entry beats", "once_per_account manual_start")
         ident = _id(raw["id"])
         try:
             once = raw.get("once_per_account", False)
             if type(once) is not bool:
                 raise ValueError("once_per_account must be a boolean.")
+            manual = raw.get("manual_start", False)
+            if type(manual) is not bool:
+                raise ValueError("manual_start must be a boolean.")
             weights = raw["region_weights"]
             if (not isinstance(weights, dict) or not weights or
                     weights.keys() - (known_regions | {"default"})):
@@ -214,7 +237,7 @@ def validate_catalogue(document: Any) -> dict[tuple[str, int], Template]:
             beats = {_id(key): _parse_beat(row, anchors, once) for key, row in beats.items()}
             template = Template(ident, _int(raw["version"], 1, 9999), _text(raw["title"], 96),
                                 tuple(_text(sender, 80) for sender in senders), weights,
-                                _int(raw["cooldown_s"], 3600, 604800), once, _id(raw["entry"]), beats)
+                                _int(raw["cooldown_s"], 3600, 604800), once, _id(raw["entry"]), beats, manual)
             if template.key in result:
                 raise ValueError("Duplicate template version.")
             for beat in beats.values():
@@ -224,7 +247,14 @@ def validate_catalogue(document: Any) -> dict[tuple[str, int], Template]:
                     owner = standing_owners.setdefault(beat.contract_id, ident)
                     if owner != ident:
                         raise ValueError(f"Contract {beat.contract_id} already backs another standing outcome.")
-            _validate_graph(template.entry, beats)
+            if manual and (not once or template.entry not in beats
+                           or beats[template.entry].evidence != "journey_dispatch"
+                           or not any(choice.next for choice in beats[template.entry].choices)):
+                raise ValueError("Manual journeys must start once per account with dispatch evidence.")
+            for beat in beats.values():
+                if manual != beat.evidence.startswith("journey_") or (manual and (not beat.station or not beat.task)):
+                    raise ValueError("Journey evidence requires a manual journey, public station and task.")
+            _validate_graph(template.entry, beats, manual)
             result[template.key] = template
         except ValueError as exc:
             raise ValueError(f"{ident}: {exc}") from exc
@@ -360,7 +390,7 @@ def rehearse(document: Any, *, seed: int, region: str, template_id: str, choices
             break
         beat = template.beats[next_beat]
         row = {"id": next_beat, "mode": beat.mode, "evidence": beat.evidence, "station": beat.station or None,
-               "reason": beat.reason, "text": beat.text, "window_s": beat.window_s,
+               "reason": beat.reason, "text": beat.text, "window_s": beat.window_s, "task": beat.task,
                "choices": [{"id": ch.id, "label": ch.label} for ch in beat.choices]}
         result["beats"].append(row)
         if index == len(choices):
