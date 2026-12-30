@@ -39,7 +39,7 @@ The same guide data drives Chrome, native desktop and the Android-layout Trade d
 | Cash after return settlement, before return refuel and any future payroll | 3,532.36 Cr | 1,636.81 Cr |
 | Arrival and rejoin | Hard latch at High Depot; freight unload after reopening | Hard latch at High Depot; disembark after reopening |
 
-No account received a test grant or injected payout. Both restored saves passed ledger reconciliation. Cancellations were checked independently through real loading, cancellation, SQLite reopen, handback, an idempotent retry and a new passenger offer. This run uses assisted flight; manual/crew route timing, human usability and physical Android remain unverified.
+No account received a test grant or injected payout. Both restored saves passed ledger reconciliation. A cancellation was checked independently through real loading, SQLite reopen, handback, an idempotent retry and a new passenger offer. A second probe let the freight deadline expire on the simulation clock at the pickup berth. Handback returned all 450 kg and the ledger reconciled. This run uses assisted flight; manual/crew route timing, human usability and physical Android remain unverified.
 
 ## Reproduce and continue
 

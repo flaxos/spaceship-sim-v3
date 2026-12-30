@@ -102,6 +102,10 @@ async def trace(db: Path, career: str, seed: int, screenshots: Path | None = Non
                 offer = next(o for o in guide["offers"] if o["kind"] == career)
                 await browser.button(offer["label"], "#puCeresCareerActions button")
                 await browser.text("#puMissionBadge", "ACTIVE MISSION")
+            if name == "outbound-settled" and (rows[-1]["career_guide"] or {}).get("outcome"):
+                await browser.button("REVIEW FUEL TOP-UP", "#puOpenerActionBtn")
+                assert await browser.evaluate("document.activeElement.dataset.careerOffer === 'refuel'")
+                assert (await api(ship_path + "/state"))["orbital_state"]["engineering"]["main_fuel_kg"] == rows[-1]["fuel_kg"]
 
     async def fly(destination: str, *, checkpoints: bool = False) -> None:
         plan_data = await api(ship_path + "/plans", dest_station_id=destination)

@@ -1440,7 +1440,9 @@ function renderCeresCareer() {
   if (actions.dataset.signature === signature) return;
   actions.dataset.signature = signature;
   actions.replaceChildren(...offers.map((offer) => {
-    const button = mkEl("button", {type: "button", className: "btn teal", textContent: offer.label});
+    const button = mkEl("button", {
+      type: "button", className: "btn teal", textContent: offer.label, "data-career-offer": offer.kind,
+    });
     button.addEventListener("click", () => runGuardedBtn(button, async () => {
       if (actions.dataset.signature !== signature || opener.ship_id !== activeShipId) return;
       if (offer.kind === "freight") {
@@ -4492,14 +4494,17 @@ function renderCareerOpener() {
     return;
   }
   bar.hidden = false;
-  const sig = JSON.stringify({ r: co.revision || 0, c: co.completed_count, b: co.bonus_claimed, s: co.ship_id || "" });
+  const hasGuide = Boolean(co.career_guide?.message);
+  const hasOutcome = Boolean(co.career_guide?.outcome?.paid_cr);
+  const sig = JSON.stringify({ r: co.revision || 0, c: co.completed_count, b: co.bonus_claimed,
+    s: co.ship_id || "", hasGuide, hasOutcome });
   if (sig === lastCareerOpenerSig && $("puOpenerBeats")?.children.length) return;
   lastCareerOpenerSig = sig;
   const badge = $("puOpenerBadge");
   if (badge) {
     badge.textContent = co.completed
       ? `OPENER COMPLETE · ${co.completed_count}/${co.total_steps}`
-      : `FIRST-15-MIN OPENER · ${co.completed_count}/${co.total_steps}`;
+      : `CAREER OPENER · ${co.completed_count}/${co.total_steps}`;
     badge.className = co.completed ? "pill ok" : "pill teal";
   }
   const rew = $("puOpenerRewardPill");
@@ -4529,9 +4534,13 @@ function renderCareerOpener() {
     if (actBtn) {
       actBtn.disabled = false;
       actBtn.dataset.openerAction = co.current_step.action_id || "plot_first_hop";
-      actBtn.textContent = co.current_step.step_id === "undock" && co.career_guide?.offers?.length
-        ? "CHOOSE CERES WORK"
-        : co.current_step.action_label || "NEXT STEP";
+      if (hasGuide && ["undock", "flip_burn"].includes(co.current_step.step_id)) {
+        actBtn.textContent = "REVIEW CERES WORK";
+      } else if (hasOutcome && co.current_step.step_id === "refuel") {
+        actBtn.textContent = "REVIEW FUEL TOP-UP";
+      } else {
+        actBtn.textContent = co.current_step.action_label || "NEXT STEP";
+      }
     }
   }
 }
@@ -8325,9 +8334,11 @@ if ($("puOpenerActionBtn")) {
       }
       return;
     }
-    if (act === "plot_first_hop" && latestCareerOpener?.career_guide?.offers?.length) {
+    const guide = latestCareerOpener?.career_guide;
+    if (guide?.message && ["plot_first_hop", "plot_flip_burn"].includes(act)) {
       $("puActiveMissionCard")?.scrollIntoView({behavior: "smooth", block: "nearest"});
-      $("puCeresCareerActions")?.querySelector("button")?.focus({preventScroll: true});
+      const next = $("puCeresCareerActions")?.querySelector("button") || $("puMissionPrimaryBtn");
+      next?.focus({preventScroll: true});
       return;
     }
     if (act === "plot_first_hop" || act === "plot_flip_burn") {
@@ -8344,6 +8355,17 @@ if ($("puOpenerActionBtn")) {
     if (act === "refuel_ship") {
       if (!dockSt) {
         setStatusMsg("Dock at any station berth first to refuel main propellant.", true);
+        return;
+      }
+      if (guide?.outcome?.paid_cr) {
+        const topUp = $("puCeresCareerActions")?.querySelector("[data-career-offer='refuel']");
+        if (topUp) {
+          topUp.scrollIntoView({behavior: "smooth", block: "nearest"});
+          topUp.focus({preventScroll: true});
+        } else {
+          applyPuDeckFilter("industry");
+          $("puStationStock")?.scrollIntoView({behavior: "smooth", block: "nearest"});
+        }
         return;
       }
       await requestStationService("refuel_main", 10000);
