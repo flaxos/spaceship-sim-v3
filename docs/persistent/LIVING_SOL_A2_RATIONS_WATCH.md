@@ -138,7 +138,30 @@ SOL_A2_CLIENT=native SOL_A2_JOURNEY_EVIDENCE=1 python3 -m unittest "$tow_test" -
 python3 -m unittest tests.test_sol_civilian_consequences.CivilianConsequencesTests.test_dock_align_from_recorder_return_bearing -v
 ```
 
+## Live owner concurrency checkpoint
+
+On main `44604600fdd6eb7d485bb9af23d8e054beab8534`, run `python3 -m tools.sol_a2_live_soak` on a Linux host with loopback access. It creates a disposable SQLite file and runs the production `universe_cli serve` loop and gateway in-process. Seed 2026 used full Sol, 105 NPCs and three starter ships at a requested 4× rate on an i7-7700K with Python 3.12.3. Two authenticated owners (`hesper_01` and `kestrel_03`) used the same v4 WebSocket subscription and v2 ship state and Comms routes as `/universe`. They polled at roughly 1.2-second intervals. Two seeded depot shortages supplied real eligibility evidence. Each owner declined one private relief offer and replayed the same reply command ID. A fixture burst of 12 ordinary hails per ship after the replies exercised full and mixed Comms history.
+
+| Measurement | Idle baseline, zero clients | Two owners on the same save |
+| --- | ---: | ---: |
+| Wall seconds / simulated seconds / logical ticks advanced | 65.000 / 260.000 / 15,600 | 80.149 / 320.583 / 19,235 |
+| Serve scheduler wall time p50 / p99 / max per call, ms | 1.141 / 13.517 / 131.995 | 2.451 / 61.933 / 283.226 |
+| Maximum recorded clock debt, ms of simulation time | 16.666 | 16.653 |
+| Process CPU / serve scheduler thread CPU, seconds | 7.375 / 6.686 | 21.705 / 18.396 |
+| Civilian callback thread CPU / calls | 0 / 0 | 13.115 ms / 3,654 |
+| Process RSS start → end, KiB | 75,068 → 85,208 | 85,208 → 185,544 |
+| SQLite DB bytes start → end | 3,686,400 → 3,686,400 | 3,686,400 → 5,685,248 |
+| SQLite WAL bytes start → end | 0 → 3,164,192 | 3,164,192 → 6,002,872 |
+| Authenticated HTTP requests / response-body bytes | 0 / 0 | 264 / 2,558,299 |
+| WebSocket polls / snapshot frames / measured response frame bytes | 0 / 0 / 0 | 134 / 134 / 1,809,270 |
+| Comms bounds | Empty | One civilian template per owner and 26 stored hails. Each client saw 63 full samples of eight unique history entries. |
+
+The two HTTP client p99 times were 216.1 and 178.8 ms. The scheduler timings are per serve-loop call, which can advance a batch or coarse interval of logical ticks. Periodic checkpoints and HTTP handlers run outside that timer. Process CPU and RSS include the in-process harness and both clients. Traffic counts cover HTTP response bodies and re-encoded WebSocket response frames after subscription, including pongs. The focused suite overlapped part of this single devbox measurement. The run kept pace with the requested shared clock. The higher loaded scheduler tail and roughly 98 MiB increase in RSS warrant a longer run with repeated memory samples. SQLite endpoints include ordinary world and checkpoint writes. The short windows establish observed growth, and memory and storage stability over hours of real traffic remain unverified. The 26.28-simulation-hour fixture above provides separate accelerated evidence. This run exercised live protocol traffic and did not sample rendering.
+
+Focused checks passed with `python3 -m unittest tests.test_sol_civilian_consequences tests.test_sol_first_hour tests.test_cs03_story_campaign_editor -q` (21 tests), `python3 -m tools.lint_lore_copy`, and `python3 -m tools.audit_scenarios --strict` (50/50).
+
 ## Remaining A2 acceptance
 
-- Profile representative live owner concurrency and long-duration scheduler CPU, memory, DB/WAL and traffic growth against an established baseline. Verify Comms bounds under sustained traffic and rendered frame time with live clients.
-- Run the packaged Android client on a physical device through private Comms, reconnect and a visible job consequence. Record separate human UAT through the normal game entry points, including a quiet voyage, decline or expiry, a completed dispatch and a later consequence.
+- Run a longer live owner soak with repeated RSS and SQLite samples. Measure rendered frame time at the normal game entry with concurrent live clients and record hardware and renderer settings.
+- Run the packaged Android client on a physical device through private Comms, reconnect and a visible job consequence.
+- Record separate human UAT through the normal game entry points, including a quiet voyage, decline or expiry, a completed dispatch and a later consequence.
