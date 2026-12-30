@@ -63,12 +63,34 @@ func _run() -> void:
 
 	# 2. Reconnect with real verified Captain + Admin tokens -> persistent mode header & live state
 	snap_box["snap"] = {}
-	helm._main_menu.join_persistent_requested.emit({
-		"server_url": _url,
-		"account_token": _token,
-		"admin_token": _admin_token,
-		"ship_id": _ship,
-	})
+	var menu = helm._main_menu
+	menu.select_tab("persistent")
+	menu._pu_url_edit.text = _url
+	menu._pu_url_edit.text_changed.emit(_url)
+	menu.trigger_launch()
+	if menu._pu_worker_busy or not "Account Token" in menu._status_lbl.text:
+		push_error("FAIL: Configured endpoint without a token must prompt for a token without starting a local server")
+		quit(1)
+		return
+	menu._pu_tok_edit.text = _token
+	menu._pu_admin_token = _admin_token
+	menu._pu_ship_edit.text = _ship
+	menu.probe_persistent_server()
+	if not await _wait_for(func() -> bool: return menu._pu_last_online):
+		push_error("FAIL: The configured endpoint did not show up online in the menu")
+		quit(1)
+		return
+	menu.trigger_launch()
+	# Reinstantiate the menu to verify its normal startup restores this endpoint.
+	var saved_menu = menu.get_script().new()
+	root.add_child(saved_menu)
+	var restored: bool = str(saved_menu._pu_url_edit.text) == _url and not saved_menu._qs_btn.visible
+	saved_menu.queue_free()
+	if not restored:
+		push_error("FAIL: The configured endpoint was not restored")
+		quit(1)
+		return
+	print("[PASS] Launcher connected to the configured endpoint and restored it from the saved profile")
 	await process_frame
 
 	if not (helm._cic_holotable.visible and helm._cic_holotable.orbital_panel.visible):
