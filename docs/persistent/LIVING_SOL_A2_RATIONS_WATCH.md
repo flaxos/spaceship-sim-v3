@@ -140,7 +140,7 @@ python3 -m unittest tests.test_sol_civilian_consequences.CivilianConsequencesTes
 
 ## Live owner concurrency checkpoint
 
-On main `44604600fdd6eb7d485bb9af23d8e054beab8534`, run `python3 -m tools.sol_a2_live_soak` on a Linux host with loopback access. It creates a disposable SQLite file and runs the production `universe_cli serve` loop and gateway in-process. Seed 2026 used full Sol, 105 NPCs and three starter ships at a requested 4× rate on an i7-7700K with Python 3.12.3. Two authenticated owners (`hesper_01` and `kestrel_03`) used the same v4 WebSocket subscription and v2 ship state and Comms routes as `/universe`. They polled at roughly 1.2-second intervals. Two seeded depot shortages supplied real eligibility evidence. Each owner declined one private relief offer and replayed the same reply command ID. A fixture burst of 12 ordinary hails per ship after the replies exercised full and mixed Comms history.
+The short benchmark from [PR #156](https://github.com/flaxos/spaceship-sim-v3/pull/156) ran against production code at `44604600fdd6eb7d485bb9af23d8e054beab8534`. Its original `python3 -m tools.sol_a2_live_soak` defaults used 65 idle seconds and 80 loaded seconds. It created a disposable SQLite file and ran the production `universe_cli serve` loop and gateway in-process. Seed 2026 used full Sol, 105 NPCs and three starter ships at a requested 4× rate on an i7-7700K with Python 3.12.3. Two authenticated owners (`hesper_01` and `kestrel_03`) used the same v4 WebSocket subscription and v2 ship state and Comms routes as `/universe`. They polled at roughly 1.2-second intervals. Two seeded depot shortages supplied real eligibility evidence. Each owner declined one private relief offer and replayed the same reply command ID. A fixture burst of 12 ordinary hails per ship after the replies exercised full and mixed Comms history.
 
 | Measurement | Idle baseline, zero clients | Two owners on the same save |
 | --- | ---: | ---: |
@@ -160,8 +160,77 @@ The two HTTP client p99 times were 216.1 and 178.8 ms. The scheduler timings are
 
 Focused checks passed with `python3 -m unittest tests.test_sol_civilian_consequences tests.test_sol_first_hour tests.test_cs03_story_campaign_editor -q` (21 tests), `python3 -m tools.lint_lore_copy`, and `python3 -m tools.audit_scenarios --strict` (50/50).
 
+## Sustained live performance and native frames
+
+Production code at main `4d663d73168b449c766a7f0206bb502310aacb34`. Both runs used fresh disposable Sol saves, OS-assigned loopback ports, seed 2026, 105 NPCs, three starter ships and a requested shared rate of 4×. The devbox ran Linux with an i7-7700K and Python 3.12.3. The production PU service continued separately on its own listener and save.
+
+```sh
+python3 -m tools.sol_a2_live_soak > /tmp/sol-a2-server.json
+python3 -m tools.sol_a2_live_soak --idle-seconds 65 --active-seconds 100 \
+  --sample-seconds 50 --render-native > /tmp/sol-a2-native.json
+```
+
+The first command samples two idle minutes followed by ten loaded minutes. The same two authenticated owners stay subscribed over the production WebSocket throughout load, polling roughly every 1.2 seconds and fetching ship state and Comms via REST. Each owner declines one eligible shortage hail and repeats the request with the same command ID. Once both declines register, the fixture queues 12 ordinary hails per ship per sampling interval. The benchmark checks that each Comms response has up to eight unique history entries. The native command requires a working graphics session. It starts the real Helm scene through `./play.sh` with a disposable profile, enters through the Persistent Universe Main Menu and operates the live Orbital and 3D Bridge controls while both protocol clients continue. Both measured native views are at berth.
+
+### Server-only run
+
+Each row ends an approximately 60-second window. RSS, SQLite main-file size, WAL size and retained hails are endpoint samples. The scheduler timings cover each production serve step, including its batches. Persistence times cover calls to the world persistence wrapper, which can occur outside a timed serve step.
+
+| Window | Clock rate | RSS MiB | SQLite DB / WAL MiB | Scheduler p99 / max ms | Persistence max ms | Stored hails |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Idle 1 | 3.999 | 80.8 | 3.52 / 0.00 | 13.6 / 112.5 | — | 0 |
+| Idle 2 | 4.000 | 105.5 | 3.52 / 3.02 | 14.5 / 119.0 | 305.7 | 0 |
+| Loaded 1 | 4.000 | 173.3 | 5.41 / 6.69 | 24.4 / 158.7 | 174.0 | 26 |
+| Loaded 2 | 4.000 | 172.4 | 6.46 / 6.69 | 23.2 / 166.9 | 207.9 | 51 |
+| Loaded 3 | 4.000 | 180.1 | 7.52 / 6.69 | 21.4 / 157.3 | 196.1 | 75 |
+| Loaded 4 | 4.000 | 184.2 | 8.57 / 4.08 | 16.9 / 241.5 | 163.6 | 99 |
+| Loaded 5 | 4.000 | 173.0 | 9.63 / 5.73 | 18.2 / 162.5 | 190.1 | 123 |
+| Loaded 6 | 4.000 | 176.0 | 10.18 / 8.79 | 14.1 / 218.7 | 252.6 | 148 |
+| Loaded 7 | 4.000 | 173.0 | 10.18 / 8.79 | 19.0 / 149.3 | 211.7 | 172 |
+| Loaded 8 | 4.000 | 173.5 | 10.18 / 4.33 | 18.7 / 161.7 | 224.5 | 196 |
+| Loaded 9 | 4.000 | 186.5 | 10.91 / 6.00 | 16.6 / 222.6 | 212.0 | 220 |
+| Loaded 10 | 4.000 | 175.3 | 11.44 / 10.14 | 17.4 / 179.7 | 287.9 | 244 |
+
+The idle baseline advanced 479.983 simulation seconds in 120.000 wall seconds. The two-owner phase advanced 2,400.017 simulation seconds in 599.993 measured wall seconds, with maximum post-step clock debt of 16.667 ms. Idle process CPU was 13.604 s and scheduler thread CPU was 12.164 s. Loaded process CPU was 126.943 s and scheduler thread CPU was 102.950 s, including 0.103 s across 29,917 civilian watch callbacks. Process CPU and RSS include the server, the harness and the two in-process protocol clients.
+
+RSS started at 71.5 MiB, reached 105.5 MiB before the owners joined and ended at 175.3 MiB. Loaded endpoint samples ranged from 172.4 to 186.5 MiB while the fixture continued adding ordinary hails. The SQLite main file grew from 3.52 to 11.44 MiB and held at 10.18 MiB for three samples before growing again. WAL file size fell twice during load and ended at 10.14 MiB. The pattern is consistent with the store's existing periodic WAL truncation and checkpoint recycling. Longer sessions and workloads with more durable actions may have a different storage profile.
+
+| Owner ship | HTTP requests / response bytes | HTTP p99 / max ms | WebSocket polls / snapshot frames / response bytes | Full Comms samples |
+| --- | ---: | ---: | ---: | ---: |
+| Hesper | 992 / 10,006,627 | 15.3 / 182.9 | 499 / 499 / 6,941,337 | 493 |
+| Kestrel | 994 / 9,715,404 | 16.7 / 251.9 | 499 / 499 / 6,623,691 | 494 |
+
+WebSocket byte counts are re-encoded response frames after subscription, including pongs. HTTP counts cover response bodies. Each authenticated owner stayed connected and declined exactly once, and the duplicate command returned the same result marked as replayed. Each owner’s Comms deck showed eight unique entries when full. The 244 stored hails sampled at the end include fixtures and ambient traffic. A clean read-only reopen recovered tick 172,800 and one civilian template per owner. The 26.28-simulation-hour fixture documented above complements this live sample with accelerated consequence and recovery coverage.
+
+### Native rendered sample
+
+Godot 4.4.1 official, Vulkan 1.4.329 Forward+ on the NVIDIA RTX 3060 (driver 595.112.07), X11, 1280×760 window, VSync enabled on a 59.95 Hz display. The probe warms each view for five seconds and measures about twenty seconds between render-completion callbacks. Those intervals include rendering, main-thread work and presentation cadence. Two protocol owners stay active throughout and the Godot process joins as a third session using the Hesper captain. The loop advances at 4× on the same host as the renderer.
+
+| Build / live view | Frame intervals | Client state updates | Frame p50 / p95 / p99 / max ms |
+| --- | ---: | ---: | ---: |
+| Main / Orbital | 1,138 | 194 | 16.7 / 25.7 / 69.0 / 134.2 |
+| Main / 3D Bridge | 894 | 429 | 21.8 / 41.2 / 91.9 / 151.5 |
+| Candidate / Orbital | 1,143 | 195 | 16.7 / 24.6 / 73.9 / 191.8 |
+| Candidate / 3D Bridge | 1,182 | 466 | 15.4 / 28.9 / 42.4 / 49.9 |
+
+The initial Bridge trace prompted a review of the native state callback. It deep-copied and refreshed the Orbital workspace on each update even while the desktop workspace was hidden. The desktop overlay now retains one pending snapshot while hidden and applies the latest snapshot when Orbital becomes visible again.
+
+On the candidate, live state advanced through 466 Bridge updates while the hidden desktop panel held its last displayed state. Returning to Orbital applied the latest state immediately. The run held 4× in both loaded windows and clean reopen verified the full civilian journal. The Bridge p99 fell from 91.9 to 42.4 ms in this paired sample. Orbital still showed intermittent long frame intervals. Candidate root-viewport GPU p95 times were 3.5 ms in Orbital and 4.8 ms in Bridge. Further Orbital pacing work belongs with the native cockpit performance track. The measurements characterize these desktop views at berth, with the server and renderer sharing the devbox.
+
+The 22 focused A2 and launcher tests and the separate headless native yard-prep test passed. The candidate also passed all three live-loopback checks below, lore lint, and the strict audit (50/50, largest single-ship raw snapshot 14,911 bytes against the audit's existing 15,000-byte limit).
+
+```sh
+python3 -m unittest \
+  tests.test_pu14_live_3d_pu_bridge.PU14Live3DBridgeTests.test_live_godot_pu14_3d_bridge_e2e \
+  tests.test_pu07_ceres_transfer_e2e.PU07CeresTransferE2ETests.test_quickstart_detached_server_and_live_godot_join_persistent_e2e \
+  tests.test_g03_android_companion.TestG03AndroidCompanion.test_03_godot_mobile_ui_loopback_pu_smoke -q
+python3 -m tools.lint_lore_copy
+python3 -m tools.audit_scenarios --strict
+```
+
+The sustained live-owner and native-render evidence closes the automated A2 measurement gate. Physical Android and human acceptance stay open.
+
 ## Remaining A2 acceptance
 
-- Run a longer live owner soak with repeated RSS and SQLite samples. Measure rendered frame time at the normal game entry with concurrent live clients and record hardware and renderer settings.
 - Run the packaged Android client on a physical device through private Comms, reconnect and a visible job consequence.
 - Record separate human UAT through the normal game entry points, including a quiet voyage, decline or expiry, a completed dispatch and a later consequence.
