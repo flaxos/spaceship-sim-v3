@@ -3904,26 +3904,22 @@ class PersistentCombatEngine:
                     payload={"reason": "battery_depleted"},
                 )
 
-    def _step_wrecks(self, dt_s: float, now_ns: int) -> None:
-        """Coast orbiting WRECK records under primary body gravity cleanly."""
-        if dt_s <= 0.0:
+    def advance_wreck_to(self, rec: Any, now_ns: int) -> None:
+        """Coast a live wreck to the current clock, including between accelerated rendezvous steps."""
+        if rec.kind != "WRECK" or rec.manifest.get("delivered") or rec.lifecycle == "RETIRED":
             return
-        for rec in self.runtime.registry._records.values():
-            if rec.kind != "WRECK" or rec.manifest.get("delivered") or rec.lifecycle == "RETIRED":
-                continue
-            body_id = str(rec.manifest.get("primary_body_id") or rec.frame_id.replace("BCI:", ""))
-            if body_id not in self.catalogue.bodies:
-                continue
-            pos = tuple(float(c) for c in rec.manifest.get("position_m", [0.0, 0.0, 0.0]))
-            vel = tuple(float(c) for c in rec.manifest.get("velocity_mps", [0.0, 0.0, 0.0]))
-            # Semi-implicit symplectic step for lightweight debris coasting
-            acc = multi_body_accel_bci(pos, body_id, int(now_ns), self.catalogue)
-            vel_n = add(vel, scale(acc, dt_s))
-            pos_n = add(pos, scale(vel_n, dt_s))
-            rec.manifest["position_m"] = [float(c) for c in pos_n]
-            rec.manifest["velocity_mps"] = [float(c) for c in vel_n]
-            rec.manifest["epoch_ns"] = int(now_ns)
-            rec.epoch_ns = int(now_ns)
+        dt_s = (int(now_ns) - rec.epoch_ns) / NS_PER_SECOND
+        body_id = str(rec.manifest.get("primary_body_id") or rec.frame_id.replace("BCI:", ""))
+        if dt_s <= 0.0 or body_id not in self.catalogue.bodies:
+            return
+        pos = tuple(float(c) for c in rec.manifest.get("position_m", [0.0, 0.0, 0.0]))
+        vel = tuple(float(c) for c in rec.manifest.get("velocity_mps", [0.0, 0.0, 0.0]))
+        acc = multi_body_accel_bci(pos, body_id, int(now_ns), self.catalogue)
+        vel_n = add(vel, scale(acc, dt_s))
+        rec.manifest["position_m"] = list(add(pos, scale(vel_n, dt_s)))
+        rec.manifest["velocity_mps"] = list(vel_n)
+        rec.manifest["epoch_ns"] = int(now_ns)
+        rec.epoch_ns = int(now_ns)
 
     def _step_hostile_ai(self, dt_s: float, now_ns: int) -> None:
         """Let hostile NPC ships (e.g. CS-04 pirate_ambush) engage nearby targets using identical physics rules."""
@@ -4139,9 +4135,9 @@ class PersistentCombatEngine:
                 tr["ttl_s"] = float(tr.get("ttl_s", 0.0)) - dt_s
             self.recent_tracers = [tr for tr in self.recent_tracers if float(tr.get("ttl_s", 0.0)) > 0.0]
         # Always coast any existing wrecks & co-orbital CIC pins cleanly
-        has_wrecks = any(r.kind == "WRECK" for r in self.runtime.registry._records.values())
-        if has_wrecks:
-            self._step_wrecks(dt_s, now_ns)
+        for rec in self.runtime.registry._records.values():
+            if rec.kind == "WRECK":
+                self.advance_wreck_to(rec, now_ns)
         if self.cic_pins:
             self._step_cic_pins(dt_s, now_ns)
 

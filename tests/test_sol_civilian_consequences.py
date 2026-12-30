@@ -1,6 +1,7 @@
 """Living Sol A2 dispatch consequences through the authoritative jobs and SQLite."""
 import asyncio
-from contextlib import AsyncExitStack
+from contextlib import AsyncExitStack, asynccontextmanager
+import json
 import math
 import os
 import shutil
@@ -12,6 +13,7 @@ import unittest
 from flight_lab.hulls.schema import hull_sensor_range_multiplier
 from flight_lab.universe.ceres_world import create_ceres_universe, create_sol_universe, open_ceres_universe
 from flight_lab.universe.clock import NS_PER_SECOND
+from flight_lab.universe.crew_ops import _MAINT_SPEC
 from tests.test_ls02_freight_economy_and_career_depth import _http_json, _make_gateway, _move_and_dock
 from tests.test_pu31_interactive_comms_and_blackbox import _spawn_wreck_near
 
@@ -31,6 +33,7 @@ class CivilianConsequencesTests(unittest.TestCase):
         self.db = Path(folder.name) / "consequences.db"
         self.world, creds = create_ceres_universe(self.db, seed=2026, npc_count=0)
         self.token = creds["accounts"]["captain"]["token"]
+        self.crew_token = creds["accounts"]["crew"]["token"]
         self.addCleanup(lambda: self.world.close(clean_shutdown=True))
         self.start()
 
@@ -102,37 +105,235 @@ class CivilianConsequencesTests(unittest.TestCase):
             outcome = next(row for row in history if row["id"] == hail_id)
             self.assertIn(expected, outcome["outcome_note"])
 
-    def test_yard_prep_waits_for_return_and_is_used_once(self):
-        def overhaul(command_id):
-            self.world.scheduler.nodes[SHIP].engineering.drive_wear = 0.35
-            result = self.world.ship_crew_ops_action(
-                SHIP, principal_id=CAPTAIN,
-                payload={"action": "start_maintenance", "subsystem": "drive", "command_id": command_id})
-            self.assertTrue(result["ok"], result)
-            return result["work_order"]
+    @asynccontextmanager
+    async def _journey(self, stage=None):
+        client = os.environ.get("SOL_A2_CLIENT", "rest")
+        self.assertIn(client, ("rest", "chrome", "native"))
+        session = f"{CAPTAIN}:" + {"rest": "http", "chrome": "web", "native": "godot"}[client]
+        path = f"/api/v2/ships/{SHIP}"
+        gateway = _make_gateway(self.world)
+        await gateway.start()
+        async with AsyncExitStack() as stack:
+            stack.push_async_callback(gateway.close)
+            base = f"http://127.0.0.1:{gateway.bound_port}"
 
-        first = overhaul("initial")
-        self.advance(6000)
-        self.assertEqual(self.world.crew_ops.work_orders[first["order_id"]].status, "COMPLETED")
-        hail_id = self.offer("YARD_RELEASE_NOTE")
-        for kind in ("claim", "undock"):
-            result = self.world.runtime.dispatch({"type": kind, "ship_id": SHIP, "seat": "helm",
-                                                  "principal_id": CAPTAIN, "session": "yard"})
-            self.assertEqual(result["status"], "accepted", result)
-        self.assertEqual(self.reply(hail_id, "readback")["reason"], "civilian_opportunity_context_changed")
-        _move_and_dock(self.world, SHIP, LOW)
+            async def api(route, *, expect=200, token=self.token, **body):
+                status, data = await asyncio.to_thread(
+                    _http_json, base, route, method="POST" if body else "GET", token=token, body=body or None,
+                )
+                self.assertEqual(status, expect, data)
+                return data
+
+            async def command(kind, *, expect=200, **fields):
+                return await api(path + "/commands", expect=expect, session=session, command={"type": kind, **fields})
+
+            async def native(action, target):
+                godot = shutil.which("godot") or shutil.which("godot4")
+                self.assertIsNotNone(godot)
+                cockpit = Path(__file__).resolve().parents[1] / "cockpit"
+                process = await asyncio.create_subprocess_exec(
+                    godot, "--headless", "--path", str(cockpit), "--script", "res://tests/run_a2_rescue_yard.gd",
+                    env={**os.environ, "XDG_DATA_HOME": str(self.db.parent / "native-data"),
+                         "XDG_CONFIG_HOME": str(self.db.parent / "native-config"),
+                         "PU_TEST_URL": base, "PU_TEST_TOKEN": self.token, "PU_TEST_SHIP": SHIP,
+                         "PU_TEST_ACTION": action, "PU_TEST_TARGET": target},
+                    stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+                )
+                try:
+                    out, err = await asyncio.wait_for(process.communicate(), timeout=50)
+                    self.assertEqual(process.returncode, 0, (out.decode(), err.decode()))
+                    self.assertIn(f"PASS Main Menu join and native {action}: {target}".encode(), out)
+                finally:
+                    if process.returncode is None:
+                        process.kill()
+                        await process.wait()
+
+            browser = None
+            if client == "chrome" and stage is not None:
+                executable = shutil.which("google-chrome") or shutil.which("chromium")
+                self.assertIsNotNone(executable)
+                browser = await stack.enter_async_context(chrome(executable, self.db.parent, stage))
+                await browser.call("Emulation.setDeviceMetricsOverride", width=1440, height=960,
+                                   deviceScaleFactor=1, mobile=False)
+                await browser.navigate(f"{base}/universe#token={self.token}&ship={SHIP}")
+                await browser.text("#puStreamPill", "WS v4 LIVE")
+                await browser.evaluate("document.getElementById('puUiAdvancedBtn').click()")
+
+            yield api, command, native, browser, session
+
+    def bridge_offer(self, kind):
+        async def offer():
+            async with self._journey() as (api, _, _, _, _):
+                path = f"/api/v2/ships/{SHIP}"
+                await api(path + "/state")
+                self.advance(65)
+                self.advance(2)
+                hail = (await api(path + "/comms"))["active_hail"]
+                self.assertIsNotNone(hail)
+                self.assertEqual(hail["encounter_kind"], kind)
+                return hail["id"]
+
+        return asyncio.run(offer())
+
+    async def _fly_yard(self, destination, api, native, browser):
+        path = f"/api/v2/ships/{SHIP}"
+        node = self.world.scheduler.nodes[SHIP]
+        if browser:
+            await browser.wait(f"Array.from(document.getElementById('puDestSelect').options).some(o => o.value === {json.dumps(destination)})",
+                               f"{destination} in the route planner")
+            await browser.evaluate(f"""(() => {{
+                const select = document.getElementById('puDestSelect');
+                select.value = {json.dumps(destination)};
+                select.dispatchEvent(new Event('change'));
+            }})()""")
+            await browser.button("COMPUTE TRANSFER PLANS", "#puPlanBtn")
+            await browser.button("APPROVE AUTONOMOUS PLAN", "#puApproveBtn")
+            await browser.text("#puAdminMsg", "APPROVED BALANCED")
+        elif os.environ.get("SOL_A2_CLIENT") == "native":
+            await native("transfer", destination)
+        else:
+            plans = await api(path + "/plans", dest_station_id=destination)
+            plan = next(p for p in plans["candidates"] if p["profile_name"] == "BALANCED")
+            await api(f"/api/v2/plans/{plan['plan_id']}/approve",
+                      candidate_hash=plan["candidate_hash"], allow_offline_execution=True)
+        plan = self.world.autonomy.active_plan_for_ship(SHIP)
+        self.assertIsNotNone(plan)
+        self.assertEqual(plan.candidate.dest_station_id, destination)
+        departure_propellant = node.engineering.main_fuel_kg
+        clock = self.world.runtime.clock
+        started_ns = clock.sim_time_ns
+        end_ns = int(plan.candidate.arrival_epoch_ns) + 180 * NS_PER_SECOND
+        while clock.sim_time_ns < end_ns and node.docked_station_id != destination:
+            self.advance(90)
+        self.assertEqual(node.docked_station_id, destination, (plan.status, plan.to_dict()))
+        self.assertEqual(node.docked_berth_id, plan.candidate.dest_berth_id)
+        self.assertEqual(plan.status, "COMPLETED")
+        self.assertLess(node.engineering.main_fuel_kg, departure_propellant)
+        latch, = (event for event in self.world.autonomy.events
+                  if event["kind"] == "plan_docked" and event["ship_id"] == SHIP
+                  and event["epoch_ns"] > started_ns and event["payload"]["station_id"] == destination)
+        metrics = latch["payload"]["pre_dock_metrics"]
+        self.assertTrue(metrics["corridor_ok"], metrics)
         self.world.persist()
-        self.accept_and_reopen(hail_id, "readback", "20% less workshop time")
-        _move_and_dock(self.world, SHIP, HIGH)
-        self.assertFalse(self.world.story_arcs.civilian_contact(
-            CAPTAIN, "yard", SHIP, HIGH, self.world.runtime.clock.sim_time_ns))
-        _move_and_dock(self.world, SHIP, LOW)
-        second = overhaul("return")
-        self.assertEqual(second["required_work_s"], round(first["required_work_s"] * 0.8, 1))
-        for field in ("reserved_parts_minor", "labor_fee_minor"):
-            self.assertEqual(first[field], second[field])
+        if browser:
+            await browser.text("#puDockPill", "DOCKED")
+        if os.environ.get("SOL_A2_JOURNEY_EVIDENCE"):
+            print(f"Real transfer to {destination}/{node.docked_berth_id}: "
+                  f"{departure_propellant - node.engineering.main_fuel_kg:.2f} kg main propellant, "
+                  f"latch at {metrics['range_m']:.2f} m and {metrics['rel_speed_mps']:.3f} m/s")
+
+    def test_yard_prep_waits_for_return_and_is_used_once(self):
+        path = f"/api/v2/ships/{SHIP}"
+        node = self.world.scheduler.nodes[SHIP]
+        # Set the starting wear on a disposable used ship. Flight and all later wear are simulated.
+        for key in ("drive_wear", "reactor_wear", "rcs_wear", "life_support_wear"):
+            setattr(node.engineering, key, 0.15)
+        self.world.persist()
+
+        async def overhaul(subsystem, *, prepared=False):
+            node = self.world.scheduler.nodes[SHIP]
+            spec = _MAINT_SPEC[subsystem]
+            severity = getattr(node.engineering, spec["wear_field"])
+            scale = max(0.2, severity)
+            stock_time = max(spec["min_work_s"], round(spec["base_work_s"] * scale, 1))
+            stock_parts = {cid: round(max(0.5 if cid == "repair_units" else 2.0, round(amount * scale, 1)) * 1000)
+                           for cid, amount in spec["parts_kg"].items()}
+            stock_labor = max(2000, round(spec["labor_minor_per_full"] * scale))
+            seen = set(self.world.crew_ops.work_orders)
+            async with self._journey(f"overhaul-{subsystem}") as (api, _, native, browser, _):
+                if browser:
+                    await browser.evaluate("document.getElementById('puModeMarketBtn').click()")
+                    await browser.text("#puCrewMaintSummary", "WEAR:")
+                    await browser.evaluate(f"""(() => {{
+                        document.getElementById('puCrewMaintDetails').open = true;
+                        document.getElementById('puOverhaulSubSelect').value = {json.dumps(subsystem)};
+                    }})()""")
+                    try:
+                        await browser.button("START OVERHAUL", "#puStartOverhaulBtn")
+                    except AssertionError as error:
+                        state = await browser.evaluate("""(() => {
+                            const button = document.getElementById('puStartOverhaulBtn');
+                            const {x, y, width, height} = button.getBoundingClientRect();
+                            return {disabled: button.disabled, x, y, width, height,
+                                    covering: document.elementFromPoint(x + width/2, y + height/2)?.outerHTML.slice(0, 300),
+                                    dialog: document.querySelector('dialog[open]')?.id};
+                        })()""")
+                        self.fail(f"{error}\nOverhaul control: {state}")
+                    await browser.text("#puCrewMaintOrders", "[IN_PROGRESS]")
+                elif os.environ.get("SOL_A2_CLIENT") == "native":
+                    await native("overhaul", subsystem)
+                else:
+                    await api(path + "/crew-ops/action", action="start_maintenance", subsystem=subsystem,
+                              command_id=f"journey-overhaul-{subsystem}")
+                order_id, = set(self.world.crew_ops.work_orders) - seen
+                order = self.world.crew_ops.work_orders[order_id]
+                self.assertEqual(order.station_id, node.docked_station_id)
+                self.assertEqual(order.required_work_s, round(stock_time * 0.8, 1) if prepared else stock_time)
+                self.assertEqual(order.reserved_parts_minor, stock_parts)
+                self.assertEqual(order.labor_fee_minor, stock_labor)
+                if os.environ.get("SOL_A2_JOURNEY_EVIDENCE"):
+                    print(f"{subsystem} at {order.station_id}: {order.required_work_s:.0f}/{stock_time:.0f} s, "
+                          f"{stock_labor / 100:.2f} Cr labor, {stock_parts} spares")
+                self.advance(6000)
+                self.assertEqual(order.status, "COMPLETED")
+                payment, = (row for row in self.world.trade.money_ledger if order_id in row["settlement_ref"])
+                self.assertEqual(payment["amount_minor"], stock_labor)
+                self.assertFalse(any(key[0] == order_id for key in self.world.trade.maintenance_reserved_minor))
+                return order_id
+
+        asyncio.run(overhaul("drive"))
+        hail = self.bridge_offer("YARD_RELEASE_NOTE")
+        self.accept_and_reopen(hail, "readback", "20% less workshop time")
+
+        async def fly(station):
+            async with self._journey(station) as (api, _, native, browser, _):
+                await self._fly_yard(station, api, native, browser)
+
+        asyncio.run(fly(HIGH))
+        other = asyncio.run(overhaul("life_support"))
+        contact = self.world.story_arcs.civilian_contact(CAPTAIN, "yard", SHIP, LOW, self.world.runtime.clock.sim_time_ns)
+        self.assertIsNotNone(contact)
+        self.assertNotEqual(contact.get("used_id"), other)
+        self.reopen()
+        asyncio.run(fly(LOW))
+        discounted = asyncio.run(overhaul("rcs", prepared=True))
+        self.reopen()
+        contact = self.world.story_arcs.civilian_contact(
+            CAPTAIN, "yard", SHIP, LOW, self.world.runtime.clock.sim_time_ns, include_used=True)
+        self.assertEqual(contact["used_id"], discounted)
+        self.assertEqual(self.world.crew_ops.work_orders[discounted].status, "COMPLETED")
+        self.assertEqual(sum(discounted in row["settlement_ref"] for row in self.world.trade.money_ledger), 1)
+        self.assertEqual(sum(discounted in row["receipt_id"] for row in self.world.trade.custody_receipts.values()), 1)
+        if os.environ.get("SOL_A2_CLIENT", "rest") == "rest":
+            retry = self.world.ship_crew_ops_action(
+                SHIP, principal_id=CAPTAIN, payload={"action": "start_maintenance", "subsystem": "rcs",
+                                                    "command_id": "journey-overhaul-rcs"})
+            self.assertTrue(retry["ok"], retry)
+            self.assertEqual(retry["work_order"]["order_id"], discounted)
+            self.assertEqual(len(self.world.crew_ops.work_orders), 3)
+        asyncio.run(overhaul("reactor"))
+        self.assertTrue(self.world.trade.reconcile_ledger()["ok"])
+
+    def test_yard_release_decline_preserves_ordinary_service(self):
+        eng = self.world.scheduler.nodes[SHIP].engineering
+        eng.drive_wear = eng.reactor_wear = 0.15
+
+        def overhaul(subsystem):
+            result = self.world.ship_crew_ops_action(
+                SHIP, principal_id=CAPTAIN, payload={"action": "start_maintenance", "subsystem": subsystem})
+            self.assertTrue(result["ok"], result)
+            order = result["work_order"]
+            self.advance(6000)
+            self.assertEqual(self.world.crew_ops.work_orders[order["order_id"]].status, "COMPLETED")
+            return order
+
+        first = overhaul("drive")
+        hail = self.bridge_offer("YARD_RELEASE_NOTE")
+        self.assertTrue(self.reply(hail, "decline")["ok"])
         self.reopen()
         self.assertFalse(self.world.get_story_arcs(SHIP, account_id=CAPTAIN)["civilian_contacts"])
+        self.assertEqual(self.world.crew_ops.work_orders[first["order_id"]].status, "COMPLETED")
+        self.assertEqual(overhaul("reactor")["required_work_s"], 1440)
         self.assertTrue(self.world.trade.reconcile_ledger()["ok"])
 
     def test_real_sample_settlement_calibrates_the_next_survey(self):
@@ -425,27 +626,141 @@ class CivilianConsequencesTests(unittest.TestCase):
         self.assertTrue(self.world.trade.reconcile_ledger()["ok"])
 
     def test_recovered_recorder_opens_a_later_rescue_dispatch(self):
-        self.world.runtime.dispatch({"type": "claim", "ship_id": SHIP, "seat": "ops",
-                                     "principal_id": CAPTAIN, "session": "recovery"})
-        node = self.world.scheduler.nodes[SHIP]
-        node.fidelity, node.docked_station_id, node.docked_berth_id = "COAST_NUMERIC", None, None
-        _spawn_wreck_near(self.world, SHIP, "wreck_civilian_a2", (60.0, 0.0, 0.0))
-        recovered = self.world.runtime.dispatch({"type": "salvage_wreck", "ship_id": SHIP,
-                                                "wreck_id": "wreck_civilian_a2", "principal_id": CAPTAIN,
-                                                "session": "recovery"})
-        self.assertEqual(recovered["status"], "accepted", recovered)
-        _move_and_dock(self.world, SHIP, LOW)
-        decoded = self.world.decode_ship_black_box(
-            SHIP, box_id=recovered["black_box"]["box_id"], principal_id=CAPTAIN)
-        self.assertTrue(decoded["ok"], decoded)
-        hail_id = self.offer("RECORDER_CASE_NOTE")
-        self.accept_and_reopen(hail_id, "note", "filed your case")
+        self._play_recorder_rescue(expire_dispatch=False)
+
+    def test_public_rescue_still_settles_after_private_dispatch_expires(self):
+        self._play_recorder_rescue(expire_dispatch=True)
+
+    def _play_recorder_rescue(self, *, expire_dispatch):
+        path = f"/api/v2/ships/{SHIP}"
+        initial = _spawn_wreck_near(self.world, SHIP, "wreck_a2_courier", (0.0, 4000.0, 0.0))
+        self.world.persist()
+        wallet = self.world.trade.account_wallet_id(CAPTAIN)
+        balance = self.world.trade.wallets[wallet]["balance_minor"]
+
+        async def recover(target, *, public_case=False):
+            async with self._journey(f"recover-{target}") as (api, command, native, browser, session):
+                wreck = self.world.runtime.registry.get(target)
+                node = self.world.scheduler.nodes[SHIP]
+                original_range = math.dist(node.position_m, wreck.manifest["position_m"])
+                self.assertGreater(original_range, 3900)
+                await command("claim", seat="helm")
+                await command("claim", seat="ops")
+                await command("undock")
+                too_far = await command("salvage_wreck", wreck_id=target, expect=400)
+                self.assertEqual(too_far["reason"], "outside_salvage_range", too_far)
+                if browser:
+                    if public_case:
+                        await browser.evaluate("document.getElementById('puCrisesDetails').open = true")
+                        await browser.text("#puCrisesActiveList", target)
+                        await browser.button("FLY TO SITE", "#puCrisesActiveList button")
+                    else:
+                        await browser.evaluate("document.getElementById('puTetherDetails').open = true")
+                        await browser.wait(f"!!document.querySelector('#puTetherTargetSelect option[value={target}]')",
+                                           "the starting wreck in the salvage controls")
+                        await browser.evaluate(f"document.getElementById('puTetherTargetSelect').value = {json.dumps(target)}")
+                        await browser.button("FLY TO WRECK", "#puTetherRendezvousBtn")
+                    await browser.wait(f"document.getElementById('puAdminMsg').textContent.includes('ON_STATION -> {target}')",
+                                       f"rendezvous at {target}", timeout=20)
+                    await browser.button("SALVAGE READY (1) [T]", "#puSalvageWreckBtn")
+                    await browser.text("#puAdminMsg", "salvage_recovered")
+                    await browser.button("ABORT ASSIST", "#puAssistAbortBtn")
+                    await browser.text("#puAssistPill", "MANUAL")
+                elif os.environ.get("SOL_A2_CLIENT") == "native":
+                    await native("rescue" if public_case else "recover", target)
+                else:
+                    visit = await api(path + "/rendezvous", target_id=target, advance=True, session=session)
+                    self.assertTrue(visit["reached"], visit)
+                    await command("salvage_wreck", wreck_id=target)
+                    await command("abort_assist")
+                box_id = f"bbox_{target}"
+                box = self.world.comms.black_boxes[box_id]
+                self.assertEqual((box.recovered_by_account_id, box.recovered_by_ship_id), (CAPTAIN, SHIP))
+                self.assertFalse(box.decoded)
+                self.assertIsNone(node.docked_station_id)
+                self.assertLessEqual(math.dist(node.position_m, wreck.manifest["position_m"]), 120)
+                self.assertLessEqual(math.dist(node.velocity_mps, wreck.manifest["velocity_mps"]), 2)
+                duplicate = await command("salvage_wreck", wreck_id=target, expect=400)
+                self.assertEqual(duplicate["reason"], "wreck_already_stripped", duplicate)
+                at_sea = await api(path + "/comms/blackbox-decode", box_id=box_id, expect=409)
+                self.assertEqual(at_sea["reason"], "ship_must_be_docked", at_sea)
+                if os.environ.get("SOL_A2_JOURNEY_EVIDENCE"):
+                    print(f"Real approach {original_range:.1f} m -> "
+                          f"{math.dist(node.position_m, wreck.manifest['position_m']):.2f} m at "
+                          f"{math.dist(node.velocity_mps, wreck.manifest['velocity_mps']):.3f} m/s to {target}")
+                await self._fly_yard(LOW, api, native, browser)
+                return box_id
+
+        async def decode(box_id):
+            async with self._journey(f"decode-{box_id}") as (api, _, native, browser, _):
+                if browser:
+                    await browser.button("COMBAT & OPS", "#puDeckCombatBtn")
+                    await browser.evaluate("document.getElementById('puCommsDeckDetails').open = true")
+                    await browser.button("DECODE (+2 REP)", f"#puBlackBoxList [data-decode-box-id='{box_id}']")
+                    await browser.text("#puAdminMsg", "BLACK BOX DECODED")
+                elif os.environ.get("SOL_A2_CLIENT") == "native":
+                    await native("decode", box_id)
+                else:
+                    await api(path + "/comms/blackbox-decode", box_id=box_id)
+                self.assertTrue(self.world.comms.black_boxes[box_id].decoded)
+
+        case_box = asyncio.run(recover(initial.entity_id))
+        self.reopen()
+        asyncio.run(decode(case_box))
+        hail = self.bridge_offer("RECORDER_CASE_NOTE")
+        self.accept_and_reopen(hail, "note", "filed your case")
         self.advance(1800)
-        result = self.world.trigger_sector_crisis(kind="SOL_RESCUE_EXPEDITION", station_id=LOW)
-        self.assertTrue(result["ok"], result)
-        bulletin = self.offer("RESCUE_DESK_DISPATCH")
-        reply = self.reply(bulletin, "read")
-        self.assertIn(result["crisis"]["target_entity_id"], reply["outcome_note"])
+
+        async def open_public_rescue():
+            async with self._journey() as (api, _, _, _, _):
+                result = await api("/api/v2/crises/trigger", kind="SOL_RESCUE_EXPEDITION", station_id=LOW)
+                return result["crisis"]
+
+        crisis = asyncio.run(open_public_rescue())
+        target = crisis["target_entity_id"]
+        bulletin = self.bridge_offer("RESCUE_DESK_DISPATCH")
+        self.assertIsNone(self.world.comms.active_hail_for_ship(SHIP, account_id="acc_crew"))
+        if expire_dispatch:
+            self.reopen()
+            self.advance(610)
+            expired = self.reply(bulletin, "read")
+            self.assertEqual(expired["reason"], "hail_not_active:expired", expired)
+            public = self.world.crises.active_crises[crisis["crisis_id"]]
+            self.assertEqual((public.deadline_ns, public.reward_minor, public.progress_kg),
+                             (crisis["deadline_ns"], crisis["reward_minor"], 0))
+        else:
+            self.accept_and_reopen(bulletin, "read", target, contact=False)
+        rescue_box = asyncio.run(recover(target, public_case=True))
+        crisis_id = crisis["crisis_id"]
+        self.assertIn(crisis_id, self.world.crises.active_crises)
+        self.assertEqual(self.world.trade.wallets[wallet]["balance_minor"], balance)
+        self.reopen()
+        self.assertFalse(self.world.comms.black_boxes[rescue_box].decoded)
+        self.assertTrue(self.world.auth.grant_ship_role(CAPTAIN, SHIP, "acc_crew", "CAPTAIN")["ok"])
+        async def check_decode_authority():
+            async with self._journey() as (api, _, _, _, _):
+                deck = await api(path + "/comms", token=self.crew_token)
+                recorder = next(box for box in deck["black_boxes"] if box["box_id"] == rescue_box)
+                self.assertFalse(recorder["can_decode"])
+                denied = await api(path + "/comms/blackbox-decode", box_id=rescue_box,
+                                   token=self.crew_token, expect=404)
+                self.assertEqual(denied["reason"], "unknown_black_box", denied)
+
+        asyncio.run(check_decode_authority())
+        asyncio.run(decode(rescue_box))
+        self.reopen()
+        settled, = (c for c in self.world.crises.history if c.crisis_id == crisis_id)
+        self.assertEqual((settled.status, settled.resolved_by_account, settled.progress_kg), ("RESOLVED", CAPTAIN, 1))
+        payment, = (row for row in self.world.trade.money_ledger if row["reason"] == f"crisis_resolved:{crisis_id}")
+        self.assertEqual(payment["amount_minor"], crisis["reward_minor"])
+        receipt, = (row for row in self.world.trade.custody_receipts.values() if row.get("crisis_id") == crisis_id)
+        self.assertEqual((receipt["owner_account_id"], receipt["payout_minor"]), (CAPTAIN, crisis["reward_minor"]))
+        salvage, = (lot for lot in self.world.trade.cargo_lots.values() if lot.wreck_id == initial.entity_id)
+        self.assertEqual((salvage.custodian_entity_id, salvage.quantity_minor), (SHIP, 180000))
+        self.assertTrue(self.world.comms.black_boxes[rescue_box].decoded)
+        repeat = self.world.decode_ship_black_box(SHIP, box_id=rescue_box, principal_id=CAPTAIN)
+        self.assertEqual(repeat["reason"], "already_decoded", repeat)
+        self.assertEqual(self.world.trade.wallets[wallet]["balance_minor"], balance + crisis["reward_minor"])
         self.assertTrue(self.world.trade.reconcile_ledger()["ok"])
 
     def test_relief_handoff_extends_existing_escrow_once_and_real_cargo_settles(self):

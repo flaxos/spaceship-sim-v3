@@ -231,6 +231,8 @@ var _ambient_cadence_opt: OptionButton
 var _ambient_enabled := true
 var _ambient_events_trigger_btn: Button
 var _sector_crisis_lbl: Label
+var _rescue_fly_btn: Button
+var _rescue_target_id := ""
 var _sector_crisis_trigger_btn: Button
 var _sol_arbitrage_lbl: Label
 var _dock_lbl: Label
@@ -2947,6 +2949,15 @@ func _ready() -> void:
 	cr_row.add_theme_constant_override("v_separation", 4)
 	cr_box.add_child(cr_row)
 
+	_rescue_fly_btn = Button.new()
+	_rescue_fly_btn.text = "FLY TO RESCUE"
+	_rescue_fly_btn.hide()
+	_rescue_fly_btn.pressed.connect(func() -> void:
+		if not _rescue_target_id.is_empty():
+			rendezvous_requested.emit(_rescue_target_id, true)
+	)
+	cr_row.add_child(_rescue_fly_btn)
+
 	_sector_crisis_trigger_btn = Button.new()
 	_sector_crisis_trigger_btn.name = "TriggerCrisisBtn"
 	_sector_crisis_trigger_btn.text = "LAUNCH EVENT"
@@ -5433,6 +5444,7 @@ func _refresh_trade_controls() -> void:
 
 	var cr_v: Variant = _state.get("crises", {})
 	if _sector_crisis_lbl != null:
+		_rescue_target_id = ""
 		if cr_v is Dictionary and bool((cr_v as Dictionary).get("ok", false)):
 			var crd: Dictionary = cr_v
 			var act_cr: Array = Array(crd.get("active_crises", []))
@@ -5443,7 +5455,8 @@ func _refresh_trade_controls() -> void:
 				if ckind == "PIRATE_BLOCKADE":
 					hint = "Lock & neutralize blockade raider"
 				elif ckind == "SOL_RESCUE_EXPEDITION":
-					hint = "Close <=120m & <=1.25 m/s, attach tow & deliver to berth"
+					hint = "Tow to a berth or salvage and decode the recorder at a station"
+					_rescue_target_id = str(c0.get("target_entity_id", ""))
 				elif ckind == "STATION_SHORTAGE_CRISIS":
 					hint = "Deliver needed cargo to affected station"
 				elif ckind == "BELT_MINERAL_RUSH":
@@ -5458,6 +5471,7 @@ func _refresh_trade_controls() -> void:
 				_sector_crisis_lbl.text = "SOL CRISES · 0 ACTIVE (%d historical)" % Array(crd.get("history", [])).size()
 		else:
 			_sector_crisis_lbl.text = "SOL CRISES · Monitoring regional goals..."
+		_rescue_fly_btn.visible = not _rescue_target_id.is_empty()
 
 	var sm_v: Variant = _state.get("sol_markets", {})
 	if _sol_arbitrage_lbl != null:

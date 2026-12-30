@@ -1304,10 +1304,12 @@ class CrewAndMaintenanceDirector:
                 updated_ns=now_ns,
             )
             self.work_orders[oid] = wo
-            res = {"ok": True, "action": action, "ship_id": sid, "work_order": wo.to_dict()}
+            res = self._store_idempotent(pid, cid_k, dig, {
+                "ok": True, "action": action, "ship_id": sid, "work_order": wo.to_dict(),
+            })
             if self.on_mutated:
                 self.on_mutated(sid)
-            return self._store_idempotent(pid, cid_k, dig, res)
+            return res
 
         if action == "resume_maintenance":
             if not can_eng:

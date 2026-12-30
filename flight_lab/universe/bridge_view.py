@@ -653,6 +653,7 @@ def build_bridge_view(
         local_assist_dict["countdown_s"] = round((int(cd_until) - int(now_ns)) / float(NS_PER_SECOND), 2)
 
     # PU-21: Nearby orbiting WRECK records, active ordnance/projectiles/CMs & own-ship combat status
+    comms_svc = comms if comms is not None else getattr(runtime, "_comms_service", None)
     nearby_wrecks: list[dict[str, Any]] = []
     wreck_cands: list[tuple[float, str, Any]] = []
     for wid, wrec in entities_map.items():
@@ -684,6 +685,7 @@ def build_bridge_view(
                     sp = cspecs.get(lot.commodity_id)
                     if sp is not None:
                         cargo_rem_kg += float(lot.quantity_minor) * float(sp.kg_per_minor_unit)
+        has_recorder = comms_svc is not None and comms_svc.has_unclaimed_rescue_recorder(wrec)
         nearby_wrecks.append({
             "wreck_id": wid,
             "origin_entity_id": str(wrec.manifest.get("origin_entity_id", wid)),
@@ -694,7 +696,7 @@ def build_bridge_view(
             "rel_velocity_mps": _r3(rel_v, 3),
             "alloy_kg": round(alloy_rem, 2),
             "cargo_kg": round(cargo_rem_kg, 2),
-            "salvage_ready": bool(d_w <= 120.0 and rel_spd <= 2.0 and (alloy_rem > 0.01 or cargo_rem_kg > 0.01)),
+            "salvage_ready": bool(d_w <= 120.0 and rel_spd <= 2.0 and (alloy_rem > 0.01 or cargo_rem_kg > 0.01 or has_recorder)),
             "grapple_ready": bool(d_w <= 140.0 and rel_spd <= 1.25),
         })
 
@@ -1034,7 +1036,6 @@ def build_bridge_view(
                 out_bv["c2_pending_for_me"] = pc2["c2_pending_for_me"]
             if pc2.get("datalink_allies"):
                 out_bv["datalink_allies"] = pc2["datalink_allies"]
-    comms_svc = comms if comms is not None else getattr(runtime, "_comms_service", None)
     if comms_svc is not None and hasattr(comms_svc, "comms_deck_for_ship"):
         deck = comms_svc.comms_deck_for_ship(ship_id, now_ns=int(now_ns), account_id=account_id, trade=trade)
         has_standing = any(int(v) > 0 for v in (deck.get("reputation") or {}).values())

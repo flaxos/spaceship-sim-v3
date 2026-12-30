@@ -1001,6 +1001,9 @@ class CommsRelayService:
                 self._reply_receipts.pop(next(iter(self._reply_receipts)))
         return out
 
+    def has_unclaimed_rescue_recorder(self, wreck: Any) -> bool:
+        return bool(wreck.manifest.get("crisis_id") and f"bbox_{wreck.entity_id}" not in self.black_boxes)
+
     def record_black_box(
         self,
         *,
@@ -1053,7 +1056,7 @@ class CommsRelayService:
             return {"ok": False, "reason": "ship_must_be_docked", "http_status": 409}
         bid = str(box_id or "").strip()
         bb = self.black_boxes.get(bid)
-        if bb is None:
+        if bb is None or bb.recovered_by_account_id != principal_id:
             return {"ok": False, "reason": "unknown_black_box", "http_status": 404}
         if bb.decoded:
             return {"ok": False, "reason": "already_decoded", "box_id": bid, "http_status": 409}
@@ -1068,12 +1071,11 @@ class CommsRelayService:
         bb.decoded = True
         bb.decoded_station_id = st_id
         bb.decoded_ns = int(now_ns)
-        if self.on_comms_mutated is not None:
-            self.on_comms_mutated(sid)
         return {
             "ok": True,
             "reason": "black_box_decoded",
             "box_id": bid,
+            "wreck_id": bb.wreck_id,
             "station_id": st_id,
             "faction_id": fid,
             "faction_name": DRYDOCK_FACTION_NAMES.get(fid, fid),
@@ -1104,9 +1106,11 @@ class CommsRelayService:
             for row in self.civilian_watch.history_for_ship(account_id, sid):
                 hist.setdefault(row["id"], row)
         recent = sorted(hist.values(), key=lambda row: row["tick"])[-8:]
+        ship_boxes = [b for b in self.black_boxes.values()
+                      if b.recovered_by_ship_id == sid or b.recovered_by_account_id == account_id]
         boxes = [
-            b.to_dict()
-            for b in sorted(self.black_boxes.values(), key=lambda x: x.recovered_epoch_ns)[-12:]
+            {**b.to_dict(), "can_decode": is_docked and not b.decoded and b.recovered_by_account_id == account_id}
+            for b in sorted(ship_boxes, key=lambda x: x.recovered_epoch_ns)[-12:]
         ]
         rep = {"tycho_union": 0, "ceres_combine": 0, "pallas_syndicate": 0, "coalition_navy": 0}
         if trade is not None and account_id and hasattr(trade, "get_account_standing"):
@@ -1120,7 +1124,7 @@ class CommsRelayService:
             "comms_history": recent,
             "black_boxes": boxes,
             "reputation": rep,
-            "can_decode_docked": is_docked and any(not b.decoded for b in self.black_boxes.values()),
+            "can_decode_docked": any(b["can_decode"] for b in boxes),
             "narrative_briefing": (
                 watch_note or (f"Persistent Sol Comms Guard · {len(boxes)} Black Box(es) recovered"
                                if boxes else "Persistent Sol Comms Guard · Monitoring Wideband & Distress Channels")
