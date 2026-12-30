@@ -970,6 +970,8 @@ func _on_poll_completed(result: int, response_code: int, _headers: PackedStringA
 				fetch_passengers()
 			if latest_fleet_ops.is_empty() or (_poll_cycle_count % 3) == 0:
 				fetch_fleet_ops()
+			if latest_crises.is_empty() or (_poll_cycle_count % 6) == 0:
+				fetch_crises()
 			if not dock_st.is_empty():
 				_poll_stage = 3
 				var err := _poll_http.request(
@@ -995,8 +997,6 @@ func _on_poll_completed(result: int, response_code: int, _headers: PackedStringA
 				fetch_charter()
 			if latest_ambient_events.is_empty() or (_poll_cycle_count % 6) == 0:
 				fetch_ambient_events()
-			if latest_crises.is_empty() or (_poll_cycle_count % 6) == 0:
-				fetch_crises()
 			if latest_sol_markets.is_empty() or (_poll_cycle_count % 8) == 0:
 				fetch_sol_markets()
 			if latest_grants.is_empty() or (_poll_cycle_count % 6) == 0:
@@ -2235,7 +2235,7 @@ func request_rendezvous(target_id: String, auto_undock: bool = true, advance: bo
 		"%s/api/v2/ships/%s/rendezvous" % [server_url, ship_id],
 		false,
 		HTTPClient.METHOD_POST,
-		JSON.stringify({"target_id": tid, "auto_undock": auto_undock, "advance": advance}),
+		JSON.stringify({"target_id": tid, "auto_undock": auto_undock, "advance": advance, "session": session_id()}),
 		"Engaging rendezvous to %s..." % tid
 	)
 
