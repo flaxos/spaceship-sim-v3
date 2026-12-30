@@ -22,14 +22,17 @@ Seed 2026, disposable full-Sol SQLite saves and the stock torch starter. The har
 
 - Desktop Chrome exercised the freight branch from the journal through Comms, the public wreck rendezvous, salvage, recorder decode, actual freight custody, a declined and resumed Union agreement and the final hard latch. The wreck approach closed from 17,954 m to 75.5 m. The cross-Belt leg used about 2,100 kg of propellant and hard-latched at slipway Alpha. The handling rate changed from 25 to 30 kg/s after the test. A later hard latch reopened Sera’s channel.
 - On the science branch, the v2 gateway denied a sample outside instrument range and hid the survey from the crew principal. After fitting the existing survey pod, the captain flew and sampled at Hygiea. The telemetry payout was 65%, with the rest returned from escrow. The test recovered the save before negotiation, applied the calibration once, consumed exactly 60 kg of yard stock and raised the pump rate from 28 to 32.2 kg/s. A new latch and reply completed the journal.
-- The focused checks cover offline dispatch expiry, a failed lab requirement, duplicate decode, delivery and survey settlement, consent replay, release testing before completion, and SQLite recovery. Creator rehearsed both branches and rejected completion before a return. Desktop Godot joined via Main Menu and opened the live dispatch from the Orbital panel.
-- The physical sample route uses the existing Science delivery control. This journey’s end-to-end science run used telemetry, and its desktop Godot run covered opening the journal. Physical Android and human UAT remain open.
+- **Physical survey sample in desktop Chrome and headless desktop Godot.** Both clients recovered and decoded the recorder, fitted the survey pod at Low Depot, accepted the survey, flew to Hygiea and collected in range. The Chrome run sampled at 1,498.3 m and spent 0.8 MJ. The assigned ship held the sample and the sponsor held 2,850 Cr in escrow through SQLite recovery. Both clients hard-latched at Tycho and used the Science delivery control for the full bounty. Retrying delivery returned a settled-state rejection. At the second latch, Sera closed the journal and the station reported the calibrated pump rate, up from 28 to 32.2 kg/s after using 60 kg of yard stock.
+- The focused checks also cover offline dispatch expiry, a failed lab requirement, duplicate decode and freight settlement, consent replay and release testing before completion. Creator rehearsed both branches and rejected completion before a return.
+- Physical Android and human UAT remain open.
 
 ```sh
 python3 -m unittest tests.test_sol_quiet_lantern tests.test_sol_last_shift tests.test_cs03_story_campaign_editor -v
 journey=tests.test_sol_quiet_lantern.QuietLanternTests
 SOL_A2_CLIENT=chrome SOL_A2_JOURNEY_EVIDENCE=1 python3 -m unittest "$journey.test_freight_cradle_and_second_latch" -v
-SOL_A2_CLIENT=native python3 -m unittest "$journey.test_native_journal" -v
+for client in chrome native; do
+  SOL_A2_CLIENT="$client" SOL_A2_JOURNEY_EVIDENCE=1 python3 -m unittest "$journey.test_physical_sample_delivery_then_pump_release" -v
+done
 ```
 
-This is A3’s second authored journey and the tenth current civilian encounter template. [Bread and Water](LIVING_SOL_A3_BREAD_AND_WATER.md) follows it and brings the current catalogue to twelve templates. A3’s remaining acceptance checks are open.
+This is A3’s second authored journey and the tenth current civilian encounter template. [Bread and Water](LIVING_SOL_A3_BREAD_AND_WATER.md) follows it and brings the current catalogue to twelve templates.

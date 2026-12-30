@@ -2205,17 +2205,21 @@ Branch `antigravity/track-j-spatial-creator-phase-c` (extending merged `ADR-170`
 
 The [A0/A1 sprint report](docs/persistent/LIVING_SOL_A0_A1.md) records baseline `42d1a430bca08e622050a0ba66f7f30e7da39261`, the paired seed-2026 freight and passenger traces, checkout-safe reproduction, real SQLite rejoin, measured costs and handoff. The first outbound hard latches occurred at 179 and 168 simulation minutes. Headless mobile, desktop Chrome and emulated Chrome touch are separate from physical Android and human timing. Manual/crew timing remains unverified.
 
-## Living Sol Adventures A3 · The Last Shift
+## Living Sol Adventures A3 automated acceptance
+
+The player-control harness at `56475ea2c785b416576e66628f03e7351cbd0019` uses disposable seed-2026 Sol worlds launched from the Chrome universe view or Godot 4.4.1 Main Menu. The [A3 gate matrix](docs/persistent/LIVING_SOL_ADVENTURES_ROADMAP.md#a3-automated-acceptance) maps ordinary-input playthroughs, alternates, decline and recovery, and Creator validation. Physical Android and human acceptance remain open.
+
+### Living Sol Adventures A3 · The Last Shift
 
 See [The Last Shift evidence](docs/persistent/LIVING_SOL_A3_LAST_SHIFT.md#evidence) for the first authored journey, disposable-save flight and release checks, and client coverage.
 
-## Living Sol Adventures A3 · The Quiet Lantern
+### Living Sol Adventures A3 · The Quiet Lantern
 
-See [The Quiet Lantern evidence](docs/persistent/LIVING_SOL_A3_QUIET_LANTERN.md#verification) for the seed-2026 Chrome freight run, v2 science run, desktop Godot journal check, Creator rehearsal, accounting, and remaining device and human acceptance.
+See [The Quiet Lantern evidence](docs/persistent/LIVING_SOL_A3_QUIET_LANTERN.md#verification) for Chrome freight and the physical sample run in Chrome and Godot. It includes measured sampling, a recovered sample, full and partial settlement and the later pump release.
 
-## Living Sol Adventures A3 · Bread and Water
+### Living Sol Adventures A3 · Bread and Water
 
-See [Bread and Water verification](docs/persistent/LIVING_SOL_A3_BREAD_AND_WATER.md#verification) for the seed-2026 Titan-to-Enceladus Chrome journey, actual passenger and freight custody, refinery restart, Godot entry and Creator validation.
+See [Bread and Water verification](docs/persistent/LIVING_SOL_A3_BREAD_AND_WATER.md#verification) for the Titan-to-Enceladus journey in Chrome and Godot, passenger and freight custody, the charter and NPC intake, the refinery restart and the draft authored in Creator.
 
 ## Living Sol Adventures A2 and checkpoint follow-up
 

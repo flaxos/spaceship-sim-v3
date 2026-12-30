@@ -20,14 +20,14 @@ Open **Story & Campaigns → Civilian Encounters** and select the Saturn region.
 Seed 2026, disposable full-Sol SQLite saves starting at Titan. The harness advances shared simulation time between ordinary inputs. No live save or host was used.
 
 - **Desktop Chrome** opened the journey, booked and delivered 60 kg of filters, boarded and discharged the three workers, declined and resumed the intake, filed the report and closed the journal after a second hard latch. The outbound leg took 64,800 simulation seconds and burned 280.43 kg. The return latch after casting off took 90 seconds and burned 0.02 kg. Both latches used Plume Dock. The spares ask fell from 22.00 to 21.50 Cr/kg at the return.
-- **Desktop Godot** joined through Main Menu and opened Imani’s live dispatch in Orbital → Faction Story Arcs. Full native flight, charter and journal completion remain unverified.
+- **Headless desktop Godot** joined through Main Menu and completed the personal freight and passenger route through the Orbital planner, Freight, Passenger Services and F2 Comms. After the 60 kg delivery and crew disembarkation, Imani resumed the deferred intake report in a recovered save. The captain filed it, cast off and closed the journal at the second Plume Dock latch. The outbound and revisit burns matched the Chrome measurements.
 - **Gateway and SQLite** check physical freight, passenger mass, restart of finite production, public water order, an offline expired hail and a completed expiry report. The personal shipment moves 60 kg and settles 2,400 Cr once. A repeated delivery is rejected after recovery. A separate v2 run assigned a company ship a 20 kg spot charter, recovered its in-flight save, then counted an actual Saturn regional NPC freight delivery toward the same shortage. The captain flew to Enceladus, filed the shared result and closed the journal on the second latch.
-- **Creator** rehearses both stock branches, validates and rehearses a test-authored pack, then rejects its edge bypassing the refinery.
-- Physical Android and human play remain open. A3 remains in progress, including the remaining cross-journey alternate and reconnect proof and Quiet Lantern’s end-to-end physical sample delivery.
+- **Creator.** The live Chrome editor copied the stock JSON, accepted an authored Saturn draft, and rehearsed it through charter, refinery and return. The same draft with an edge bypassing intake was rejected. The focused tests cover both stock branches.
+- Physical Android and human play remain open. The alternate company charter was verified through the gateway.
 
 ```sh
 journey=tests.test_sol_bread_and_water.BreadAndWaterTests
 python3 -m unittest tests.test_sol_bread_and_water tests.test_sol_last_shift tests.test_sol_quiet_lantern tests.test_cs03_story_campaign_editor -v
 SOL_A2_CLIENT=chrome SOL_A2_JOURNEY_EVIDENCE=1 python3 -m unittest "$journey.test_personal_freight_passengers_and_second_latch" -v
-SOL_A2_CLIENT=native python3 -m unittest "$journey.test_native_journal" -v
+SOL_A2_CLIENT=native SOL_A2_JOURNEY_EVIDENCE=1 python3 -m unittest "$journey.test_personal_freight_passengers_and_second_latch" -v
 ```

@@ -23,14 +23,14 @@ Seed 2026, full Sol catalogue and isolated SQLite saves. The freight and rescue 
 - The freight branch paid its normal settlement. Decline and offline hail expiry kept the public distress case and original deadline. Resuming restored an actionable recorder step. Relay reached a seeded eligible civilian ship and extended the grant once across replay and recovery.
 - Reopening and repeating the existing settlement and reply paths preserved one rescue grant, one ice payout and one kit payout. The commodity and wallet ledgers reconciled. Creator rehearsed assist and relay and rejected an edge skipping recorder custody.
 - Desktop Chrome opened the dispatch and all four hails, flew the public rendezvous and all four depot transfers, decoded the recorder, and loaded and delivered both jobs using the production browser controls. The server verified the measured range, propellant use, hard latches, custody, commissioned rate and final return. The host stepped the shared clock between inputs.
-- Headless desktop Godot joined through the Main Menu. Its Orbital Story Arcs panel rendered the live card and opened Mara’s dispatch through the normal button. It did not run the rest of the A3 chain.
+- Headless desktop Godot joined through Main Menu and completed the assist-and-freight journey through Orbital, F2 Comms and the bridge shortcuts. The salvage approach closed from 17,931.8 m to 78.9 m. Each of the four berth transfers burned propellant and latched within the approach corridor. The crew decoded the recovered recorder after SQLite recovery, unloaded both shipments, filed the yard release and closed the journal after recognizing Mara’s later return hail.
 - Physical Android and human play remain unverified.
 
 ```sh
 python3 -m unittest tests.test_sol_last_shift tests.test_cs03_story_campaign_editor -v
 journey=tests.test_sol_last_shift.LastShiftTests
 SOL_A2_CLIENT=chrome SOL_A2_JOURNEY_EVIDENCE=1 python3 -m unittest "$journey.test_rescue_and_ice_then_commission_and_return" -v
-SOL_A2_CLIENT=native python3 -m unittest "$journey.test_desktop_native_opens_the_journal" -v
+SOL_A2_CLIENT=native SOL_A2_JOURNEY_EVIDENCE=1 python3 -m unittest "$journey.test_rescue_and_ice_then_commission_and_return" -v
 ```
 
-This delivers the first journey. [The Quiet Lantern](LIVING_SOL_A3_QUIET_LANTERN.md) reuses the recorder evidence and journal for a survey or parts decision. [Bread and Water](LIVING_SOL_A3_BREAD_AND_WATER.md) binds a finite shortage and a passenger rotation to the same journal. A3’s remaining journey acceptance checks are open.
+This delivers the first journey. [The Quiet Lantern](LIVING_SOL_A3_QUIET_LANTERN.md) reuses the recorder evidence and journal for a survey or parts decision. [Bread and Water](LIVING_SOL_A3_BREAD_AND_WATER.md) binds a finite shortage and a passenger rotation to the same journal.
