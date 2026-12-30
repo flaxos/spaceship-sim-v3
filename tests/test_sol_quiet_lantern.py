@@ -54,7 +54,7 @@ class QuietLanternTests(unittest.TestCase):
         self.assertEqual((await api(f"{ARC}?ship_id={SHIP}", token=self.crew_token))["journeys"], [])
         return await self.hear(api, "LANTERN_RECOVERY")
 
-    async def fly(self, station, api, browser):
+    async def fly(self, station, api, browser, *, crossing_fuel_floor_kg=1000):
         node = self.world.scheduler.nodes[SHIP]
         crossing = node.primary_body_id != self.world.catalogue.stations[station].parent_body_id
         if browser:
@@ -90,7 +90,7 @@ class QuietLanternTests(unittest.TestCase):
         self.assertEqual(active.status, "COMPLETED", active.to_dict())
         self.assertEqual(node.docked_station_id, station)
         self.assertEqual(node.docked_berth_id, active.candidate.dest_berth_id)
-        self.assertLess(node.engineering.main_fuel_kg, fuel - (1000 if crossing else 0))
+        self.assertLess(node.engineering.main_fuel_kg, fuel - (crossing_fuel_floor_kg if crossing else 0))
         self.world.persist()
         if browser:
             await browser.text("#puDockPill", "DOCKED")

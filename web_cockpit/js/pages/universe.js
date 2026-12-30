@@ -1523,6 +1523,7 @@ function renderJourneyEntry(journey, timing) {
     salvage: ["Open Salvage", "combat", "puTetherDetails"],
     freight: ["Open Freight", "industry", "puTradeBox"],
     science: ["Open Science", "industry", "puFleetOpsDetails"],
+    charter: ["Open Fleet Charter", "fleet", "puCareerDetails"],
   };
   if (Object.hasOwn(decks, journey.action)) {
     const [label, deck, target] = decks[journey.action];
@@ -7298,6 +7299,8 @@ if ($("puCharterForm")) {
     const depId = ($("puCharterDepositSelect")?.value || "").trim();
     const runs = Math.max(1, Math.min(20, Number($("puCharterRunsInput")?.value || 5)));
     const body = { action: "start", mode, dest_station_id: dest, commodity_id: comm, max_runs: runs };
+    const amount = $("puCharterKgInput")?.value;
+    if (amount) body.amount_kg = Number(amount);
     if (mode === "BELT_MINING" && depId) body.deposit_id = depId;
     const res = await api(`/api/v2/ships/${activeShipId}/charter`, {
       method: "POST",

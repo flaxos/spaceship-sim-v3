@@ -492,6 +492,18 @@ class PassengerServiceDirector:
                 "paired_return_code": None,
             },
             {
+                "service_code": "SATURN-FILTER-CREW",
+                "title": "Enceladus Waterworks Crew Rotation",
+                "kind": "WORKER_ROTATION",
+                "origin": "titan_industrial_hub",
+                "dest": "enceladus_plume_harvest",
+                "pax_count": 3,
+                "fare_minor": 185_000,
+                "window_hours": 168.0,
+                "labour_bonus_hours": 1.5,
+                "paired_return_code": None,
+            },
+            {
                 "service_code": "EARTH-LUNA-SHUTTLE",
                 "title": "Cislunar Scheduled Passenger Liner",
                 "kind": "SCHEDULED_SHUTTLE",

@@ -661,6 +661,147 @@
           ]
         }
       }
+    },
+    {
+      "id": "saturn_bread_and_water",
+      "version": 1,
+      "title": "Bread and Water",
+      "manual_start": true,
+      "once_per_account": true,
+      "senders": [
+        "Imani Rao · Saturn Port Control"
+      ],
+      "region_weights": {
+        "saturn": 8
+      },
+      "cooldown_s": 86400,
+      "entry": "dispatch",
+      "beats": {
+        "dispatch": {
+          "kind": "BREAD_WATER_DISPATCH",
+          "mode": "berth",
+          "station": "titan_industrial_hub",
+          "evidence": "journey_dispatch",
+          "window_s": 1800,
+          "reason": "Imani Rao has an Enceladus relief brief.",
+          "text": "Enceladus has plume ice and a potable-water line, but its filter reserve is short. The rotation crew also need berths. You can fly the filters yourself, or put them on a fleet ship and keep your own burn and cabin capacity for the crew.",
+          "task": "Hear Imani's dispatch at Titan Industrial Ring.",
+          "expiry": "The port keeps its own relief clock. Resume the journal when ready.",
+          "choices": [
+            {
+              "id": "carry",
+              "label": "Carry the filters personally",
+              "outcome": "Check Freight at Titan for the Emergency Filter Shipment.",
+              "next": "intake",
+              "follow_up_s": 2592000
+            },
+            {
+              "id": "charter",
+              "label": "Assign a fleet charter",
+              "outcome": "Use one Spot Trade charter from Titan to Enceladus for filtration spares. Passenger Services lists the crew rotation.",
+              "next": "intake",
+              "follow_up_s": 2592000
+            },
+            {
+              "id": "decline",
+              "label": "Leave the haul to the public board",
+              "outcome": "The port keeps its own relief clock. Resume the journal when ready.",
+              "terminal": "declined"
+            }
+          ]
+        },
+        "intake": {
+          "kind": "BREAD_WATER_INTAKE",
+          "mode": "berth",
+          "station": "enceladus_plume_harvest",
+          "evidence": "journey_refinery",
+          "window_s": 1800,
+          "reason": "Imani has Enceladus's intake report.",
+          "text": "Port Control has reconciled the intake and workshop log. File the report. If the refinery made a batch, the desk can post a follow-up water run from actual station stock.",
+          "task": "Meet Imani at Enceladus after the relief intake and a refinery cycle, or after the window closes.",
+          "expiry": "The intake and production ledgers remain public. Resume at Enceladus for the readback.",
+          "choices": [
+            {
+              "id": "file",
+              "label": "File the refinery report",
+              "outcome": "Port Control filed the report.",
+              "action": "file_water_report",
+              "next": "return",
+              "follow_up_s": 2592000
+            },
+            {
+              "id": "decline",
+              "label": "Defer the readback",
+              "outcome": "The workshop keeps its batch record. Resume at Enceladus.",
+              "terminal": "declined"
+            }
+          ]
+        },
+        "return": {
+          "kind": "BREAD_WATER_RETURN",
+          "mode": "berth",
+          "station": "enceladus_plume_harvest",
+          "evidence": "journey_revisit",
+          "window_s": 1800,
+          "reason": "Imani recognizes the second Enceladus latch.",
+          "text": "Welcome back. The intake is in the port log. Check Production for the current potable line and Freight for any water order. Close your bridge journal when ready.",
+          "task": "Cast off and hard latch again at Enceladus. Check Station Services and the freight board.",
+          "expiry": "The return log stays open for a later berth call.",
+          "choices": [
+            {
+              "id": "log",
+              "label": "Close the relief journal",
+              "outcome": "The port filed the return log.",
+              "terminal": "completed"
+            },
+            {
+              "id": "decline",
+              "label": "Keep the journal open",
+              "outcome": "Resume the return readback at Enceladus.",
+              "terminal": "declined"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "waterworks_crew_readback",
+      "version": 1,
+      "title": "Waterworks Crew Readback",
+      "senders": [
+        "Enceladus Passenger Desk"
+      ],
+      "region_weights": {
+        "saturn": 5
+      },
+      "cooldown_s": 43200,
+      "entry": "arrival",
+      "beats": {
+        "arrival": {
+          "kind": "WATERWORKS_CREW_READBACK",
+          "mode": "berth",
+          "station": "enceladus_plume_harvest",
+          "evidence": "passengers_arrived",
+          "window_s": 900,
+          "reason": "The Passenger Desk has a readback for your Enceladus arrival.",
+          "text": "Your passengers are ashore. The waterworks posts its active batch and blocked inputs under Production. If you're taking a return load, check Freight before releasing the collar.",
+          "expiry": "The passenger arrival is already recorded at the berth.",
+          "choices": [
+            {
+              "id": "read",
+              "label": "Acknowledge the crew readback",
+              "outcome": "The waterworks desk signed off your arrival.",
+              "terminal": "completed"
+            },
+            {
+              "id": "decline",
+              "label": "Clear the channel",
+              "outcome": "The passenger arrival remains on the berth log.",
+              "terminal": "declined"
+            }
+          ]
+        }
+      }
     }
   ]
 }
