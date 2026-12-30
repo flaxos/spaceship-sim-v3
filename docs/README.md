@@ -4,7 +4,7 @@
 
 - [Game quickstart and controls](../README.md), [input and flight assist](../INPUT_AND_ASSIST.md), and [UAT playbook](../UAT_PLAYBOOK.md).
 - [Persistent Universe operations](persistent/PU_OPERATIONS_RUNBOOK.md) for private hosting, backups, recovery and upgrades.
-- [Verification ledger](../TEST_EVIDENCE.md) for results by build and environment. The [A0/A1 first-hour report](persistent/LIVING_SOL_A0_A1.md), [A2 encounter report](persistent/LIVING_SOL_A2_RATIONS_WATCH.md), [A3 Last Shift journey](persistent/LIVING_SOL_A3_LAST_SHIFT.md), [A3 Quiet Lantern journey](persistent/LIVING_SOL_A3_QUIET_LANTERN.md), and [A3 Bread and Water journey](persistent/LIVING_SOL_A3_BREAD_AND_WATER.md) hold the detailed play and verification evidence.
+- [Verification ledger](../TEST_EVIDENCE.md) for results by build and environment. The [A0/A1 first-hour report](persistent/LIVING_SOL_A0_A1.md), [A2 encounter report](persistent/LIVING_SOL_A2_RATIONS_WATCH.md), [A3 Last Shift journey](persistent/LIVING_SOL_A3_LAST_SHIFT.md), [A3 Quiet Lantern journey](persistent/LIVING_SOL_A3_QUIET_LANTERN.md), [A3 Bread and Water journey](persistent/LIVING_SOL_A3_BREAD_AND_WATER.md), and [A4 passenger watch brief](persistent/LIVING_SOL_A4_PASSENGER_WATCH.md) hold the detailed play and verification evidence.
 - [Fleet roles and ship classes](FLEET_ROLES_AND_SHIP_CLASSES.md), [lore and copy guide](LORE_AND_COPY_GUIDE.md), and [Creation Suite parity matrix](persistent/CREATOR_PARITY_MATRIX.md).
 
 ## Design and delivery
@@ -13,7 +13,7 @@
 | --- | --- |
 | [Repository working rules](../AGENTS.md) | Checkout, ownership, verification and handoff |
 | [Game design (GDD)](../GDD.md) | Product direction, player experience and the simulation premise |
-| [Living Sol A0–A9 sprint status and A3 handoff](persistent/LIVING_SOL_ADVENTURES_ROADMAP.md#current-sprint-status) | Current gameplay sequence, dependencies and acceptance |
+| [Living Sol A0–A9 sprint status](persistent/LIVING_SOL_ADVENTURES_ROADMAP.md#current-sprint-status) | Current gameplay sequence, dependencies and acceptance |
 | [Repository delivery ledger](../ROADMAP.md) | Cross-track status, legacy sprint records and outstanding gates |
 | [Persistent Universe technical design (TDD)](persistent/PERSISTENT_UNIVERSE_TDD.md) | Approved product requirements and original architecture, proposals and test matrix |
 | [Architecture decisions](../DECISIONS.md) | Accepted decisions and later amendments to the design |

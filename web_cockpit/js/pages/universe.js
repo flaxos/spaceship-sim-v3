@@ -7958,6 +7958,42 @@ async function sendPassengerAction(payload, label) {
   await refreshAll({ forceState: true });
 }
 
+function renderPassengerWatch(px) {
+  const panel = $("puPassengerWatch");
+  if (!panel) return;
+  const brief = px?.watch_brief;
+  const candidate = px?.can_manage_watch ? px.watch_candidate : null;
+  panel.hidden = !(brief || candidate);
+  if (panel.hidden) {
+    panel.open = false;
+    return;
+  }
+  const manifest = brief || candidate;
+  $("puPassengerWatchTitle").textContent = `Watch officer brief · ${manifest.title}`;
+  const log = $("puPassengerWatchLog");
+  log.hidden = !brief;
+  const logText = (brief?.entries || []).map((entry) => entry.text);
+  if (logText.join("\n") !== Array.from(log.children, (row) => row.textContent).join("\n")) {
+    log.replaceChildren(...logText.map((textContent) => mkEl("li", { textContent })));
+  }
+  const lines = brief ? [...brief.lines, brief.next_step] : ["Follow the changes aboard during this rotation."];
+  const readout = $("puPassengerWatchReadout");
+  if (lines.join("\n") !== Array.from(readout.children, (row) => row.textContent).join("\n")) {
+    readout.replaceChildren(...lines.map((textContent) => mkEl("p", { textContent })));
+  }
+  for (const [id, show, action, label] of [
+    ["puWatchOpen", candidate, "watch_open", "WATCH BRIEF OPEN"],
+    ["puWatchServe", brief?.meal_pending, "watch_serve_meal", "MEAL SERVED"],
+    ["puWatchKeep", brief?.meal_pending, "watch_keep_stores", "STORES KEPT IN RESERVE"],
+    ["puWatchDismiss", brief, "watch_dismiss", "WATCH BRIEF DISMISSED"],
+  ]) {
+    const button = $(id);
+    button.hidden = !show || !px.can_manage_watch;
+    button.disabled = id === "puWatchServe" && !brief?.can_serve_meal;
+    button.onclick = () => sendPassengerAction({ action, manifest_id: manifest.manifest_id }, label);
+  }
+}
+
 function renderPassengers() {
   const rdEl = $("puPaxReadout");
   if (!rdEl) return;
@@ -7965,6 +8001,7 @@ function renderPassengers() {
   const svcEl = $("puPaxServicesList");
   const arrEl = $("puPaxArrivalsList");
   const px = latestPassengers;
+  renderPassengerWatch(px);
   if (!px || !px.ok) {
     rdEl.textContent = "CABIN BERTHS: Syncing passenger services...";
     return;

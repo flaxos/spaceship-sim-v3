@@ -841,12 +841,12 @@
     },
     "/api/v2/ships/{id}/passengers": {
       "get": {
-        "summary": "Read ship certified hab_berths, boarded/free berth counts, passenger wet mass, active passenger manifests, available local departures, stranded DIVERTED rescues, and destination station arrival logs (Living Sol Phase 4, ADR-166)"
+        "summary": "Read ship certified hab_berths, boarded/free berth counts, passenger wet mass, active passenger manifests, available local departures, stranded DIVERTED rescues, destination station arrival logs, and the opt-in passenger watch brief (watch_brief, watch_candidate, can_manage_watch)"
       }
     },
     "/api/v2/ships/{id}/passengers/action": {
       "post": {
-        "summary": "Execute CAS-versioned idempotent passenger action: accept, board, disembark, divert, cancel, or rescue (enforces finite hab_berths 409, docked-only space-cancel guard, zero-sum wallet_pax_escrow, company PASSENGER_REVENUE routing, and station project labour boost; 403 for OBSERVER; ADR-166)"
+        "summary": "Execute CAS-versioned idempotent passenger action: accept, board, disembark, divert, cancel, or rescue (enforces finite hab_berths 409, docked-only space-cancel guard, zero-sum wallet_pax_escrow, company PASSENGER_REVENUE routing, and station project labour boost; 403 for OBSERVER; ADR-166). CAPTAIN-only watch actions: watch_open, watch_serve_meal, watch_keep_stores, or watch_dismiss, each scoped to manifest_id and accepting command_id"
       }
     },
     "/api/v2/ships/{id}/fleet-ops": {

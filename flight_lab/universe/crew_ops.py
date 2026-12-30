@@ -15,7 +15,7 @@ Owns:
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 import hashlib
 import json
 import math
@@ -34,6 +34,8 @@ VALID_LAWFUL_TASKS = ("routine_inspection", "thermal_watch", "provisions_watch",
 VALID_MAINT_SUBSYSTEMS = ("drive", "reactor", "rcs", "life_support", "hull_overhaul")
 
 DAY_NS = 86_400 * NS_PER_SECOND
+PROVISION_WATER_KG_PER_DAY = 2.5
+PROVISION_FOOD_KG_PER_DAY = 1.2
 HOUR_NS = 3_600 * NS_PER_SECOND
 
 # Watch windows (UTC / sim hour of day)
@@ -653,8 +655,8 @@ class CrewAndMaintenanceDirector:
                     else float(max(0, souls - crew_only))
                 )
                 prov_souls = float(crew_only) + max(0.0, pax_equiv)
-                water_need = prov_souls * 2.5 * dt_days
-                food_need = prov_souls * 1.2 * dt_days
+                water_need = prov_souls * PROVISION_WATER_KG_PER_DAY * dt_days
+                food_need = prov_souls * PROVISION_FOOD_KG_PER_DAY * dt_days
                 eng.water_kg = max(0.0, round(float(eng.water_kg) - water_need, 4))
                 eng.food_kg = max(0.0, round(float(eng.food_kg) - food_need, 4))
 
@@ -1361,7 +1363,7 @@ class CrewAndMaintenanceDirector:
             "last_step_ns": int(self.last_step_ns),
             "seq": int(self._seq),
             "rosters": {
-                sid: [c.to_dict() for c in members]
+                sid: [asdict(member) for member in members]
                 for sid, members in sorted(self.rosters.items())
             },
             "work_orders": [

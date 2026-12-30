@@ -49,6 +49,7 @@ from .career_opener import CAREER_OPENER_CONFIG_KEY, CareerOpenerTracker
 from .ceres_career import build_ceres_career_guide
 from .company import COMPANY_CONFIG_KEY, CompanyLogisticsDirector
 from .passengers import PASSENGER_CONFIG_KEY, PassengerServiceDirector
+from .passenger_watch import note_port, offer_meals
 from .fleet_ops_phase_b import PHASE_B_CONFIG_KEY, PhaseBFleetOpsDirector
 from .crew_ops import CREW_OPS_CONFIG_KEY, CrewAndMaintenanceDirector
 from .stealth_and_consequences import compute_ship_stealth_profile
@@ -1738,6 +1739,8 @@ class CeresPersistentWorld:
         self.trade.on_undocked(ship_id, station_id, berth_id, epoch_ns)
         if hasattr(self, "crew_ops"):
             self.crew_ops.on_ship_undocked(ship_id, epoch_ns)
+        if note_port(self.passengers, ship_id, station_id, epoch_ns, departed=True):
+            self._persist_or_defer()
 
     def get_ship_crew_ops(self, ship_id: str) -> dict[str, Any]:
         self.materialize_all_nodes(int(self.runtime.clock.sim_time_ns))
@@ -1768,6 +1771,8 @@ class CeresPersistentWorld:
         if ship_id.startswith("npc_"):
             return
         self.ambient_events.civilian_watch.on_ship_docked(ship_id, station_id, epoch_ns)
+        if note_port(self.passengers, ship_id, station_id, epoch_ns, departed=False):
+            self._persist_or_defer()
         station = self.catalogue.stations[station_id]
         berth_label = berth_id.replace("_", " ").title()
         fuel_kg = self.scheduler.nodes[ship_id].engineering.main_fuel_kg
@@ -3483,6 +3488,8 @@ class CeresPersistentWorld:
                     if rec is not None:
                         rec.revision += 1
                 self.sync_ship_actors_from_nodes()
+                if offer_meals(self.passengers, now_ns):
+                    self._on_passengers_mutated()
             if self._has_live_60hz_work(target_ns) or clk.next_tick_boundary_ns() > target_ns or steps >= max_60hz_steps:
                 clk.subtick_rem_ns = (target_ns - now_ns) if (target_ns > now_ns and target_ns < clk.next_tick_boundary_ns()) else 0
                 self._clock_clear_since_ns = None

@@ -23,6 +23,7 @@ from typing import Any, Callable
 from ..hulls.loadouts import apply_loadout_to_hull
 from ..hulls.schema import CABIN_CLASS_RANK, hull_cabin_class, hull_hab_berths, load_hull
 from .clock import NS_PER_SECOND
+from . import passenger_watch
 from .trade import CURRENCY_MINOR_PER_CR
 
 PASSENGER_CONFIG_KEY = "_pu_passengers_state"
@@ -98,6 +99,7 @@ class PassengerManifest:
     created_ns: int = 0
     updated_ns: int = 0
     completed_ns: int | None = None
+    watch_opened: bool = False
 
     def to_dict(self, *, now_ns: int = 0) -> dict[str, Any]:
         overdue_s = max(0.0, (int(now_ns) - int(self.scheduled_arrival_ns)) / float(NS_PER_SECOND)) if (now_ns > 0 and self.scheduled_arrival_ns > 0) else 0.0
@@ -142,6 +144,7 @@ class PassengerManifest:
             "created_ns": int(self.created_ns),
             "updated_ns": int(self.updated_ns),
             "completed_ns": int(self.completed_ns) if self.completed_ns is not None else None,
+            "watch_opened": self.watch_opened,
         }
 
     @classmethod
@@ -180,6 +183,7 @@ class PassengerManifest:
             created_ns=int(d.get("created_ns", 0)),
             updated_ns=int(d.get("updated_ns", 0)),
             completed_ns=int(d["completed_ns"]) if d.get("completed_ns") is not None else None,
+            watch_opened=bool(d.get("watch_opened", False)),
         )
 
 
@@ -195,6 +199,7 @@ class PassengerServiceDirector:
         self.world = world
         self.on_mutated = on_mutated
         self.manifests: dict[str, PassengerManifest] = {}
+        self.watch_briefs: dict[str, passenger_watch.PassengerWatch] = {}
         self.station_arrivals: dict[str, list[dict[str, Any]]] = {}
         self.civilian_holds: dict[str, tuple[str, str, int]] = {}
         self.last_step_ns: int = 0
@@ -591,6 +596,9 @@ class PassengerServiceDirector:
             return {"ok": False, "reason": "ship_destroyed", "http_status": 400}
 
         action = str(payload.get("action", "")).strip().lower()
+        is_watch_action = action in ("watch_open", "watch_dismiss", "watch_serve_meal", "watch_keep_stores")
+        if is_watch_action and "CAPTAIN" not in self.world.auth.roles_for_ship(pid, sid):
+            return {"ok": False, "reason": "watch_requires_captain", "http_status": 403}
         cmd_id = payload.get("command_id")
         cid_k, dig, replay = self._check_idempotent(
             pid, str(cmd_id) if cmd_id else None, {"ship_id": sid, "action": action, **{k: v for k, v in payload.items() if k != "command_id"}}
@@ -608,6 +616,15 @@ class PassengerServiceDirector:
         exp_rev = payload.get("expected_revision")
         if exp_rev is not None and int(exp_rev) != int(m.revision):
             return self._store_idempotent(pid, cid_k, dig, {"ok": False, "reason": "revision_conflict", "current_revision": m.revision, "http_status": 409})
+
+        if is_watch_action:
+            reason = passenger_watch.watch_action(self, sid, node, m, action, now_ns)
+            if reason:
+                return {"ok": False, "reason": reason, "http_status": 409}
+            res = self._store_idempotent(pid, cid_k, dig, {"ok": True, "action": action})
+            if self.on_mutated:
+                self.on_mutated(sid)
+            return res
 
         berths = self.ship_hab_berths(sid)
         ship_cls = self.ship_cabin_class(sid)
@@ -760,6 +777,7 @@ class PassengerServiceDirector:
                         )
 
             m.status = "COMPLETED"
+            passenger_watch.close_watch(self, sid, m, now_ns)
             m.current_station_id = m.dest_station_id
             m.completed_ns = now_ns
             m.revision += 1
@@ -816,6 +834,7 @@ class PassengerServiceDirector:
             divert_refund = int(round(m.escrow_minor * 0.35))
             refunded = self._refund_escrow(m, divert_refund, tag="diversion", epoch_ns=now_ns)
             m.status = "DIVERTED"
+            passenger_watch.close_watch(self, sid, m, now_ns)
             m.diverted_station_id = dock_st
             m.current_station_id = dock_st
             m.divert_reason = reason_s
@@ -878,6 +897,7 @@ class PassengerServiceDirector:
 
             refunded = self._refund_escrow(m, m.escrow_minor, tag="cancel", epoch_ns=now_ns)
             m.status = "REFUNDED"
+            passenger_watch.close_watch(self, sid, m, now_ns)
             m.assigned_ship_id = None
             m.revision += 1
             m.updated_ns = now_ns
@@ -898,6 +918,7 @@ class PassengerServiceDirector:
             if m.status in ("ACCEPTED", "BOARDED"):
                 self._refund_escrow(m, m.escrow_minor, tag="ship_lost", epoch_ns=epoch_ns)
                 m.status = "LOST"
+                passenger_watch.close_watch(self, sid, m, int(epoch_ns))
                 m.assigned_ship_id = None
                 m.divert_reason = f"ship_destroyed:{reason}"
                 m.revision += 1
@@ -917,6 +938,8 @@ class PassengerServiceDirector:
             return []
         dt_s = (t_ns - self.last_step_ns) / float(NS_PER_SECOND)
         self.last_step_ns = t_ns
+        if passenger_watch.offer_meals(self, t_ns) and self.on_mutated:
+            self.on_mutated(None)
         events: list[dict[str, Any]] = []
 
         # Track sustained high-G comfort exposure for boarded passengers using class-specific G-limits
@@ -990,10 +1013,20 @@ class PassengerServiceDirector:
             for m in sorted(self.manifests.values(), key=lambda x: (x.created_ns, x.manifest_id))
             if m.status == "OFFERED" and (not dock_st or m.origin_station_id == dock_st)
         ]
+        watch_brief = passenger_watch.watch_brief(self, sid) if node is not None else None
+        watch_candidate = None
+        if watch_brief is None:
+            watch_candidate = next((
+                {"manifest_id": m["manifest_id"], "title": m["title"]}
+                for m in active if m["kind"] == "WORKER_ROTATION" and m["status"] == "BOARDED"
+                and not m["watch_opened"] and m["dest_station_id"] != dock_st
+            ), None)
         return {
             "ok": True,
             "ship_id": sid,
             "hab_berths": berths,
+            "watch_brief": watch_brief,
+            "watch_candidate": watch_candidate,
             "cabin_class": cabin_cls,
             "cabin_class_label": CABIN_CLASS_LABELS.get(cabin_cls, "2nd Class (Standard)"),
             "comfort_g_limit": float(CABIN_CLASS_COMFORT_G.get(cabin_cls, COMFORT_G_LIMIT)),
@@ -1037,6 +1070,7 @@ class PassengerServiceDirector:
             "manifests": [self.manifests[k].to_dict() for k in sorted(self.manifests.keys())],
             "station_arrivals": {k: list(v[-20:]) for k, v in sorted(self.station_arrivals.items())},
             "civilian_holds": self.civilian_holds,
+            "watch_briefs": passenger_watch.export_briefs(self.watch_briefs),
             "command_cache": {
                 f"{k[0]}::{k[1]}": [v[0], v[1]] for k, v in sorted(self._command_cache.items())
             },
@@ -1052,6 +1086,7 @@ class PassengerServiceDirector:
             for m in saved.get("manifests", ())
             if isinstance(m, dict) and m.get("manifest_id")
         }
+        self.watch_briefs = passenger_watch.restore_briefs(saved.get("watch_briefs", {}), self.manifests)
         self.civilian_holds = {mid: (str(a), str(s), int(until))
                                for mid, (a, s, until) in saved.get("civilian_holds", {}).items()}
         self.station_arrivals = {

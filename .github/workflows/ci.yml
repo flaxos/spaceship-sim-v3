@@ -51,6 +51,7 @@ jobs:
             tests.test_sol_last_shift \
             tests.test_sol_quiet_lantern \
             tests.test_sol_bread_and_water \
+            tests.test_sol_passenger_watch \
             tests.test_g01_remote_alerts_and_trim \
             tests.test_g02_unified_remote_stations \
             tests.test_g03_android_companion \

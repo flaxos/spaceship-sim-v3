@@ -391,6 +391,8 @@
     }
     #puCeresCareer .btn { min-height: 44px; white-space: normal; }
     #puCeresCareerMessage { margin: 0 0 8px; color: #dce8f5; }
+    #puPassengerWatch [hidden] { display: none; }
+    #puPassengerWatch .btn { min-height: 44px; }
     .pu-mission-return[hidden] { display: none; }
     .pu-mission-return {
       border-top: 1px solid rgba(141, 228, 221, 0.25);
@@ -1092,6 +1094,19 @@
         </div>
         <div id="puMissionTitle" class="pu-mission-title">Pick a local freight job below (cargo is free — never buy contract cargo), or open Spot Market to buy and sell with your own credits.</div>
         <section id="puJourneyCard" aria-label="Civilian journey journal" hidden></section>
+        <details id="puPassengerWatch" class="expanse-details" hidden>
+          <summary id="puPassengerWatchTitle">Watch officer brief</summary>
+          <div class="details-body">
+            <ol id="puPassengerWatchLog"></ol>
+            <div id="puPassengerWatchReadout"></div>
+            <div class="pu-mission-actions">
+              <button id="puWatchOpen" class="btn teal" type="button" hidden>Start watch brief</button>
+              <button id="puWatchServe" class="btn green" type="button" hidden>Serve the meal</button>
+              <button id="puWatchKeep" class="btn" type="button" hidden>Keep stores</button>
+              <button id="puWatchDismiss" class="btn" type="button" hidden>Dismiss brief</button>
+            </div>
+          </div>
+        </details>
         <div id="puCeresCareer" hidden>
           <p id="puCeresCareerMessage"></p>
           <div id="puCeresCareerActions" class="pu-mission-actions"></div>
