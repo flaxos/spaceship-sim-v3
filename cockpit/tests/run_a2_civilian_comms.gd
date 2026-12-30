@@ -8,8 +8,8 @@ func _initialize() -> void:
 	_run.call_deferred()
 
 
-func _wait_for(condition: Callable) -> bool:
-	var timeout := Time.get_ticks_msec() + 10000
+func _wait_for(condition: Callable, timeout_ms: int = 10000) -> bool:
+	var timeout := Time.get_ticks_msec() + timeout_ms
 	while Time.get_ticks_msec() < timeout:
 		if condition.call():
 			return true
@@ -48,10 +48,11 @@ func _join_persistent_universe() -> Node:
 	return helm
 
 
-func _press_key(code: Key) -> void:
+func _press_key(code: Key, shift: bool = false) -> void:
 	for pressed in [true, false]:
 		var event := InputEventKey.new()
 		event.keycode = code
+		event.shift_pressed = shift
 		event.pressed = pressed
 		Input.parse_input_event(event)
 
