@@ -133,6 +133,7 @@ class ScienceSurveyContract:
     status: str = "OFFERED"  # OFFERED | ACTIVE | SAMPLED | TRANSMITTED | COMPLETED | CANCELLED
     assigned_ship_id: str | None = None
     assigned_account_id: str | None = None
+    private_offer: bool = False
     sampled_radiation_msv_hr: float = 0.0
     sampled_ns: int | None = None
     completed_ns: int | None = None
@@ -140,8 +141,12 @@ class ScienceSurveyContract:
     created_ns: int = 0
     updated_ns: int = 0
 
+    def is_visible_to(self, ship_id: str, account_id: str | None) -> bool:
+        return not self.private_offer or (self.assigned_ship_id, self.assigned_account_id) == (ship_id, account_id)
+
     def to_dict(self) -> dict[str, Any]:
         return {
+            "private_offer": self.private_offer,
             "survey_id": self.survey_id,
             "code": self.code,
             "title": self.title,
@@ -187,6 +192,7 @@ class ScienceSurveyContract:
             status=str(d.get("status", "OFFERED")).upper(),
             assigned_ship_id=d.get("assigned_ship_id"),
             assigned_account_id=d.get("assigned_account_id"),
+            private_offer=bool(d.get("private_offer", False)),
             sampled_radiation_msv_hr=float(d.get("sampled_radiation_msv_hr", 0.0)),
             sampled_ns=int(d["sampled_ns"]) if d.get("sampled_ns") is not None else None,
             completed_ns=int(d["completed_ns"]) if d.get("completed_ns") is not None else None,
@@ -1160,7 +1166,7 @@ class PhaseBFleetOpsDirector:
         if action == "accept_survey":
             sv_id = str(payload.get("survey_id", "")).strip()
             sv = self.surveys.get(sv_id)
-            if sv is None:
+            if sv is None or not sv.is_visible_to(sid, pid):
                 return self._store_idempotent(pid, cid_k, dig, {"ok": False, "reason": "unknown_survey", "http_status": 404})
             if sv.status != "OFFERED":
                 return self._store_idempotent(pid, cid_k, dig, {"ok": False, "reason": f"survey_not_offered:{sv.status}", "http_status": 409})
@@ -1202,7 +1208,7 @@ class PhaseBFleetOpsDirector:
         if action == "collect_sample":
             sv_id = str(payload.get("survey_id", "")).strip()
             sv = self.surveys.get(sv_id)
-            if sv is None:
+            if sv is None or not sv.is_visible_to(sid, pid):
                 return self._store_idempotent(pid, cid_k, dig, {"ok": False, "reason": "unknown_survey", "http_status": 404})
             if sv.status != "ACTIVE" or sv.assigned_ship_id != sid:
                 return self._store_idempotent(pid, cid_k, dig, {"ok": False, "reason": f"survey_not_active_for_ship:{sv.status}", "http_status": 409})
@@ -1216,19 +1222,29 @@ class PhaseBFleetOpsDirector:
                     "http_status": 400,
                 })
             max_rng = sv.survey_range_m * sens_mult
-            if sv.target_deposit_id and hasattr(self.world, "mining"):
+            sample_pos = None
+            if sv.private_offer:
+                from .local_assist import _resolve_reference_target
+
+                target = _resolve_reference_target(
+                    node, self.world.catalogue, now_ns, target_id=f"survey:{sv_id}", phase_b=self,
+                )
+                if target is None:
+                    return self._store_idempotent(pid, cid_k, dig, {
+                        "ok": False, "reason": "survey_target_unavailable", "http_status": 409,
+                    })
+                sample_pos = target["position_m"]
+            elif sv.target_deposit_id and hasattr(self.world, "mining"):
                 dep_st = self.world.mining.get_deposit_state_bci(sv.target_deposit_id, now_ns)
                 if dep_st is not None:
-                    _d, d_pos, _d_vel = dep_st
-                    dist = float(norm(sub(node.position_m, d_pos)))
-                    if dist > max_rng:
-                        return self._store_idempotent(pid, cid_k, dig, {
-                            "ok": False,
-                            "reason": "outside_survey_range",
-                            "distance_m": round(dist, 1),
-                            "max_range_m": round(max_rng, 1),
-                            "http_status": 400,
-                        })
+                    sample_pos = dep_st[1]
+            if sample_pos is not None:
+                dist = float(norm(sub(node.position_m, sample_pos)))
+                if dist > max_rng:
+                    return self._store_idempotent(pid, cid_k, dig, {
+                        "ok": False, "reason": "outside_survey_range", "distance_m": round(dist, 1),
+                        "max_range_m": round(max_rng, 1), "http_status": 400,
+                    })
             rec = self.world.runtime.registry.get(sid)
             sys_o = getattr(getattr(rec, "actor", None), "systems", None) if rec is not None else None
             if sys_o is not None:
@@ -1248,7 +1264,7 @@ class PhaseBFleetOpsDirector:
         if action in ("transmit_data", "deliver_sample"):
             sv_id = str(payload.get("survey_id", "")).strip()
             sv = self.surveys.get(sv_id)
-            if sv is None:
+            if sv is None or not sv.is_visible_to(sid, pid):
                 return self._store_idempotent(pid, cid_k, dig, {"ok": False, "reason": "unknown_survey", "http_status": 404})
             if sv.status != "SAMPLED" or sv.assigned_ship_id != sid:
                 return self._store_idempotent(pid, cid_k, dig, {"ok": False, "reason": f"survey_not_sampled:{sv.status}", "http_status": 409})
@@ -1536,7 +1552,7 @@ class PhaseBFleetOpsDirector:
 
         return {"ok": False, "reason": f"unsupported_fleet_ops_action:{action}", "http_status": 400}
 
-    def build_ship_view(self, ship_id: str) -> dict[str, Any]:
+    def build_ship_view(self, ship_id: str, *, account_id: str | None = None) -> dict[str, Any]:
         sid = str(ship_id)
         now_ns = int(self.world.runtime.clock.sim_time_ns) if self.world is not None else 0
         self.ensure_boards_populated(now_ns)
@@ -1595,8 +1611,8 @@ class PhaseBFleetOpsDirector:
                     active_race_dict["next_gate_radius_m"] = float(ng.radius_m)
 
         surveys_out: list[dict[str, Any]] = []
-        for s in sorted(self.surveys.values(), key=lambda x: (x.created_ns, x.survey_id)):
-            if s.status not in ("OFFERED", "ACTIVE", "SAMPLED"):
+        for s in sorted(self.surveys.values(), key=lambda x: (not x.private_offer, x.created_ns, x.survey_id)):
+            if not s.is_visible_to(sid, account_id) or s.status not in ("OFFERED", "ACTIVE", "SAMPLED"):
                 continue
             sd = s.to_dict()
             sd["rendezvous_target_id"] = f"survey:{s.survey_id}"
@@ -1656,7 +1672,7 @@ class PhaseBFleetOpsDirector:
         node = self.world.scheduler.nodes[sid]
         eng = node.engineering
         readiness = self.world.crew_ops.crew_readiness_for_ship(sid) if hasattr(self.world, "crew_ops") else {}
-        act_sv = next((s for s in self.surveys.values() if s.assigned_ship_id == sid and s.status in ("ACTIVE", "SAMPLED")), None)
+        act_sv = next((s for s in self.surveys.values() if not s.private_offer and s.assigned_ship_id == sid and s.status in ("ACTIVE", "SAMPLED")), None)
         act_rc = next((r for r in self.race_runs.values() if r.ship_id == sid and r.status == "ACTIVE"), None)
         act_es = next((e for e in self.escorts.values() if e.escort_ship_id == sid and e.status == "ACTIVE"), None)
         circuits_map = self._circuits_for_catalogue()

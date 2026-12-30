@@ -812,6 +812,9 @@ class StoryArcDirector:
                 active_arc = row
 
         uid_list = self.account_unlocks(account_id)
+        journeys = self.world.ambient_events.civilian_watch.journey_cards(
+            account_id, ship_id, self.world.runtime.clock.sim_time_ns,
+        )
         return {
             "ok": True,
             "account_id": account_id,
@@ -821,8 +824,8 @@ class StoryArcDirector:
             "unlocks": [UNLOCK_DESCRIPTIONS[u] for u in uid_list if u in UNLOCK_DESCRIPTIONS],
             "active_arc": active_arc,
             "civilian_contacts": self.civilian_contact_notes(account_id, ship_id),
-            "journey": self.world.ambient_events.civilian_watch.journey_card(
-                account_id, ship_id, self.world.runtime.clock.sim_time_ns),
+            "journey": next((row for row in journeys if row["arc_id"] == "ceres_last_shift"), None),
+            "journeys": journeys,
             "arcs": arcs_out,
         }
 

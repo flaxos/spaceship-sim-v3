@@ -492,10 +492,10 @@ def _format_pu_passengers(*, ship_id: str, world: Any) -> list[str]:
     return lines
 
 
-def _format_pu_fleet_ops(*, ship_id: str, world: Any) -> list[str]:
+def _format_pu_fleet_ops(*, ship_id: str, world: Any, account_id: str) -> list[str]:
     if not hasattr(world, "get_ship_fleet_ops"):
         return ["FLEET OPS: unavailable."]
-    st = world.get_ship_fleet_ops(ship_id)
+    st = world.get_ship_fleet_ops(ship_id, account_id=account_id)
     pr = st.get("propellant") or {}
     env = st.get("environment") or {}
     cr = st.get("crew_readiness") or {}
@@ -1281,7 +1281,7 @@ def execute_pu_shipos_line(
         if rk == "passengers":
             return {"ok": True, "http_status": 200, "mode": "read", "lines": _format_pu_passengers(ship_id=ship_id, world=world)}
         if rk == "fleet_ops":
-            return {"ok": True, "http_status": 200, "mode": "read", "lines": _format_pu_fleet_ops(ship_id=ship_id, world=world)}
+            return {"ok": True, "http_status": 200, "mode": "read", "lines": _format_pu_fleet_ops(ship_id=ship_id, world=world, account_id=principal_id)}
         if rk == "c2":
             return {"ok": True, "http_status": 200, "mode": "read", "lines": _format_pu_c2(ship_id=ship_id, account_id=principal_id, world=world)}
         if rk == "tether":

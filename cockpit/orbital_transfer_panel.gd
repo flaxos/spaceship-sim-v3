@@ -7064,22 +7064,26 @@ func _refresh_story_arcs() -> void:
 		_story_arcs_readout_lbl.text += "\n" + "\n".join(PackedStringArray(contacts))
 	_sync_story_arcs_toggle_label(arcs.size(), _story_arcs_box.visible if _story_arcs_box != null else false)
 
-	var journey_value: Variant = sa.get("journey")
-	var journey: Dictionary = journey_value if journey_value is Dictionary else {}
-	var journey_lines := PackedStringArray()
-	for key in ["title", "task", "note"]:
-		var line := str(journey.get(key, ""))
-		if not line.is_empty():
-			journey_lines.append(line)
-	for window in [["remaining_s", "Journal window"], ["rescue_remaining_s", "Rescue grant"]]:
-		var seconds: Variant = journey.get(window[0])
-		if seconds != null:
-			journey_lines.append("%s · %d sim min" % [window[1], ceili(float(seconds) / 60.0)])
-	var journey_text := "\n".join(journey_lines)
-	sig_parts.append(journey_text)
-	sig_parts.append(str([journey.get("can_start", false), journey.get("can_resume", false)]))
+	var journeys: Array = Array(sa.get("journeys", [])) if sa.get("journeys") is Array else []
+	if journeys.is_empty() and sa.get("journey") is Dictionary:
+		journeys.append(sa.get("journey"))
+	var journey_texts: Array[String] = []
+	for journey in journeys:
+		var lines := PackedStringArray()
+		for key in ["title", "task", "note"]:
+			var line := str(journey.get(key, ""))
+			if not line.is_empty():
+				lines.append(line)
+		for window in [["remaining_s", "Journal window"], ["rescue_remaining_s", "Rescue grant"]]:
+			var seconds: Variant = journey.get(window[0])
+			if seconds != null:
+				lines.append("%s · %d sim min" % [window[1], ceili(float(seconds) / 60.0)])
+		var journal_text := "\n".join(lines)
+		journey_texts.append(journal_text)
+		sig_parts.append(str([journey.get("arc_id"), journal_text, journey.get("start_label"),
+			journey.get("can_start", false), journey.get("can_resume", false)]))
 	var new_sig := ";".join(sig_parts)
-	var card_count := arcs.size() + (0 if journey.is_empty() else 1)
+	var card_count := arcs.size() + journeys.size()
 	if new_sig == _story_arcs_sig and _story_arc_cards_grid.get_child_count() == card_count:
 		return
 	_story_arcs_sig = new_sig
@@ -7090,19 +7094,21 @@ func _refresh_story_arcs() -> void:
 	var hdr_sz := int(round(13.0 * ui_font_scale))
 	var sm_sz := int(round(11.0 * ui_font_scale))
 	var btn_sz := int(round(12.0 * ui_font_scale))
-	if not journey.is_empty():
+	for index in journeys.size():
+		var journey: Dictionary = journeys[index]
+		var journey_id := str(journey.get("arc_id", ""))
+
 		var journal := VBoxContainer.new()
-		journal.name = "PuCivilianJourneyJournal"
+		journal.name = "PuCivilianJourneyJournal_" + journey_id
 		_story_arc_cards_grid.add_child(journal)
 		var entry := Label.new()
-		entry.text = journey_text
+		entry.text = journey_texts[index]
 		entry.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		entry.add_theme_font_size_override("font_size", hdr_sz)
 		journal.add_child(entry)
 		if bool(journey.get("can_start", false)) or bool(journey.get("can_resume", false)):
 			var open_dispatch := Button.new()
-			open_dispatch.text = "Resume journey" if bool(journey.get("can_resume", false)) else "Open Mara’s dispatch"
-			var journey_id := str(journey.get("arc_id", ""))
+			open_dispatch.text = "Resume journey" if bool(journey.get("can_resume", false)) else str(journey.get("start_label", "Open dispatch"))
 			open_dispatch.pressed.connect(func() -> void: story_arc_start_requested.emit(journey_id))
 			journal.add_child(open_dispatch)
 

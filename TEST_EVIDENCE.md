@@ -2209,6 +2209,10 @@ The [A0/A1 sprint report](docs/persistent/LIVING_SOL_A0_A1.md) records baseline 
 
 See [The Last Shift evidence](docs/persistent/LIVING_SOL_A3_LAST_SHIFT.md#evidence) for the first authored journey, disposable-save flight and release checks, and client coverage.
 
+## Living Sol Adventures A3 · The Quiet Lantern
+
+See [The Quiet Lantern evidence](docs/persistent/LIVING_SOL_A3_QUIET_LANTERN.md#verification) for the seed-2026 Chrome freight run, v2 science run, desktop Godot journal check, Creator rehearsal, accounting, and remaining device and human acceptance.
+
 ## Living Sol Adventures A2 and checkpoint follow-up
 
 - **Launcher and save lock.** [PR #157](https://github.com/flaxos/spaceship-sim-v3/pull/157) remembers the configured PU endpoint and handles a held save lock safely. Use the [game quickstart](README.md#persistent-universe--built-in-creation-suite) to reconnect to an existing server.
