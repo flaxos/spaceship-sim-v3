@@ -59,7 +59,7 @@ class CivilianEncounterCatalogueTests(unittest.TestCase):
 
     def test_validator_and_isolated_creator_rehearsal(self):
         draft = json.loads(CONTENT_PATH.read_text())
-        self.assertEqual(len(validate_catalogue(draft)), 14)
+        self.assertEqual(len(validate_catalogue(draft)), 15)
         for change in ("unreachable", "dangling", "cycle", "mint", "unknown_station", "wrong_context"):
             with self.subTest(change=change):
                 invalid = deepcopy(draft)
