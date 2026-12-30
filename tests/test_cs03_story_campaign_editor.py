@@ -550,8 +550,8 @@ class TestCs03StoryCampaignEditor(unittest.TestCase):
                             )
 
                             await browser.button("CIVILIAN ENCOUNTERS", "#storySubBtnEncounters")
-                            await browser.wait("document.getElementById('encounterTemplate').options.length === 7",
-                                               "six stock templates and seeded selection")
+                            await browser.wait("document.getElementById('encounterTemplate').options.length === 9",
+                                               "eight stock templates and seeded selection")
                             await browser.evaluate("document.getElementById('encounterTemplate').value = 'ceres_rations_watch'")
                             await browser.button("START REHEARSAL", "#encounterRun")
                             await browser.button("Confirm rations inbound", "#encounterChoices button")

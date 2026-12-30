@@ -1186,6 +1186,10 @@ class PhaseBFleetOpsDirector:
                 return self._store_idempotent(pid, cid_k, dig, {"ok": False, "reason": err_e or "escrow_failed", "http_status": 400})
             if err_e != "already_settled":
                 sv.escrow_minor = sv.bounty_minor
+            calibration = self.world.story_arcs.civilian_contact(pid, "survey", sid, sv.sponsor_station_id, now_ns)
+            if calibration and calibration["target_id"] == sv.code:
+                sv.survey_range_m *= 1.2
+                self.world.story_arcs.use_civilian_contact(calibration, sv.survey_id)
             sv.status = "ACTIVE"
             sv.assigned_ship_id = sid
             sv.assigned_account_id = pid

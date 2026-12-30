@@ -17,6 +17,15 @@ CHECK_NS = 60 * NS_PER_SECOND
 PRESENCE_NS = 600 * NS_PER_SECOND
 PRESENCE_WALL_S = 30
 QUIET_NS = 1800 * NS_PER_SECOND
+CONTACT_NS = 48 * 3600 * NS_PER_SECOND
+DESK_REPLIES = {
+    ("rotation_roll_call", 2, "keep"): "passengers",
+    ("yard_release_note", 2, "readback"): "yard",
+    ("survey_archive_copy", 2, "archive"): "survey",
+    ("recorder_case_note", 2, "note"): "recorder",
+    ("relief_board_readback", 2, "read"): "relief",
+}
+CRISIS_DISPATCHES = {"rescue_desk_dispatch", "archive_rush_dispatch"}
 
 
 @dataclass
@@ -113,7 +122,8 @@ class CivilianWatch:
         beat = self.catalogue[record.key].beats[record.beat]
         mode, port, _ = arrival_window(self.world, hail.ship_id)
         if (mode != beat.mode or port != record.station_id or
-                live_evidence(self.world, beat, hail.principal_id, hail.ship_id, port, now_ns) != record.evidence_id):
+                live_evidence(self.world, beat, hail.principal_id, hail.ship_id, port, now_ns,
+                              source_id=record.evidence_id) != record.evidence_id):
             if record.template_id == RATIONS_ID:
                 return ("receiving_watch_window_closed" if record.beat == "report"
                         else "receiving_log_requires_completed_delivery_at_berth")
@@ -127,12 +137,50 @@ class CivilianWatch:
         record.deadline_ns = 0
         self.active.pop(account, None)
 
+    def _apply_desk_reply(self, account: str, record: Opportunity, desk: str,
+                         now_ns: int, note: str) -> tuple[str, str]:
+        world = self.world
+        source = record.evidence_id
+        target = source
+        until = now_ns + CONTACT_NS
+        if desk == "passengers":
+            world.passengers.ensure_scheduled_services(now_ns)
+            hold = world.passengers.hold_paired_service(world.passengers.manifests[source], account,
+                                                        record.ship_id, now_ns)
+            if hold is None:
+                return "partial", "Passenger Desk has no unclaimed paired rotation that fits this ship. Check Passenger Services for open work."
+            service, until = hold
+            target = service.manifest_id
+            note = f"Passenger Desk held {service.title} for this ship for fifteen minutes. Book it in Passenger Services."
+        elif desk == "survey":
+            target = world.phase_b.surveys[source].code
+        elif desk == "recorder":
+            target = world.comms.black_boxes[source].wreck_id
+        elif desk == "relief":
+            until = world.crises.extend_shortage_window(source, now_ns, record.instance_id)
+            if until is None:
+                return "partial", "Relief Desk already extended this request. Check Sector Crises for its deadline."
+            title = world.crises.active_crises[source].title
+            note = f"Relief lead logged. Port Control extended {title} by thirty minutes. Check Sector Crises before loading."
+        world.story_arcs.file_civilian_contact(account, desk, source_id=source, ship=record.ship_id,
+                                               station=record.station_id, target_id=target,
+                                               until_ns=until, note=note)
+        return "completed", note
+
     def record_watch_reply(self, hail: Any) -> None:
         record = self._active_hail(hail)
         if record is None:
             return
         beat = self.catalogue[record.key].beats[record.beat]
         choice = next(ch for ch in beat.choices if ch.id == hail.resolved_choice_id)
+        phase, note = choice.terminal, choice.outcome
+        desk = DESK_REPLIES.get((*record.key, choice.id))
+        if desk:
+            phase, note = self._apply_desk_reply(hail.principal_id, record, desk, hail.resolved_ns, note)
+        if record.template_id in CRISIS_DISPATCHES and phase == "completed":
+            crisis = self.world.crises.active_crises[record.evidence_id]
+            note = f"{crisis.title}. {crisis.summary}"
+        hail.outcome_note = note
         record.history.append(hail.to_history_dict())
         if choice.next:
             record.beat = choice.next
@@ -142,7 +190,7 @@ class CivilianWatch:
             record.note = choice.outcome
             heapq.heappush(self.deadlines, (record.deadline_ns, hail.principal_id, record.instance_id))
         else:
-            self._finish(hail.principal_id, record, choice.terminal, hail.resolved_ns, choice.outcome)
+            self._finish(hail.principal_id, record, phase, hail.resolved_ns, note)
 
     def expire_watch_hail(self, hail: Any) -> None:
         record = self._active_hail(hail)
@@ -169,8 +217,12 @@ class CivilianWatch:
 
     def _queue(self, account: str, record: Opportunity, seconds: float, now_ns: int) -> bool:
         beat = self.catalogue[record.key].beats[record.beat]
+        text = beat.text
+        if record.template_id in CRISIS_DISPATCHES:
+            crisis = self.world.crises.active_crises[record.evidence_id]
+            text = f"{crisis.title}. {text}"
         res = self.world.comms.queue_interactive_hail(
-            ship_id=record.ship_id, sender=record.sender, text=beat.text,
+            ship_id=record.ship_id, sender=record.sender, text=text,
             choices=[ch.hail_choice() for ch in beat.choices], now_ns=now_ns,
             encounter_kind=beat.kind, timeout_s=min(beat.window_s, seconds), principal_id=account,
             respect_light_delay=True, light_source_id=record.station_id, notify=False,
@@ -202,7 +254,8 @@ class CivilianWatch:
         if record:
             beat = self.catalogue[record.key].beats[record.beat]
             if (mode == beat.mode and port == record.station_id and
-                    live_evidence(self.world, beat, account, ship, port, now_ns) == record.evidence_id):
+                    live_evidence(self.world, beat, account, ship, port, now_ns,
+                                  source_id=record.evidence_id) == record.evidence_id):
                 return self._queue(account, record, seconds, now_ns), record.note
             return False, record.note
         previous = self.journal.get(account, {})

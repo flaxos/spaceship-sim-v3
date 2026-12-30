@@ -23,6 +23,8 @@ EVIDENCE_MODES = {
     "survey_completed": "berth",
     "recorder_decoded": "berth",
     "active_shortage": "berth",
+    "active_rescue_case": "berth",
+    "active_archive_rush": "berth",
 }
 RECENT_WORK_NS = 3600 * NS_PER_SECOND
 APPROACH_BUFFER_S = 120
@@ -263,9 +265,12 @@ def dispatch_voice(template: Template, seed: int, account: str, ordinal: int) ->
 
 def _finished_record(rows: Any, key: str, port_attr: str, epoch_attr: str, status: str,
                      account: str, ship: str, port: str, now_ns: int,
-                     account_attr: str = "assigned_account_id", ship_attr: str = "assigned_ship_id") -> str:
+                     account_attr: str = "assigned_account_id", ship_attr: str = "assigned_ship_id",
+                     *, source_id: str = "") -> str:
     matches = []
     for row in rows:
+        if source_id and getattr(row, key) != source_id:
+            continue
         stamp = getattr(row, epoch_attr)
         if (stamp is not None and 0 <= now_ns - stamp <= RECENT_WORK_NS
                 and getattr(row, account_attr) == account and getattr(row, ship_attr) == ship
@@ -274,12 +279,12 @@ def _finished_record(rows: Any, key: str, port_attr: str, epoch_attr: str, statu
     return max(matches, default=(0, ""))[1]
 
 
-def live_evidence(world: Any, beat: Beat, account: str, ship: str, port: str, now_ns: int) -> str:
+def live_evidence(world: Any, beat: Beat, account: str, ship: str, port: str, now_ns: int, *, source_id: str = "") -> str:
     """Return the authoritative source ID, kept out of the shared Comms event feed."""
     source = beat.evidence
     if beat.contract_id:
         row = world.trade.contracts.get(beat.contract_id)
-        if row is None or row.assigned_account_id != account or row.assigned_ship_id != ship:
+        if (source_id and source_id != beat.contract_id) or row is None or row.assigned_account_id != account or row.assigned_ship_id != ship:
             return ""
         if source == "freight_loaded" and row.status == "IN_PROGRESS" and row.loaded_minor > 0:
             return beat.contract_id
@@ -287,19 +292,26 @@ def live_evidence(world: Any, beat: Beat, account: str, ship: str, port: str, no
             return beat.contract_id
     elif source == "passengers_arrived":
         return _finished_record(world.passengers.manifests.values(), "manifest_id", "dest_station_id",
-                                "completed_ns", "COMPLETED", account, ship, port, now_ns)
+                                "completed_ns", "COMPLETED", account, ship, port, now_ns, source_id=source_id)
     elif source == "maintenance_completed":
         return _finished_record(world.crew_ops.work_orders.values(), "order_id", "station_id", "completed_ns",
-                                "COMPLETED", account, ship, port, now_ns, "created_by_account_id", "ship_id")
+                                "COMPLETED", account, ship, port, now_ns, "created_by_account_id", "ship_id",
+                                source_id=source_id)
     elif source == "survey_completed":
         return _finished_record(world.phase_b.surveys.values(), "survey_id", "sponsor_station_id",
-                                "completed_ns", "COMPLETED", account, ship, port, now_ns)
+                                "completed_ns", "COMPLETED", account, ship, port, now_ns, source_id=source_id)
     elif source == "recorder_decoded":
         return _finished_record(world.comms.black_boxes.values(), "box_id", "decoded_station_id", "decoded_ns",
-                                "", account, ship, port, now_ns, "recovered_by_account_id", "recovered_by_ship_id")
-    elif source == "active_shortage":
+                                "", account, ship, port, now_ns, "recovered_by_account_id", "recovered_by_ship_id",
+                                source_id=source_id)
+    elif source in ("active_shortage", "active_rescue_case", "active_archive_rush"):
+        kind = {"active_shortage": "STATION_SHORTAGE_CRISIS", "active_rescue_case": "SOL_RESCUE_EXPEDITION",
+                "active_archive_rush": "BELT_MINERAL_RUSH"}[source]
+        desk = {"active_rescue_case": "recorder", "active_archive_rush": "survey"}.get(source)
+        if desk and not world.story_arcs.civilian_contact(account, desk, ship, port, now_ns, include_used=True):
+            return ""
         return max(((row.started_ns, row.crisis_id) for row in world.crises.active_crises.values()
-                    if row.station_id == port and row.kind == "STATION_SHORTAGE_CRISIS"
+                    if (not source_id or row.crisis_id == source_id) and row.station_id == port and row.kind == kind
                     and row.status == "ACTIVE" and row.deadline_ns > now_ns), default=(0, ""))[1]
     return ""
 

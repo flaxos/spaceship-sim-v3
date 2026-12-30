@@ -966,6 +966,7 @@ class CommsRelayService:
 
         if is_private_offer:
             self.civilian_watch.record_watch_reply(target_hail)
+            outcome = target_hail.outcome_note
         out: dict[str, Any] = {
             "ok": True,
             "reason": "hail_resolved" if iff_matched else "hail_bluff_failed",

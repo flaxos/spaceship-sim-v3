@@ -4573,6 +4573,11 @@ function renderStoryArcs() {
     rdEl.textContent = act
       ? `Active: ${act.title} (${act.faction_name}) — Chapter ${act.chapter_index + 1}/${act.total_chapters}${uSuffix}`
       : `${sa.arcs.length} Story Arcs (${doneCnt} completed) — start an arc to unlock multi-chapter objectives & payouts.${uSuffix}`;
+    for (const note of sa.civilian_contacts || []) {
+      const line = document.createElement("div");
+      line.textContent = note;
+      rdEl.appendChild(line);
+    }
   }
   if (!listEl) return;
   const sig = JSON.stringify({ rev: sa.revision || 0, ship: sa.ship_id || "", unlocks: sa.unlock_ids || [] });

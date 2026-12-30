@@ -134,6 +134,292 @@
           ]
         }
       }
+    },
+    {
+      "id": "rotation_roll_call",
+      "version": 2,
+      "title": "Rotation roll call",
+      "senders": [
+        "Hana Solis · Passenger Desk",
+        "Davi Okafor · Passenger Desk"
+      ],
+      "region_weights": {
+        "belt": 5,
+        "ceres": 5,
+        "jupiter": 3,
+        "saturn": 6
+      },
+      "cooldown_s": 21600,
+      "entry": "arrival",
+      "beats": {
+        "arrival": {
+          "kind": "ROTATION_ROLL_CALL",
+          "mode": "berth",
+          "evidence": "passengers_arrived",
+          "window_s": 600,
+          "reason": "Your latest passenger manifest is closed at this berth.",
+          "text": "Your passengers are signed off. If the paired rotation is still open, I can hold it for your ship for fifteen minutes. You'll need to book it on Passenger Services.",
+          "expiry": "The passenger desk closed the shift. The completed manifest is on file.",
+          "choices": [
+            {
+              "id": "keep",
+              "label": "Hold the return seats",
+              "terminal": "completed",
+              "outcome": "Passenger Desk will check for an open paired rotation."
+            },
+            {
+              "id": "decline",
+              "label": "Use the passenger manifest",
+              "terminal": "declined",
+              "outcome": "Passenger desk closed the channel. The manifest remains the arrival record."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "yard_release_note",
+      "version": 2,
+      "title": "Yard release note",
+      "senders": [
+        "Leena Rook · Dockyard Shift",
+        "Jo Adebayo · Dockyard Shift"
+      ],
+      "region_weights": {
+        "belt": 4,
+        "ceres": 4,
+        "jupiter": 7,
+        "saturn": 2
+      },
+      "cooldown_s": 28800,
+      "entry": "release",
+      "beats": {
+        "release": {
+          "kind": "YARD_RELEASE_NOTE",
+          "mode": "berth",
+          "evidence": "maintenance_completed",
+          "window_s": 600,
+          "reason": "A workshop order for this ship finished at this berth.",
+          "text": "Tools cleared. I can file the prep sheet for this hull. Bring her back here and we'll cut the next overhaul's workshop time by a fifth.",
+          "expiry": "The yard closed the release channel. The work order records the repair.",
+          "choices": [
+            {
+              "id": "readback",
+              "label": "File the yard prep sheet",
+              "terminal": "completed",
+              "outcome": "The yard filed your prep sheet. Your next overhaul here takes 20% less workshop time within 48 hours, at the usual price and parts."
+            },
+            {
+              "id": "decline",
+              "label": "Use the completed work order",
+              "terminal": "declined",
+              "outcome": "The dockyard closed the channel. Your completed work order is available at the berth."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "survey_archive_copy",
+      "version": 2,
+      "title": "Survey archive copy",
+      "senders": [
+        "Neri Tan · Survey Archive",
+        "Sef Mensah · Survey Archive"
+      ],
+      "region_weights": {
+        "belt": 2,
+        "ceres": 2,
+        "jupiter": 8,
+        "saturn": 5
+      },
+      "cooldown_s": 43200,
+      "entry": "archive",
+      "beats": {
+        "archive": {
+          "kind": "SURVEY_ARCHIVE_COPY",
+          "mode": "berth",
+          "evidence": "survey_completed",
+          "window_s": 600,
+          "reason": "Your survey was submitted and settled with this station's archive.",
+          "text": "We can send your ship the calibration from that sample. On your next survey of this series you'll have a fifth more range to collect it.",
+          "expiry": "The archive closed the acknowledgment window. Your survey submission stays on file.",
+          "choices": [
+            {
+              "id": "archive",
+              "label": "Keep the archive calibration",
+              "terminal": "completed",
+              "outcome": "Calibration filed. The next survey in this series accepted within 48 hours has 20% more sampling range."
+            },
+            {
+              "id": "decline",
+              "label": "Use the survey receipt",
+              "terminal": "declined",
+              "outcome": "The archive signed off. The settled survey receipt is your reference."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "recorder_case_note",
+      "version": 2,
+      "title": "Recorder case note",
+      "senders": [
+        "Sal Ibarra · Harbour Records",
+        "Rin Cole · Harbour Records"
+      ],
+      "region_weights": {
+        "belt": 7,
+        "ceres": 7,
+        "jupiter": 2,
+        "saturn": 3
+      },
+      "cooldown_s": 43200,
+      "entry": "case_note",
+      "beats": {
+        "case_note": {
+          "kind": "RECORDER_CASE_NOTE",
+          "mode": "berth",
+          "evidence": "recorder_decoded",
+          "window_s": 600,
+          "reason": "A recorder recovered by this ship was decoded at this port.",
+          "text": "The recorder is on file. With your permission, I'll put this ship on our call list for the next public rescue near this port.",
+          "expiry": "Harbour Records closed the window and filed the decoded recorder.",
+          "choices": [
+            {
+              "id": "note",
+              "label": "File the case with Rescue Dispatch",
+              "terminal": "completed",
+              "outcome": "Harbour Records filed your case with Rescue Dispatch. Watch Comms here over the next 48 hours for a public rescue assignment."
+            },
+            {
+              "id": "decline",
+              "label": "Close the records channel",
+              "terminal": "declined",
+              "outcome": "Harbour Records signed off. Your decoded recorder stays on file."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "relief_board_readback",
+      "version": 2,
+      "title": "Relief board readback",
+      "senders": [
+        "Izzy Mbeki · Relief Desk",
+        "Vera Cho · Relief Desk"
+      ],
+      "region_weights": {
+        "belt": 3,
+        "ceres": 3,
+        "jupiter": 6,
+        "saturn": 8
+      },
+      "cooldown_s": 43200,
+      "entry": "bulletin",
+      "beats": {
+        "bulletin": {
+          "kind": "RELIEF_BOARD_READBACK",
+          "mode": "berth",
+          "evidence": "active_shortage",
+          "window_s": 600,
+          "reason": "This port has an active public shortage on the Sector Crisis board.",
+          "text": "We have a live shortage notice. If you're considering this run, I can ask Port Control to keep the same relief request open for thirty more minutes.",
+          "expiry": "The relief brief expired. Check Sector Crises for the current notice.",
+          "choices": [
+            {
+              "id": "read",
+              "label": "Request thirty more minutes",
+              "terminal": "completed",
+              "outcome": "Relief Desk will check whether it can extend this request."
+            },
+            {
+              "id": "decline",
+              "label": "Continue the current job",
+              "terminal": "declined",
+              "outcome": "Relief desk closed the channel. Dispatch will use the public Sector Crisis board."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "rescue_desk_dispatch",
+      "version": 1,
+      "title": "Rescue desk dispatch",
+      "senders": [
+        "Sal Ibarra · Rescue Dispatch"
+      ],
+      "region_weights": {
+        "default": 4
+      },
+      "cooldown_s": 21600,
+      "entry": "dispatch",
+      "beats": {
+        "dispatch": {
+          "kind": "RESCUE_DESK_DISPATCH",
+          "mode": "berth",
+          "evidence": "active_rescue_case",
+          "window_s": 600,
+          "reason": "Rescue Dispatch has a public case near your filing port.",
+          "text": "Your earlier recorder handover put you on our call list. Open Sector Crises for the recovery brief.",
+          "expiry": "Dispatch closed the window. Check Sector Crises for live requests.",
+          "choices": [
+            {
+              "id": "read",
+              "label": "Read the dispatch",
+              "terminal": "completed",
+              "outcome": "Dispatch logged. Check Sector Crises for the live request."
+            },
+            {
+              "id": "decline",
+              "label": "Continue the current job",
+              "terminal": "declined",
+              "outcome": "Dispatch cleared the channel."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "archive_rush_dispatch",
+      "version": 1,
+      "title": "Archive rush dispatch",
+      "senders": [
+        "Neri Tan · Survey Archive"
+      ],
+      "region_weights": {
+        "default": 4
+      },
+      "cooldown_s": 21600,
+      "entry": "dispatch",
+      "beats": {
+        "dispatch": {
+          "kind": "ARCHIVE_RUSH_DISPATCH",
+          "mode": "berth",
+          "evidence": "active_archive_rush",
+          "window_s": 600,
+          "reason": "The archive has a public mineral rush near your sponsor.",
+          "text": "You shared your survey calibration with us. There's a rush in your sector. Open Sector Crises for the claim and use Mining to prospect.",
+          "expiry": "Dispatch closed the window. Check Sector Crises for live requests.",
+          "choices": [
+            {
+              "id": "read",
+              "label": "Read the dispatch",
+              "terminal": "completed",
+              "outcome": "Dispatch logged. Check Sector Crises for the live request."
+            },
+            {
+              "id": "decline",
+              "label": "Continue the current job",
+              "terminal": "declined",
+              "outcome": "Dispatch cleared the channel."
+            }
+          ]
+        }
+      }
     }
   ]
 }

@@ -12,7 +12,17 @@ The Ambient Event Director evaluates personal opportunities on shared simulation
 
 ## Encounter catalogue
 
-The six versioned templates share one scheduler and Comms history. Ceres Receiving reads actual freight custody and settlement. The other desks read a completed passenger arrival, yard work order, survey settlement, decoded recorder handover or current public shortage. Their choices record receipts or leads in the owner's Comms journal. The Ceres receiving signature additionally awards +2 Combine standing once per account. The other five use existing receipts and payouts from their source systems.
+Eight templates share one scheduler and Comms history, including two dispatches that use prior work. Ceres Receiving reads actual freight custody and settlement. Signing still awards +2 Combine standing once per account. The other desks use the same jobs, settlements and public boards the captain already uses.
+
+| Desk | Reply and consequence |
+| --- | --- |
+| Passenger Desk | Hold the existing paired return service for this captain and ship for 15 simulation minutes, if it is still open and the ship has suitable berths. Book it in Passenger Services, then board and fly as usual. The hold expires on the shared clock. |
+| Dockyard Shift | File a preparation sheet. The captain's next overhaul for this ship at the same yard within 48 simulation hours requires 20% less workshop time. Ordinary spares and labor charges still apply. |
+| Survey Archive | Keep the calibration. The same survey series has 20% more sampling range when next accepted by this captain for this ship within 48 simulation hours. A live rush at the sponsor port can also prompt a private dispatch for the public mining opportunity. |
+| Harbour Records | File the decoded recorder with Rescue Dispatch. For 48 simulation hours, a public rescue at the filing port can prompt a private dispatch with the actual recovery brief. The ordinary recovery and settlement rules apply. |
+| Relief Desk | Ask Port Control to extend the live shortage by 30 simulation minutes. Each shortage gets one extension across all captains. The goods, target quantity, escrow and settlement still come from Sector Crises. |
+
+Active dispatch terms appear in **Faction Story Arcs**, and replies and dispositions appear in the existing **Comms Deck**. A shortage brief drops out of Story Arcs once the crisis closes. Declining or missing a request leaves the original service available through its normal board. A desk reply can also close with a partial outcome if the paired return was taken or Port Control already extended the crisis.
 
 The director weighs only eligible templates in the destination region, selects a roster voice with the same seeded inputs, and persists the template version, source, ship, port, choices and outcomes. Each owner gets a single active opportunity across ships, a 30-simulation-minute quiet period after an outcome and a longer per-template cooldown. The Comms deck shows why civilian channels are quiet. A Ceres v1 receiving journal migrates on load, keeping its original hail IDs and any outstanding follow-up deadline. The owner journal retains the most recent encounter per template and the Comms deck displays the most recent eight entries across ordinary and civilian hails.
 
@@ -20,7 +30,7 @@ The director weighs only eligible templates in the destination region, selects a
 
 Open **Creator → Story & Campaigns → Civilian Encounters** on local Creator, or use an administrator session on a PU host. Pick a region, template and seed. Choose a reply or let the offer expire. The rehearsal uses declared evidence for each beat and exercises the same schema, graph and seeded selection. Its preview works in isolation from any PU store. The **Validate a draft catalogue** panel accepts JSON and can copy the stock document as a starting point. Use seeded regional selection to preview a custom template ID from a draft.
 
-The stock catalogue is in [civilian_encounters.json](../../flight_lab/universe/civilian_encounters.json). Define a new `version` for a changed graph and keep previous versions for active saves. Version 1 supports a short acyclic dialogue graph with explicit decline and expiry in every beat and a completed or partial terminal outcome. Every beat names its authoritative evidence type and a compatible berth or coast mode. Fixed stations must have a public stock berth and an eligible region. Follow-ups retain the same port and source, including the loaded-to-delivered transition for the supported rations contract. A draft cannot issue cargo or credit payouts. The sole standing effect is a once-per-account acknowledgment of a completed supported delivery.
+The stock catalogue is in [civilian_encounters.json](../../flight_lab/universe/civilian_encounters.json). Define a new `version` for a changed graph and keep previous versions for active saves. Version 1 supports a short acyclic dialogue graph with explicit decline and expiry in every beat and a completed or partial terminal outcome. Every beat names its authoritative evidence type and a compatible berth or coast mode. Fixed stations must have a public stock berth and an eligible region. Follow-ups retain the same port and source, including the loaded-to-delivered transition for the supported rations contract. A draft cannot issue cargo or credit payouts. The stock desk actions are server rules bound to their template, version and reply. Creator previews dialogue against fixture evidence. Saved version 1 offers retain their original choices.
 
 ## Evidence
 
@@ -44,8 +54,18 @@ Reproduce the interactive trace with `python3 -m tools.sol_first_hour_trace --ca
 
 Run `python3 -m tools.sol_first_hour_trace --career freight --watch accept --native` for native controls. Use `--screenshots /tmp/sol-a2-catalogue` in place of `--native` for Chrome. Use `--seed 2029 --watch decline`, `expire` or `offline` for alternative dispositions. The traces advance a disposable SQLite universe through the real flight integrator with ordinary plan, trade and Comms requests. Run `python3 -m unittest tests.test_sol_first_hour tests.test_cs03_story_campaign_editor` for replay, migration, validation, cooldown and Creator checks.
 
+## Consequence checkpoint
+
+| Check | Observed result |
+| --- | --- |
+| Passenger arrival and return | Seed 2026 flew both Ceres legs with the real integrator. The completed outbound rotation produced a roll call. Chrome and native Godot F2 each held the existing return manifest, then the trace boarded and settled it using ordinary passenger requests. Each leg paid 850 Cr and each crew disembarked at the booked destination. |
+| Yard, survey, recorder and relief | Fixtures use ordinary work orders, sample collection and settlement, wreck salvage and decode, and spot cargo delivery. Chrome and native F2 passed all four replies. Local positioning fixtures shorten the approach for these jobs. The yard scopes preparation to the original port and consumes it once. The survey range changes without changing the bounty. The recorder and archive contacts surface actual rescue and rush targets. The shortage extends and settles through one escrow with a reconciled ledger. |
+| Authority and recovery | Tests hand Command to a second authorized captain and back while a private hail is active. The seat holder cannot read the owner's offer. Undocking interrupts the yard reply. Unclean reopen and administrative Freeze preserve the pending offer and the completed reply. Repeating an identical command returns its recorded result. Declining and expiring while offline leave the shortage deadline unchanged. |
+
+Run `python3 -m tools.sol_first_hour_trace --career passengers --roll-call --native` for the native passenger trace, or replace `--native` with `--screenshots /tmp/sol-a2-passenger` for Chrome. Run `python3 -m unittest tests.test_sol_civilian_consequences` for the local workflow fixtures. Set `SOL_A2_CLIENT=native` or `SOL_A2_CLIENT=chrome` for the same fixtures with live Comms controls.
+
 ## Remaining A2 acceptance
 
-- Complete the passenger, maintenance, survey and recorder encounters through their ordinary player jobs and both actual clients. Verify another arrival makes a prior choice meaningful. The five added templates currently record acknowledgments or leads, with the Rations Watch providing the cross-system standing consequence. Link encounter outcomes to StoryArcDirector and widen the set of eligible crisis-backed contexts.
-- Exercise active Command-seat handoff between two authorized accounts, an unclean outage during an offer and during completion, training and interrupted dock/undock, and competing mixed-workload offers. Test recurrence with fresh evidence after cooldown in multiple regions on a longer voyage.
-- Measure long-run scheduler cost and Comms/save growth with a representative Sol population. Run packaged Android and physical-device acceptance. Human play and physical-device runs are pending.
+- Fly the full survey and rescue approaches and the repeat-yard voyage through the clients. Run training isolation, an interrupted latch during approach, and mixed-workload recurrence with fresh evidence across multiple regions.
+- Measure long-run scheduler cost and Comms and save growth with a representative Sol population.
+- Packaged Android, physical-device acceptance and human play are pending.

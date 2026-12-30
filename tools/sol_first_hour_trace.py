@@ -24,9 +24,40 @@ REPORT = "RATIONS_WATCH_REPORT"
 RECEIPT = "RATIONS_WATCH_RECEIPT"
 
 
+async def answer_native(base: str, token: str, ship: str, hail_id: str, choice: str,
+                        note: str, root: Path) -> None:
+    cockpit = Path(__file__).resolve().parents[1] / "cockpit"
+    env = {**os.environ, "XDG_DATA_HOME": str(root / "native-data"),
+           "XDG_CONFIG_HOME": str(root / "native-config"), "PU_TEST_URL": base, "PU_TEST_TOKEN": token,
+           "PU_TEST_SHIP": ship, "PU_TEST_HAIL": hail_id, "PU_TEST_CHOICE": choice, "PU_TEST_OUTCOME": note}
+    godot = shutil.which("godot") or shutil.which("godot4")
+    assert godot, "Godot is required for the native Comms trace"
+    run = await asyncio.to_thread(
+        subprocess.run, [godot, "--headless", "--path", str(cockpit),
+                         "--script", "res://tests/run_a2_civilian_comms.gd"],
+        env=env, capture_output=True, text=True, timeout=25,
+    )
+    assert run.returncode == 0 and "PASS Main Menu join" in run.stdout, (run.stdout, run.stderr)
+
+
+async def answer_chrome(base: str, token: str, ship: str, hail: dict, choice: str,
+                        note: str, root: Path, screenshot: Path | None = None) -> None:
+    executable = shutil.which("google-chrome") or shutil.which("chromium")
+    assert executable, "Chrome or Chromium is required for Comms UI checks"
+    async with chrome(executable, root, choice) as browser:
+        await browser.navigate(f"{base}/universe#token={token}&ship={ship}")
+        number, label = next((idx, c["label"]) for idx, c in enumerate(hail["choices"], 1) if c["id"] == choice)
+        await browser.button(f"[{number}] {label}", "#puHailChoices button")
+        await browser.text("#puHailHistoryLog", note)
+        if screenshot is not None:
+            await browser.evaluate("document.getElementById('puHailHistoryLog').scrollIntoView({block:'center'})")
+            shot = await browser.call("Page.captureScreenshot", format="png", fromSurface=True)
+            screenshot.write_bytes(base64.b64decode(shot["data"]))
+
+
 async def trace(
     db: Path, career: str, seed: int, screenshots: Path | None = None, *, watch: str | None = None,
-    native: bool = False,
+    native: bool = False, roll_call: bool = False,
 ) -> dict:
     started = monotonic()
     world, creds = create_ceres_universe(db, seed=seed, player_ships=3)
@@ -82,24 +113,14 @@ async def trace(
         return await api(ship_path + "/comms/reply", hail_id=hail["id"], choice_id=choice, **request)
 
     async def answer(hail: dict, choice: str, expected_note: str) -> None:
+        base = f"http://127.0.0.1:{gateway.bound_port}"
         if native:
-            cockpit = Path(__file__).resolve().parents[1] / "cockpit"
-            env = {**os.environ, "XDG_DATA_HOME": str(db.parent / "native-data"),
-                   "XDG_CONFIG_HOME": str(db.parent / "native-config"),
-                   "PU_TEST_URL": f"http://127.0.0.1:{gateway.bound_port}", "PU_TEST_TOKEN": account["token"],
-                   "PU_TEST_SHIP": ship, "PU_TEST_HAIL": hail["id"], "PU_TEST_CHOICE": choice,
-                   "PU_TEST_OUTCOME": expected_note}
-            godot = shutil.which("godot") or shutil.which("godot4")
-            assert godot, "Godot is required for the native Comms trace"
-            run = await asyncio.to_thread(
-                subprocess.run, [godot, "--headless", "--path", str(cockpit),
-                                 "--script", "res://tests/run_a2_civilian_comms.gd"],
-                env=env, capture_output=True, text=True, timeout=25,
-            )
-            assert run.returncode == 0 and "PASS Main Menu join" in run.stdout, (run.stdout, run.stderr)
+            await answer_native(base, account["token"], ship, hail["id"], choice, expected_note, db.parent)
             watch_trace.setdefault("native", []).append(choice)
-            return
-        if screenshots is None:
+        elif screenshots is not None:
+            await answer_chrome(base, account["token"], ship, hail, choice, expected_note, db.parent,
+                                screenshots / f"{career}-comms-{choice}.png")
+        else:
             command_id = f"trace-{hail['id']}:{choice}"
             response = await reply(hail, choice, command_id=command_id)
             assert expected_note in response["outcome_note"], response
@@ -107,27 +128,6 @@ async def trace(
             assert (await reply(hail, "wrong", command_id=command_id, expect=409))["reason"] == "command_id_conflict"
             await rejoin()
             assert (await reply(hail, choice, command_id=command_id)) == {**response, "replayed": True}
-            return
-        executable = shutil.which("google-chrome") or shutil.which("chromium")
-        if not executable:
-            raise RuntimeError("Chrome or Chromium is required for Comms UI checks")
-        async with chrome(executable, db.parent, choice) as browser:
-            await browser.navigate(f"http://127.0.0.1:{gateway.bound_port}/universe#token={account['token']}&ship={ship}")
-            number, label = next((idx, c["label"]) for idx, c in enumerate(hail["choices"], 1) if c["id"] == choice)
-            for _ in range(2):
-                await browser.button(f"[{number}] {label}", "#puHailChoices button")
-                for _ in range(10):
-                    await asyncio.sleep(0.1)
-                    current = (await comms())["active_hail"] or {}
-                    if current.get("id") != hail["id"]:
-                        break
-                if current.get("id") != hail["id"]:
-                    break
-            assert any(expected_note in h["outcome_note"] for h in (await comms())["comms_history"]), await comms()
-            await browser.text("#puHailHistoryLog", expected_note)
-            await browser.evaluate("document.getElementById('puHailHistoryLog').scrollIntoView({block:'center'})")
-            shot = await browser.call("Page.captureScreenshot", format="png", fromSurface=True)
-            (screenshots / f"rations-watch-{choice}.png").write_bytes(base64.b64decode(shot["data"]))
 
     async def sample(beat: str) -> None:
         state = await api(ship_path + "/state")
@@ -260,6 +260,18 @@ async def trace(
             world.advance_by_seconds(60)
         else:
             await pax_action("disembark", manifest)
+            if roll_call:
+                await api(ship_path + "/state")
+                world.advance_by_seconds(70)
+                world.advance_by_seconds(2)
+                deck = await comms()
+                hail = deck["active_hail"]
+                assert hail and hail["encounter_kind"] == "ROTATION_ROLL_CALL", deck
+                await answer(hail, "keep", "Passenger Desk held")
+                contact = world.story_arcs.civilian_contact(
+                    account["account_id"], "passengers", ship, high_st, world.runtime.clock.sim_time_ns)
+                assert contact["target_id"] in world.passengers.civilian_holds
+                watch_trace["rotation"] = contact["target_id"]
         await sample("outbound_settled")
         await capture("outbound-settled")
         guide = rows[-1]["career_guide"] or {}
@@ -276,6 +288,8 @@ async def trace(
         else:
             offers = (await api(ship_path + "/passengers"))["available_services"]
             manifest = next(m for m in offers if m["service_code"] == "CERES-ROT-RET")
+            if roll_call:
+                assert watch_trace["rotation"] == manifest["manifest_id"]
             manifest = await pax_action("accept", manifest)
             manifest = await pax_action("board", manifest)
         await fly(start_st)
@@ -326,7 +340,7 @@ async def trace(
             assert guide["outcome"]["paid_cr"] == (2200 if career == "freight" else 850)
             assert rows[-1]["paid_cr"] > (3500 if career == "freight" else 1600)
             assert any(o["kind"] == "services" for o in rows[-1]["career_guide"]["offers"])
-        return {"career": career, "seed": seed, "ship": ship, "trace": rows, "receiving_watch": watch_trace,
+        return {"career": career, "seed": seed, "ship": ship, "trace": rows, "receiving_watch": watch_trace if watch else {}, "rotation_hold": watch_trace.get("rotation"),
                 "elapsed_wall_s": round(monotonic() - started, 3)}
     finally:
         await gateway.close()
@@ -339,8 +353,11 @@ def main() -> None:
     parser.add_argument("--career", choices=("freight", "passengers", "both"), default="both")
     parser.add_argument("--screenshots", type=Path)
     parser.add_argument("--native", action="store_true", help="Answer via native Godot F2 instead of REST or Chrome")
+    parser.add_argument("--roll-call", action="store_true", help="Accept the passenger desk’s paired rotation hold")
     parser.add_argument("--watch", choices=("accept", "decline", "expire", "offline"))
     args = parser.parse_args()
+    if args.roll_call and args.career != "passengers":
+        parser.error("--roll-call requires --career passengers")
     if args.screenshots and args.native:
         parser.error("Use separate traces for native replies and Chrome screenshots")
     if args.screenshots:
@@ -348,7 +365,7 @@ def main() -> None:
     careers = ("freight", "passengers") if args.career == "both" else (args.career,)
     with tempfile.TemporaryDirectory(prefix="sol-first-hour-") as tmp:
         rows = [asyncio.run(trace(Path(tmp) / f"{career}.db", career, args.seed, args.screenshots,
-                                  watch=args.watch if career == "freight" else None, native=args.native)) for career in careers]
+                                  watch=args.watch if career == "freight" else None, native=args.native, roll_call=args.roll_call)) for career in careers]
     revision = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
     dirty = bool(subprocess.check_output(["git", "diff", "--name-only"], text=True).strip())
     print(json.dumps({"revision": revision, "tracked_worktree_changes": dirty, "runs": rows}, indent=2))

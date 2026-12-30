@@ -1284,6 +1284,10 @@ class CrewAndMaintenanceDirector:
             if assigned_cid is None:
                 eng_cm = next((c for c in roster if c.role == "ENGINEER" and c.status != "MEDICAL_LEAVE"), None)
                 assigned_cid = eng_cm.crew_id if eng_cm is not None else None
+            prep = self.world.story_arcs.civilian_contact(pid, "yard", sid, st_id, now_ns)
+            if prep:
+                req_work_s = round(req_work_s * 0.8, 1)
+                self.world.story_arcs.use_civilian_contact(prep, oid)
             wo = MaintenanceWorkOrder(
                 order_id=oid,
                 ship_id=sid,
