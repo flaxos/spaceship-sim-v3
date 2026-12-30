@@ -46,6 +46,7 @@ from .events_director import EVENTS_CONFIG_KEY, AmbientEventDirector
 from .mining import BeltMiningEngine
 from .atmosphere import CockpitAtmosphereFeed
 from .career_opener import CAREER_OPENER_CONFIG_KEY, CareerOpenerTracker
+from .ceres_career import build_ceres_career_guide
 from .company import COMPANY_CONFIG_KEY, CompanyLogisticsDirector
 from .passengers import PASSENGER_CONFIG_KEY, PassengerServiceDirector
 from .fleet_ops_phase_b import PHASE_B_CONFIG_KEY, PhaseBFleetOpsDirector
@@ -1729,7 +1730,9 @@ class CeresPersistentWorld:
 
     def get_career_opener(self, ship_id: str, *, account_id: str) -> dict[str, Any]:
         """Read-only First-15-Minutes Career Opener state (Track G · F-01)."""
-        return self.career_opener.get_state(account_id=str(account_id), ship_id=str(ship_id))
+        state = self.career_opener.get_state(account_id=str(account_id), ship_id=str(ship_id))
+        state["career_guide"] = build_ceres_career_guide(self, str(account_id), str(ship_id))
+        return state
 
     def get_ship_atmosphere(self, ship_id: str) -> dict[str, Any]:
         """Read-only bridge radio chatter, Watch-Officer callouts & payoff cards (Track G · F-02)."""

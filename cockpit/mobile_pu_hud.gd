@@ -260,9 +260,23 @@ func _voyage_step(sid: String) -> String:
 				var phase := ReadoutLabels.text(flight.get("burn_phase", progress.get("phase", "Underway")))
 				step = "To %s (%s) · Unload after docking" % [ReadoutLabels.text(destination), phase]
 		return "%s · %s" % [str(job.get("title", "Freight")), step]
+	var passengers: Dictionary = _last_orbital.get("passengers", {})
+	var manifests: Array = passengers.get("active_manifests", [])
+	if not manifests.is_empty():
+		var manifest: Dictionary = manifests[0]
+		var destination := str(manifest.get("dest_station_id", ""))
+		if str(manifest.get("status", "")) == "ACCEPTED":
+			return "Open Trade to board passengers"
+		if dock == destination:
+			return "Open Trade to disembark passengers"
+		if not underway:
+			return "Open Trade to plot the passenger route"
 	if underway:
 		return "Transfer to %s" % ReadoutLabels.text(str(plan.get("dest_station_id", "")))
 	var opener: Dictionary = _last_orbital.get("career_opener", {})
+	var guide: Dictionary = opener.get("career_guide", {})
+	if str(opener.get("ship_id", "")) == sid and not bool(opener.get("dismissed", false)) and not guide.is_empty():
+		return "Open Trade for Ceres jobs and voyage results"
 	var step: Variant = opener.get("current_step")
 	if step is Dictionary:
 		return str(step.get("title", "Open Orbital to plan your route"))

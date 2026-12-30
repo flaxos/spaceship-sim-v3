@@ -2200,3 +2200,7 @@ Branch `antigravity/track-j-spatial-creator-phase-c` (extending merged `ADR-170`
 
 - `build/approach-dev/summary.json` recorded an earlier dirty `a65e43c` graphical `--approach-only` run (`18,442` ticks, `finish_tick 11086`, `range 2.04 m`, `speed 0.0167 m/s`, `step_p99 0.177 ms`, `max_debt 10.25 ms`, `backlog_ticks 0`) prior to `9ecc29f`. Retained as diagnostic baseline only; not claimed for `9ecc29f`.
 - `build/native-dev/` holds partial pre-`9ecc29f` traces (`controls`, `latency`, `link-loss`, `restart`) predating `test_cockpit.gd` and `tools/check_playback.py`.
+
+## Living Sol Adventures A0–A1 · Ceres first hour
+
+The [A0/A1 sprint report](docs/persistent/LIVING_SOL_A0_A1.md) records baseline `42d1a430bca08e622050a0ba66f7f30e7da39261`, the paired seed-2026 freight and passenger traces, checkout-safe reproduction, real SQLite rejoin, measured costs and handoff. The first outbound hard latches occurred at 179 and 168 simulation minutes. Headless mobile, desktop Chrome and emulated Chrome touch are separate from physical Android and human timing. Manual/crew timing remains unverified.

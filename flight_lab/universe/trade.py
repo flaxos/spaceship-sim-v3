@@ -3119,6 +3119,23 @@ class PhysicalTradeEngine:
         if replay is not None:
             return replay
 
+        if act == "return_closed_freight":
+            ctr = self.contracts.get(str(contract_id or ""))
+            if ctr is None or ctr.assigned_ship_id != ship_id:
+                return {"ok": False, "reason": "contract_not_assigned_to_ship"}
+            if ctr.status not in {"CANCELLED", "EXPIRED", "FAILED"} or st_id != ctr.source_station_id:
+                return {"ok": False, "reason": "closed_freight_requires_pickup_berth"}
+            lot = self.cargo_lots.get(ctr.lot_id or "")
+            if lot is None or lot.custodian_entity_id != ship_id or lot.quantity_minor <= 0:
+                return {"ok": False, "reason": "no_closed_freight_aboard"}
+            if self.available_capacity_minor(st_id, lot.commodity_id) < lot.quantity_minor:
+                return {"ok": False, "reason": "station_storage_full"}
+            result = self.return_contract_cargo_to_station(ctr.contract_id, ship_id, station_id=st_id, epoch_ns=now_ns)
+            result = self._store_command_result(principal_id, cid_k, dig, result)
+            if result.get("ok") and self.on_trade_mutated:
+                self.on_trade_mutated(ship_id, True)
+            return result
+
         raw_amt = amount_units if amount_units is not None else amount_kg
         if act in ("load_contract", "unload_contract", "deliver_contract"):
             ctr = self.contracts.get(str(contract_id or ""))

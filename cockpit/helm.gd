@@ -567,6 +567,7 @@ func _ready() -> void:
 		op.candidate_selected.connect(func(pid: String) -> void: _pu_client.fetch_trajectory(pid))
 		op.plan_approve_requested.connect(func(pid: String, ch: String) -> void: _pu_client.approve_plan(pid, ch))
 		op.plan_action_requested.connect(func(act: String) -> void: _pu_client.plan_action(act))
+		op.career_refuel_requested.connect(func(kg: float) -> void: _pu_client.request_service("refuel_main", kg))
 		op.station_service_requested.connect(func(svc: String) -> void:
 			if svc == "refuel_main_full":
 				_pu_client.request_service("refuel_main", 10000.0)
