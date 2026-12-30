@@ -79,14 +79,26 @@ Run `SOL_A2_SOAK_METRICS=1 python3 -m unittest tests.test_sol_civilian_consequen
 
 ## Civilian survey checkpoint
 
-Seed 2026, one captain on the PR #151 game baseline (`99e98db`), using disposable Ceres SQLite. Automated desktop Chrome opened the ordinary `/universe` page and used Fleet Roles to accept the plume survey, fly to the site and collect the sample. The visit undocked from Low Depot and ran the real `RENDEZVOUS_TARGET` controller to `ON_STATION`. The same player rendezvous API flew the return to Low Depot standoff, where the Fleet Roles delivery control settled 1,200 Cr. The test positioned the ship at the berth for the archive hail.
+Seed 2026, one Hesper captain on `9c18d3e5a8e7d3345c31750b74b32112821c6ada` in three disposable Ceres SQLite saves. The trace advances the shared clock while the ordinary flight integrator moves the ship. The earlier [PR #152 checkpoint](https://github.com/flaxos/spaceship-sim-v3/pull/152) ended its return flight at sponsor standoff and positioned the ship at the berth for Comms.
 
-Chrome Comms kept the archive calibration and later read the linked rush dispatch. The test triggered the rush at Low Depot and verified that the persisted private outcome named the same deposit as the public Sector Crises board. A second survey used flight and sampling controls again. Its 16.8 km range, unchanged bounty, sampled status and one-use calibration assignment survived SQLite reopen. Both approaches reached the controller's ordinary close rendezvous. Sampling specifically between the original and calibrated range limits remains untested.
+| Surface | Observed result |
+| --- | --- |
+| Desktop Chrome 159 | The production `/universe` page accepted the plume survey, flew to the site and collected the first sample. The pilot returned to Low Depot standoff, where an early latch was rejected. Bridge controls engaged Dock Align, interrupted the approach, resumed it and hard-latched `berth_alpha` at 13.10 m and 1.205 m/s. Fleet Roles delivered the sample at the berth for 1,200 Cr. |
+| Native Godot 4.4.1 | The headless desktop build joined from the normal Main Menu and used the science board to accept, fly to site and collect. The Orbital View rendezvous returned to Low Depot. The F1 bridge used I to begin Dock Align, X to interrupt it, I to resume and L for the same hard latch. The science board delivered at the berth for 1,200 Cr. |
+| Archive and public rush | Authenticated play at the latched berth brought in the Survey Archive contact. Both Comms clients kept the calibration and read the later dispatch. An ordinary captain action triggered the live public rush. Both clients displayed it on the Sector Crises board. Chrome followed its Fly to Site button. The native trace used the player rendezvous command for that same target. Both traces reached and prospected the actual deposit named by the private dispatch, `belt_rush_ceres_001`. |
+| Effective calibration and persistence | Both clients accepted a second plume survey and collected it at 15,444.4 m, inside the calibrated 16,800 m limit and beyond the 14,000 m stock limit. The trace used an ordinary outbound rendezvous and paused clock advancement inside the additional range for sampling. The sample, one-use calibration and unchanged bounty survived SQLite reopen. The wallet received one survey payout and the ledger reconciled. The REST run reproduced the latch, dispatch and sample. |
 
-Run `SOL_A2_CLIENT=chrome python3 -m unittest tests.test_sol_civilian_consequences.CivilianConsequencesTests.test_real_sample_settlement_calibrates_the_next_survey -v`. The same test defaults to the REST gateway without browser automation.
+The clients now send the same Helm session on rendezvous and bridge commands. Native Godot also refreshes Sector Crises while docked, before the station services poll.
+
+```sh
+survey_test=tests.test_sol_civilian_consequences.CivilianConsequencesTests.test_real_sample_settlement_calibrates_the_next_survey
+SOL_A2_CLIENT=chrome SOL_A2_SURVEY_EVIDENCE=1 python3 -m unittest "$survey_test" -v
+SOL_A2_CLIENT=native SOL_A2_SURVEY_EVIDENCE=1 python3 -m unittest "$survey_test" -v
+SOL_A2_SURVEY_EVIDENCE=1 python3 -m unittest "$survey_test" -v
+```
 
 ## Remaining A2 acceptance
 
-- Fly the native Godot survey flow, real rescue approach and repeat-yard voyage through production clients. Complete the survey return latch through ordinary controls and exercise a latch interruption during an actual approach. Verify that tutorial or training traffic stays isolated from the persistent civilian director.
+- Fly the real rescue approach and the repeat-yard voyage through production clients. Verify that tutorial or training traffic stays isolated from the persistent civilian director.
 - Profile representative live owner concurrency and long-duration scheduler CPU, memory, DB/WAL and traffic growth against an established baseline. Verify Comms bounds under sustained traffic and rendered frame time with live clients.
 - Run the packaged Android client on a physical device through private Comms, reconnect and a visible job consequence. Record separate human UAT through the normal game entry points, including a quiet voyage, decline or expiry, a completed dispatch and a later consequence.
