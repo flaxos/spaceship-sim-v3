@@ -97,8 +97,29 @@ SOL_A2_CLIENT=native SOL_A2_SURVEY_EVIDENCE=1 python3 -m unittest "$survey_test"
 SOL_A2_SURVEY_EVIDENCE=1 python3 -m unittest "$survey_test" -v
 ```
 
+## Civilian rescue and repeat-yard checkpoint
+
+Seed 2026, Hesper at Ceres Low Depot, with separate disposable SQLite saves. The rescue save starts with a derelict 4 km from the berth. The yard save starts with wear on four subsystems. After setup, the ship moves through production rendezvous, transfer and docking commands while the harness advances the shared clock. Desktop Chrome 159.0.8154.58 and headless desktop Godot 4.4.1 ran both journeys on `e5b0a86bcb28eda3a90689e78e3923643dd1f5c7`. The REST run on `1bd8d171af270892b5c2515a5cc2a506c3d240f6` checks the authorized automatic latches against the scheduler's capture-corridor metrics. The four latches occurred at 1.17–3.39 m and 0.191–0.667 m/s.
+
+| Surface | Observed result |
+| --- | --- |
+| Recorder and private dispatch | Both clients rendezvoused with the starting wreck at 79.16 m and 1.192 m/s, recovered its recorder and 180 kg of finite alloy, returned to Low Depot and decoded it. The captain filed the case through Comms and read the later private Rescue Desk dispatch for the same wreck listed on the public Sector Crises board. A crew account had no access to the private offer. |
+| Public rescue and payment | Both clients used the public crisis action to approach the adrift vessel from 17,974.6 m to 79.11 m at 1.189 m/s. The live salvage controls recovered the recorder once. Station service decoded it after the return latch. SQLite recovery preserved the recorder, one custody receipt and one 3,500 Cr treasury payout. Another account with Captain authority on the same ship could view the recovered recorder and was denied decode. Repeat salvage and repeat decode were rejected. |
+| Actual repeat-yard service | Both clients completed the first Low Depot overhaul and kept its preparation sheet through Comms. They flew to High Depot and completed a full-duration service there, then flew back and latched at the original Low Depot `berth_alpha`. The outbound and return transfers consumed 111.64 kg and 32.45 kg of main propellant. The Low Depot RCS overhaul took 576 of the standard 720 workshop seconds. It consumed the normal 3.6 kg of machine parts and 2 kg of filtration spares and incurred the normal 22 Cr labor charge. Its order, receipt and consumed preparation survived SQLite recovery. The next overhaul took the full workshop time. |
+| Decline and expiry | The REST trace declined the yard release and completed another standard-price, standard-duration overhaul. A second rescue trace let the private dispatch expire across recovery. The public case kept its deadline and escrow. The captain then approached the wreck from 30.2 km, recovered the recorder and settled the same public grant. |
+| Training isolation | Native Main Menu launches of `tutorial_01` and `shakedown_00` reached armed local Helm. An isolated PU gateway running alongside recorded zero sessions, PU Helm claims, owner presence or civilian journal entries during the two launches. |
+
+Accelerated approach now coasts the target wreck to the flight clock. A research wreck can yield its recorder even when it has no recoverable cargo. Decode and the associated grant settle together. Workshop completion saves the finished order, spares and labor settlement together.
+
+```sh
+journeys=tests.test_sol_civilian_consequences.CivilianConsequencesTests
+SOL_A2_CLIENT=chrome SOL_A2_JOURNEY_EVIDENCE=1 python3 -m unittest "$journeys.test_recovered_recorder_opens_a_later_rescue_dispatch" "$journeys.test_yard_prep_waits_for_return_and_is_used_once" -v
+SOL_A2_CLIENT=native SOL_A2_JOURNEY_EVIDENCE=1 python3 -m unittest "$journeys.test_recovered_recorder_opens_a_later_rescue_dispatch" "$journeys.test_yard_prep_waits_for_return_and_is_used_once" -v
+SOL_A2_JOURNEY_EVIDENCE=1 python3 -m unittest tests.test_sol_civilian_consequences -v
+```
+
 ## Remaining A2 acceptance
 
-- Fly the real rescue approach and the repeat-yard voyage through production clients. Verify that tutorial or training traffic stays isolated from the persistent civilian director.
+- Run the full tow-collar rescue alternative. Manual Dock Align stalled on the tested wreck-return bearings. This checkpoint used player-approved transfers and the normal automatic capture corridor for the return berths. The manual survey latch has its own proof above.
 - Profile representative live owner concurrency and long-duration scheduler CPU, memory, DB/WAL and traffic growth against an established baseline. Verify Comms bounds under sustained traffic and rendered frame time with live clients.
 - Run the packaged Android client on a physical device through private Comms, reconnect and a visible job consequence. Record separate human UAT through the normal game entry points, including a quiet voyage, decline or expiry, a completed dispatch and a later consequence.
