@@ -30,6 +30,7 @@ EVIDENCE_MODES = {
     "journey_commissioned": "berth",
     "journey_survey": "berth",
     "journey_parts": "berth",
+    "journey_refinery": "berth",
     "journey_revisit": "berth",
 }
 RECENT_WORK_NS = 3600 * NS_PER_SECOND
@@ -174,16 +175,19 @@ JOURNEY_ACTIONS = {
     "journey_recorder": {"open_survey", "open_parts"},
     "journey_survey": {"release_survey"},
     "journey_parts": {"release_parts"},
+    "journey_refinery": {"file_water_report"},
 }
 JOURNEY_EDGE_ACTIONS = {
     ("journey_recorder", "journey_survey"): "open_survey",
     ("journey_recorder", "journey_parts"): "open_parts",
     ("journey_survey", "journey_revisit"): "release_survey",
     ("journey_parts", "journey_revisit"): "release_parts",
+    ("journey_refinery", "journey_revisit"): "file_water_report",
 }
 JOURNEY_TRANSITIONS = {
     *JOURNEY_EDGE_ACTIONS,
     ("journey_dispatch", "journey_recorder"),
+    ("journey_dispatch", "journey_refinery"),
     ("journey_recorder", "journey_commissioned"),
     ("journey_commissioned", "journey_revisit"),
 }

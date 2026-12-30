@@ -4,7 +4,7 @@
 
 - [Game quickstart and controls](../README.md), [input and flight assist](../INPUT_AND_ASSIST.md), and [UAT playbook](../UAT_PLAYBOOK.md).
 - [Persistent Universe operations](persistent/PU_OPERATIONS_RUNBOOK.md) for private hosting, backups, recovery and upgrades.
-- [Verification ledger](../TEST_EVIDENCE.md) for results by build and environment. The [A0/A1 first-hour report](persistent/LIVING_SOL_A0_A1.md), [A2 encounter report](persistent/LIVING_SOL_A2_RATIONS_WATCH.md), [A3 Last Shift journey](persistent/LIVING_SOL_A3_LAST_SHIFT.md), and [A3 Quiet Lantern journey](persistent/LIVING_SOL_A3_QUIET_LANTERN.md) hold the detailed play and verification evidence.
+- [Verification ledger](../TEST_EVIDENCE.md) for results by build and environment. The [A0/A1 first-hour report](persistent/LIVING_SOL_A0_A1.md), [A2 encounter report](persistent/LIVING_SOL_A2_RATIONS_WATCH.md), [A3 Last Shift journey](persistent/LIVING_SOL_A3_LAST_SHIFT.md), [A3 Quiet Lantern journey](persistent/LIVING_SOL_A3_QUIET_LANTERN.md), and [A3 Bread and Water journey](persistent/LIVING_SOL_A3_BREAD_AND_WATER.md) hold the detailed play and verification evidence.
 - [Fleet roles and ship classes](FLEET_ROLES_AND_SHIP_CLASSES.md), [lore and copy guide](LORE_AND_COPY_GUIDE.md), and [Creation Suite parity matrix](persistent/CREATOR_PARITY_MATRIX.md).
 
 ## Design and delivery

@@ -2854,6 +2854,22 @@ func _ready() -> void:
 	_charter_mode_opt.add_item("BELT MINING (Auto-Mine -> Hangar)")
 	ch_row.add_child(_charter_mode_opt)
 
+	var charter_kg := SpinBox.new()
+	charter_kg.name = "CharterAmountKg"
+	charter_kg.max_value = 100000.0
+	charter_kg.allow_greater = true
+	charter_kg.suffix = "kg"
+	charter_kg.tooltip_text = "Cargo per run. Zero uses the ship’s hold capacity."
+	ch_row.add_child(charter_kg)
+
+	var charter_runs := SpinBox.new()
+	charter_runs.name = "CharterRuns"
+	charter_runs.min_value = 1
+	charter_runs.max_value = 20
+	charter_runs.value = 5
+	charter_runs.suffix = "runs"
+	ch_row.add_child(charter_runs)
+
 	_charter_start_btn = Button.new()
 	_charter_start_btn.name = "CharterStartBtn"
 	_charter_start_btn.text = "START CHARTER"
@@ -2868,13 +2884,16 @@ func _ready() -> void:
 		var hi: int = _hangar_comm_opt.selected if _hangar_comm_opt != null else 0
 		var cid_use: String = str(hcids[hi]) if (hi >= 0 and hi < hcids.size()) else "water_ice_kg"
 		var dst_use := _dest_station_id if not _dest_station_id.is_empty() else "ceres_high_depot"
-		charter_action_requested.emit({
+		var request := {
 			"action": "start",
 			"mode": m_str,
 			"dest_station_id": dst_use,
 			"commodity_id": cid_use,
-			"max_runs": 5,
-		})
+			"max_runs": int(charter_runs.value),
+		}
+		if charter_kg.value > 0.0:
+			request["amount_kg"] = charter_kg.value
+		charter_action_requested.emit(request)
 	)
 	ch_row.add_child(_charter_start_btn)
 

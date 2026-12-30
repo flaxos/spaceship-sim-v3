@@ -12,7 +12,7 @@ from .civilian_encounters import (
     live_evidence, select_template, stable_number, stock_catalogue,
 )
 from .clock import NS_PER_SECOND
-from . import last_shift, quiet_lantern
+from . import bread_and_water, last_shift, quiet_lantern
 
 CHECK_NS = 60 * NS_PER_SECOND
 PRESENCE_NS = 600 * NS_PER_SECOND
@@ -27,7 +27,7 @@ DESK_REPLIES = {
     ("relief_board_readback", 2, "read"): "relief",
 }
 CRISIS_DISPATCHES = {"rescue_desk_dispatch", "archive_rush_dispatch"}
-PLAYABLE_JOURNEYS = (last_shift.ARC_ID, quiet_lantern.ARC_ID)
+PLAYABLE_JOURNEYS = (last_shift.ARC_ID, quiet_lantern.ARC_ID, bread_and_water.ARC_ID)
 
 
 @dataclass
@@ -86,6 +86,9 @@ class CivilianWatch:
         if not self.director.enabled:
             return {"ok": False, "reason": "civilian_dispatches_paused", "http_status": 409}
         lantern = template.id == quiet_lantern.ARC_ID
+        bread_journey = template.id == bread_and_water.ARC_ID
+        if bread_journey and bread_and_water.PORT not in self.world.catalogue.stations:
+            return {"ok": False, "reason": "requires_full_sol", "http_status": 409}
         if lantern and quiet_lantern.TYCHO not in self.world.catalogue.stations:
             return {"ok": False, "reason": "requires_full_sol", "http_status": 409}
         existing = self.journal.get(account, {}).get(template_id)
@@ -94,14 +97,15 @@ class CivilianWatch:
                 return {"ok": False, "reason": "journey_is_logged_on_another_ship", "http_status": 409}
             if existing.phase in ("declined", "expired", "partial"):
                 saved_template = self.catalogue[existing.key]
-                if existing.beat == saved_template.entry:
+                if existing.beat == saved_template.entry and not bread_journey:
                     existing.beat = next(ch.next for ch in saved_template.beats[existing.beat].choices if ch.next)
                 beat = saved_template.beats[existing.beat]
                 existing.station_id = beat.station
                 existing.phase = "awaiting_follow_up"
                 existing.hail_id = ""
                 existing.closed_ns = 0
-                existing.deadline_ns = now_ns + (quiet_lantern.RESUME_S if lantern else 604800) * NS_PER_SECOND
+                resume_s = 60 * 86_400 if bread_journey else quiet_lantern.RESUME_S if lantern else 604800
+                existing.deadline_ns = now_ns + resume_s * NS_PER_SECOND
                 existing.note = beat.reason
                 heapq.heappush(self.deadlines, (existing.deadline_ns, account, existing.instance_id))
                 self.note_presence(account, ship)
@@ -111,19 +115,24 @@ class CivilianWatch:
         beat = template.beats[template.entry]
         mode, port, seconds = arrival_window(self.world, ship)
         if mode != beat.mode or port != beat.station:
-            return {"ok": False, "reason": "dock_at_ceres_low_depot_first", "http_status": 409}
+            reason = "dock_at_titan_industrial_ring_first" if bread_journey else "dock_at_ceres_low_depot_first"
+            return {"ok": False, "reason": reason, "http_status": 409}
         if self.active.get(account) or any(h.ship_id == ship and h.status in ("ACTIVE", "QUEUED_IN_TRANSIT")
                                            for h in self.world.comms.hails):
             return {"ok": False, "reason": "civilian_radio_busy", "http_status": 409}
-        case = (self.world.crises.open_authored_recovery(now_ns, quiet_lantern.RECOVERY)
-                if lantern else self.world.crises.open_ceres_tender_call(now_ns))
+        if bread_journey:
+            case = bread_and_water.open_case(self.world, now_ns)
+        elif lantern:
+            case = self.world.crises.open_authored_recovery(now_ns, quiet_lantern.RECOVERY)
+        else:
+            case = self.world.crises.open_ceres_tender_call(now_ns)
         if not case["ok"]:
             return case
         seed = self.world.runtime.seed
         ordinal = max((row.ordinal for row in self.journal[account].values()), default=0) + 1
         instance = f"civ_{stable_number(seed, account, ordinal, template.key, 'instance'):016x}"
         record = Opportunity(instance, ordinal, template.id, template.version, ship, port,
-                             case["wreck_id"], dispatch_voice(template, seed, account, ordinal),
+                             case.get("evidence_id") or case["wreck_id"], dispatch_voice(template, seed, account, ordinal),
                              template.entry, now_ns)
         if not self._queue(account, record, seconds, now_ns):
             return {"ok": False, "reason": "civilian_radio_busy", "http_status": 409}
@@ -138,11 +147,27 @@ class CivilianWatch:
         if not self._owns(account, ship):
             return None
         lantern = template_id == quiet_lantern.ARC_ID
+        bread_journey = template_id == bread_and_water.ARC_ID
+        if bread_journey and bread_and_water.PORT not in self.world.catalogue.stations:
+            return None
         if lantern and quiet_lantern.TYCHO not in self.world.catalogue.stations:
             return None
         node = self.world.scheduler.nodes.get(ship)
         record = self.journal.get(account, {}).get(template_id)
-        start_label = "Open Sera’s dispatch" if lantern else "Open Mara’s dispatch"
+        start_label = (bread_and_water.START_LABEL if bread_journey else
+                       "Open Sera’s dispatch" if lantern else "Open Mara’s dispatch")
+        if record is None and bread_journey:
+            if node is None or node.primary_body_id != "titan":
+                return None
+            case = bread_and_water.case_for(self.world)
+            if case is None and bread_and_water.shortage_kg(self.world) < 1:
+                return None
+            return {"arc_id": template_id, "title": "Bread and Water", "status": "available",
+                    "task": "Meet Imani at Titan Industrial Ring. Enceladus needs filter spares for its potable-water line."
+                            if case is None or case.status == "ACTIVE" else
+                            "Meet Imani at Titan Industrial Ring for the Enceladus relief readback.",
+                    "start_label": start_label,
+                    "can_start": node.fidelity == "DOCKED" and node.docked_station_id == bread_and_water.SOURCE}
         if record is None:
             if node is None or node.primary_body_id != "ceres":
                 return None
@@ -157,13 +182,15 @@ class CivilianWatch:
         beat = template.beats[record.beat]
         hail = next((h for h in reversed(self.world.comms.hails) if h.hail_id == record.hail_id), None) if record.hail_id else None
         deadline = hail.expires_epoch_ns if hail else record.deadline_ns
-        case = None if lantern else last_shift.case_for(self.world)
+        case = None if lantern or bread_journey else last_shift.case_for(self.world)
         project = (quiet_lantern.parts_state(self.world) if lantern else
                    self.world.trade.station_project_states.get(last_shift.PROJECT_ID, {}))
         contract = self.world.trade.contracts.get(project.get("contract_id"))
         task, action = "", ""
         if record.phase == "offered":
             task, action = "Answer in Comms.", "comms"
+        elif record.phase == "awaiting_follow_up" and bread_journey:
+            task, action = bread_and_water.journal_task(self.world, record, beat)
         elif record.phase == "awaiting_follow_up" and lantern:
             task, action = quiet_lantern.journal_task(self.world, record, beat, account)
         elif record.phase == "awaiting_follow_up":
@@ -207,6 +234,11 @@ class CivilianWatch:
         entity = self.world.runtime.registry.get(ship)
         account = entity.owner_account_id if entity else None
         rows = self.journal.get(account, {})
+        if port == bread_and_water.PORT:
+            record = rows.get(bread_and_water.ARC_ID)
+            if record and record.ship_id == ship:
+                bread_and_water.on_docked(self.world, record, now_ns)
+            return
         if port == quiet_lantern.TYCHO:
             record = rows.get(quiet_lantern.ARC_ID)
             if record and record.ship_id == ship:
@@ -224,6 +256,8 @@ class CivilianWatch:
             record.revisited_ns = now_ns
 
     def _has_evidence(self, beat, record: Opportunity, account: str, port: str, now_ns: int) -> bool:
+        if record.template_id == bread_and_water.ARC_ID:
+            return bread_and_water.evidence(self.world, beat.evidence, record, now_ns)
         if record.template_id == quiet_lantern.ARC_ID:
             return quiet_lantern.evidence(self.world, beat.evidence, record, account)
         if record.template_id == last_shift.ARC_ID:
@@ -342,6 +376,15 @@ class CivilianWatch:
         next_beat = choice.next
         if choice.action == "relay_rescue":
             note = last_shift.relay(self.world, hail.resolved_ns)
+        elif record.template_id == bread_and_water.ARC_ID:
+            if choice.action == "file_water_report":
+                blocked = bread_and_water.apply_action(self.world, record, hail.resolved_ns)
+                if blocked:
+                    phase, note, next_beat = "partial", blocked, ""
+                else:
+                    note = bread_and_water.result_text(self.world)
+            elif choice.id == "log":
+                note = bread_and_water.result_text(self.world)
         elif choice.action and record.template_id == quiet_lantern.ARC_ID:
             blocked = quiet_lantern.apply_action(self.world, record, hail.principal_id, choice.action, hail.resolved_ns)
             if blocked:
@@ -397,6 +440,10 @@ class CivilianWatch:
                 text = "Tycho logged your telemetry at 65% of the bounty. " + text
             else:
                 text = "Tycho accepted your physical sample and paid the full bounty. " + text
+        if record.template_id == bread_and_water.ARC_ID:
+            report = (bread_and_water.dispatch_text(self.world) if beat.evidence == "journey_dispatch"
+                      else bread_and_water.result_text(self.world))
+            text = f"{report} {text}"
         if record.template_id in CRISIS_DISPATCHES:
             crisis = self.world.crises.active_crises[record.evidence_id]
             text = f"{crisis.title}. {text}"
@@ -484,6 +531,9 @@ class CivilianWatch:
         changed = self._expire_follow_ups(now_ns)
         if self.presence and now_ns >= self.next_check_ns:
             self.next_check_ns = now_ns + CHECK_NS
+            case = bread_and_water.case_for(self.world)
+            if self.director.enabled and case and now_ns < case.deadline_ns:
+                bread_and_water.ensure_relief_order(self.world, case, now_ns)
             wall_now = monotonic()
             for account, (ship, until_ns, until_wall) in sorted(self.presence.items()):
                 if now_ns >= until_ns or wall_now >= until_wall or not self._owns(account, ship):

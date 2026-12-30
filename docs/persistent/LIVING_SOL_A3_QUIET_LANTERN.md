@@ -32,4 +32,4 @@ SOL_A2_CLIENT=chrome SOL_A2_JOURNEY_EVIDENCE=1 python3 -m unittest "$journey.tes
 SOL_A2_CLIENT=native python3 -m unittest "$journey.test_native_journal" -v
 ```
 
-This is A3’s second authored journey and the tenth current civilian encounter template. **Bread and Water**, the twelve-template minimum and A3’s remaining acceptance checks are still open.
+This is A3’s second authored journey and the tenth current civilian encounter template. [Bread and Water](LIVING_SOL_A3_BREAD_AND_WATER.md) follows it and brings the current catalogue to twelve templates. A3’s remaining acceptance checks are open.

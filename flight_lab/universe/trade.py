@@ -3707,8 +3707,6 @@ class PhysicalTradeEngine:
             and job.direction == "UNLOAD"
             and job.commodity_id
             and int(job.moved_minor) > 0
-            and not str(job.ship_id).startswith("npc_")
-            and not str(job.principal_id or "").startswith("npc_")
         ):
             spec_d = COMMODITY_SPECS.get(str(job.commodity_id))
             if spec_d is not None:

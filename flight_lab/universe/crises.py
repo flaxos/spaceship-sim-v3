@@ -329,7 +329,8 @@ class SectorCrisisDirector:
             fac = station_faction_id(str(crisis.station_id or ""), self.world.catalogue)
             recipients = list(paid_by_acct.keys()) or [primary_acct]
             for aid in recipients:
-                trade.award_standing(aid, fac, int(crisis.standing_bonus))
+                if crisis.standing_bonus:
+                    trade.award_standing(aid, fac, int(crisis.standing_bonus))
                 if crisis.kind == "PIRATE_BLOCKADE" and fac != "coalition_navy":
                     trade.award_standing(aid, "coalition_navy", 5)
 
@@ -360,9 +361,7 @@ class SectorCrisisDirector:
         if crisis.goal_kg > 0.0:
             crisis.progress_kg = max(crisis.progress_kg, crisis.goal_kg)
         self.active_crises.pop(crisis.crisis_id, None)
-        self.history.append(crisis)
-        if len(self.history) > MAX_CRISIS_HISTORY:
-            self.history = self.history[-MAX_CRISIS_HISTORY:]
+        self._remember_case(crisis)
         self.next_crisis_ns = int(now_ns) + int(round(self.cooldown_s * NS_PER_SECOND))
         self.revision += 1
         if manual_persist and self.on_mutated is not None:
@@ -405,6 +404,40 @@ class SectorCrisisDirector:
             authored_recovery=recovery,
         )
         return {"ok": True, "wreck_id": result["crisis"]["target_entity_id"]} if result["ok"] else result
+
+    def open_authored_shortage(
+        self, now_ns: int, *, crisis_id: str, station_id: str, commodity_id: str,
+        goal_kg: float, duration_s: int, refinery_batches: int,
+    ) -> dict[str, Any]:
+        if len(self.active_crises) >= MAX_ACTIVE_TOTAL_CRISES:
+            return {"ok": False, "reason": "max_active_crises_reached", "http_status": 409}
+        station = self.world.catalogue.stations[station_id]
+        commodity = COMMODITY_SPECS[commodity_id]
+        case = SectorCrisis(
+            crisis_id=crisis_id, kind="STATION_SHORTAGE_CRISIS", status="ACTIVE",
+            title=f"{station.name} Filter Shortage",
+            summary=f"Deliver {goal_kg:g} kg of {commodity.name}. The potable line is below its filter reserve.",
+            body_id=station.parent_body_id, station_id=station_id, commodity_id=commodity_id,
+            goal_kg=goal_kg, started_ns=now_ns, deadline_ns=now_ns + duration_s * NS_PER_SECOND,
+            standing_bonus=0, metadata={
+                "authored_shortage": True, "station_name": station.name,
+                "commodity_name": commodity.name, "refinery_batches_at_open": refinery_batches,
+            },
+        )
+        self.active_crises[crisis_id] = case
+        self.revision += 1
+        return {"ok": True}
+
+    def _remember_case(self, case: SectorCrisis) -> None:
+        if case.metadata.get("relief_order_id"):
+            trade = self.world.trade
+            order = trade.contracts.get(case.metadata["relief_order_id"])
+            if order and order.status == "OFFERED":
+                trade._release_contract_resources(order, new_status="CANCELLED", epoch_ns=case.resolved_ns)
+        self.history.append(case)
+        recent = self.history[-MAX_CRISIS_HISTORY:]
+        pinned = [row for row in self.history[:-MAX_CRISIS_HISTORY] if row.metadata.get("authored_shortage")]
+        self.history = pinned + recent
 
     def trigger_crisis(
         self,
@@ -726,14 +759,16 @@ class SectorCrisisDirector:
         now_ns: int,
     ) -> list[dict[str, Any]]:
         """Credit real conserved cargo deliveries toward matching STATION_SHORTAGE_CRISIS goals."""
-        if delivered_kg <= 0.0 or not self.active_crises or str(account_id).startswith("npc_"):
+        if delivered_kg <= 0.0 or not self.active_crises:
             return []
         evs: list[dict[str, Any]] = []
         for cid in list(self.active_crises.keys()):
             cr = self.active_crises.get(cid)
             if cr is None or cr.status != "ACTIVE" or cr.kind != "STATION_SHORTAGE_CRISIS":
                 continue
-            if cr.station_id != str(station_id) or cr.commodity_id != str(commodity_id):
+            if cr.station_id != str(station_id) or cr.commodity_id != str(commodity_id) or now_ns >= cr.deadline_ns:
+                continue
+            if str(account_id).startswith("npc_") and not cr.metadata.get("authored_shortage"):
                 continue
             cr.progress_kg = round(cr.progress_kg + float(delivered_kg), 3)
             cr.contributions_by_account[str(account_id)] = (
@@ -831,9 +866,7 @@ class SectorCrisisDirector:
                     cr.status = "EXPIRED"
                     cr.resolved_ns = now_i
                     self.active_crises.pop(cid, None)
-                    self.history.append(cr)
-                    if len(self.history) > MAX_CRISIS_HISTORY:
-                        self.history = self.history[-MAX_CRISIS_HISTORY:]
+                    self._remember_case(cr)
                     self.revision += 1
                     evs.append({
                         "kind": "pu_sector_crisis_expired",
@@ -902,7 +935,7 @@ class SectorCrisisDirector:
             "seq": int(self.seq),
             "revision": int(self.revision),
             "active_crises": [cr.to_dict() for _cid, cr in sorted(self.active_crises.items())],
-            "history": [cr.to_dict() for cr in self.history[-MAX_CRISIS_HISTORY:]],
+            "history": [cr.to_dict() for cr in self.history],
         }
 
     def restore_state(self, saved: dict[str, Any]) -> None:
@@ -924,4 +957,4 @@ class SectorCrisisDirector:
             SectorCrisis.from_dict(item)
             for item in (saved.get("history") or ())
             if isinstance(item, dict) and item.get("crisis_id")
-        ][-MAX_CRISIS_HISTORY:]
+        ]

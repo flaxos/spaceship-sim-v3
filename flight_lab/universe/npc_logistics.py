@@ -1610,7 +1610,8 @@ class NpcLogisticsDirector:
 
         # Prioritize critical propellant/life-support/replacement/salvage contracts cleanly
         def _ctr_rank(c: Any) -> tuple[int, int, int, str]:
-            mk_w = {"LOSS_REPLACEMENT": 0, "LOSS_RECOVERY": 1, "RESCUE": 2, "RESUPPLY": 3, "MAINTENANCE": 4}.get(c.source, 5)
+            mk_w = {"LOSS_REPLACEMENT": 0, "LOSS_RECOVERY": 1, "RESCUE": 2, "RELIEF": 3,
+                    "RESUPPLY": 4, "MAINTENANCE": 5}.get(c.source, 6)
             fuel_p = 0 if c.commodity_id == "main_fuel_kg" else 1
             return (mk_w, fuel_p, -int(c.reward_minor), c.contract_id)
 

@@ -59,7 +59,25 @@ class CivilianEncounterCatalogueTests(unittest.TestCase):
 
     def test_validator_and_isolated_creator_rehearsal(self):
         draft = json.loads(CONTENT_PATH.read_text())
-        self.assertEqual(len(validate_catalogue(draft)), 15)
+        self.assertEqual(set(validate_catalogue(draft)), {
+            ("archive_rush_dispatch", 1),
+            ("belt_quiet_lantern", 1),
+            ("ceres_last_shift", 1),
+            ("ceres_rations_watch", 1),
+            ("recorder_case_note", 1),
+            ("recorder_case_note", 2),
+            ("relief_board_readback", 1),
+            ("relief_board_readback", 2),
+            ("rescue_desk_dispatch", 1),
+            ("rotation_roll_call", 1),
+            ("rotation_roll_call", 2),
+            ("saturn_bread_and_water", 1),
+            ("survey_archive_copy", 1),
+            ("survey_archive_copy", 2),
+            ("waterworks_crew_readback", 1),
+            ("yard_release_note", 1),
+            ("yard_release_note", 2),
+        })
         for change in ("unreachable", "dangling", "cycle", "mint", "unknown_station", "wrong_context"):
             with self.subTest(change=change):
                 invalid = deepcopy(draft)

@@ -2213,6 +2213,10 @@ See [The Last Shift evidence](docs/persistent/LIVING_SOL_A3_LAST_SHIFT.md#eviden
 
 See [The Quiet Lantern evidence](docs/persistent/LIVING_SOL_A3_QUIET_LANTERN.md#verification) for the seed-2026 Chrome freight run, v2 science run, desktop Godot journal check, Creator rehearsal, accounting, and remaining device and human acceptance.
 
+## Living Sol Adventures A3 · Bread and Water
+
+See [Bread and Water verification](docs/persistent/LIVING_SOL_A3_BREAD_AND_WATER.md#verification) for the seed-2026 Titan-to-Enceladus Chrome journey, actual passenger and freight custody, refinery restart, Godot entry and Creator validation.
+
 ## Living Sol Adventures A2 and checkpoint follow-up
 
 - **Launcher and save lock.** [PR #157](https://github.com/flaxos/spaceship-sim-v3/pull/157) remembers the configured PU endpoint and handles a held save lock safely. Use the [game quickstart](README.md#persistent-universe--built-in-creation-suite) to reconnect to an existing server.

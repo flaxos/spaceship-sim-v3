@@ -33,4 +33,4 @@ SOL_A2_CLIENT=chrome SOL_A2_JOURNEY_EVIDENCE=1 python3 -m unittest "$journey.tes
 SOL_A2_CLIENT=native python3 -m unittest "$journey.test_desktop_native_opens_the_journal" -v
 ```
 
-This delivers the first journey. [The Quiet Lantern](LIVING_SOL_A3_QUIET_LANTERN.md) reuses the recorder evidence and journal for a survey or parts decision. **Bread and Water** should bind finite shortage and passenger decisions through the same graph, with actual company/NPC delivery evidence. The three-journey and twelve-template A3 exit criteria remain open.
+This delivers the first journey. [The Quiet Lantern](LIVING_SOL_A3_QUIET_LANTERN.md) reuses the recorder evidence and journal for a survey or parts decision. [Bread and Water](LIVING_SOL_A3_BREAD_AND_WATER.md) binds a finite shortage and a passenger rotation to the same journal. A3’s remaining journey acceptance checks are open.

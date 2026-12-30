@@ -52,7 +52,8 @@ from .passengers import PASSENGER_CONFIG_KEY, PassengerServiceDirector
 from .fleet_ops_phase_b import PHASE_B_CONFIG_KEY, PhaseBFleetOpsDirector
 from .crew_ops import CREW_OPS_CONFIG_KEY, CrewAndMaintenanceDirector
 from .stealth_and_consequences import compute_ship_stealth_profile
-from . import last_shift, quiet_lantern
+from . import last_shift
+from .civilian_watch import PLAYABLE_JOURNEYS
 from .story_arcs import STORY_ARCS_CONFIG_KEY, StoryArcDirector
 from .propulsion import (
     PROPULSION_PROFILES,
@@ -1842,7 +1843,7 @@ class CeresPersistentWorld:
         return self.story_arcs.get_state(account_id=str(account_id), ship_id=str(ship_id))
 
     def start_story_arc(self, arc_id: str, *, account_id: str, ship_id: str) -> dict[str, Any]:
-        if arc_id in (last_shift.ARC_ID, quiet_lantern.ARC_ID):
+        if arc_id in PLAYABLE_JOURNEYS:
             result = self.ambient_events.civilian_watch.start_journey(
                 arc_id, account_id, ship_id, self.runtime.clock.sim_time_ns)
             return {**result, **self.get_story_arcs(ship_id, account_id=account_id)} if result["ok"] else result
@@ -1892,7 +1893,7 @@ class CeresPersistentWorld:
                 c.status == "ACTIVE" and c.kind == "PIRATE_BLOCKADE" and str(c.station_id or "") == str(station_id)
                 for c in self.crises.active_crises.values()
             )
-            if has_blockade and hasattr(self.trade, "pay_blockade_hazard_bonus"):
+            if has_blockade and not account_id.startswith("npc_") and hasattr(self.trade, "pay_blockade_hazard_bonus"):
                 running_cold = False
                 for sid_c, nd_c in self.scheduler.nodes.items():
                     if nd_c.docked_station_id == station_id and not sid_c.startswith("npc_"):
