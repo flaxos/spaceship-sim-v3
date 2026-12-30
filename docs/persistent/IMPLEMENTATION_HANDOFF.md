@@ -1,8 +1,8 @@
 # Persistent Universe implementation handoff
 
-**Approved programme · 15 December 2026 · First assignment PU-00 · Gameplay implementation has not started.**
+**Historical handoff for PU-00 through PU-02, from 15 December 2026.** Gameplay implementation had yet to start when this was written. The [Living Sol sprint status and A3 handoff](LIVING_SOL_ADVENTURES_ROADMAP.md#current-sprint-status) supersede these assignments for current work.
 
-Read [AGENTS.md](../../AGENTS.md), [README](../../README.md), [GDD extension](../../GDD.md#persistent-universe-and-careers), [roadmap](../../ROADMAP.md#persistent-universe) and the active sprint before writing. Use the [programme](PERSISTENT_UNIVERSE_PROGRAMME.md) for delivery decisions and the [technical design](PERSISTENT_UNIVERSE_TDD.md) for equations, content, interfaces and test cases. The three assignments below are for future implementation sessions.
+Read [AGENTS.md](../../AGENTS.md), [README](../../README.md), [GDD extension](../../GDD.md#persistent-universe-and-careers), [roadmap](../../ROADMAP.md#persistent-universe) and the active sprint before writing. Use the [programme](PERSISTENT_UNIVERSE_PROGRAMME.md) for delivery decisions and the [technical design](PERSISTENT_UNIVERSE_TDD.md) for equations, content, interfaces and test cases. The three assignments below preserve the original implementation sequence.
 
 ## Context to carry forward
 

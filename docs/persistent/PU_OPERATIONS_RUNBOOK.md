@@ -4,7 +4,7 @@ Reference implementation: [universe_cli.py](../../flight_lab/universe_cli.py), [
 
 ## 1. Prerequisites & Host Capacity
 - Python 3.12+ (standard library only; zero tracked runtime dependencies).
-- Godot 4.4+ for desktop clients (`GODOT=/home/flax/bin/godot` if not on `$PATH`).
+- Godot 4.4.1 is the desktop baseline. Set `GODOT=/path/to/godot` when selecting an executable outside your `PATH`.
 - Storage headroom: SQLite WAL persistence rejects writes (`StorageBudgetError`) whenever free disk headroom drops below `min_free_bytes` (default `8 MiB`; provision at least `500 MiB`–`2 GiB` for long-running Sol DB + checkpoints + online backups).
 - Single-writer ownership: `UniverseStore` acquires `fcntl.flock(LOCK_EX | LOCK_NB)` on `<db>.lock`. Never start two writers on the same DB (`SingleWriterLockError`).
 
@@ -56,6 +56,8 @@ make universe ARGS="--catalogue sol --port 8770"
 python3 -m flight_lab.universe_cli discover --url http://127.0.0.1:8770
 make universe-stop
 ```
+
+Quickstart applies `--catalogue` when creating the database. To start a fresh test world alongside an existing service, pass a separate `--dir` and a free loopback `--port`. Pass that same `--dir` to `make universe-stop` via `ARGS`.
 
 ### Health, Readiness & Operational Metrics
 - `GET /health` -> HTTP `200` liveness without world/account leaks.

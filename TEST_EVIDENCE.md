@@ -2204,3 +2204,9 @@ Branch `antigravity/track-j-spatial-creator-phase-c` (extending merged `ADR-170`
 ## Living Sol Adventures A0–A1 · Ceres first hour
 
 The [A0/A1 sprint report](docs/persistent/LIVING_SOL_A0_A1.md) records baseline `42d1a430bca08e622050a0ba66f7f30e7da39261`, the paired seed-2026 freight and passenger traces, checkout-safe reproduction, real SQLite rejoin, measured costs and handoff. The first outbound hard latches occurred at 179 and 168 simulation minutes. Headless mobile, desktop Chrome and emulated Chrome touch are separate from physical Android and human timing. Manual/crew timing remains unverified.
+
+## Living Sol Adventures A2 and checkpoint follow-up
+
+- **Launcher and save lock.** [PR #157](https://github.com/flaxos/spaceship-sim-v3/pull/157) remembers the configured PU endpoint and handles a held save lock safely. Use the [game quickstart](README.md#persistent-universe--built-in-creation-suite) to reconnect to an existing server.
+- **Automated A2 sustained load and native rendering.** [PR #158](https://github.com/flaxos/spaceship-sim-v3/pull/158) passed the automated gate on a disposable Sol world with 105 NPCs, two authenticated owners and 4× shared time over 12 wall minutes, including 10 minutes under load. In the paired at-berth native sample, Bridge p99 fell from 91.9 to 42.4 ms. Orbital still showed intermittent hitches. See [commands, measurements and remaining device and human acceptance](docs/persistent/LIVING_SOL_A2_RATIONS_WATCH.md#sustained-live-performance-and-native-frames).
+- **Checkpoint storage.** [PR #159](https://github.com/flaxos/spaceship-sim-v3/pull/159) reused canonical encodings during checkpoint saves. [Merged-main CI run 52752199068](https://github.com/flaxos/spaceship-sim-v3/actions/runs/52752199068) passed on `792b30f48a2b60e0da21b57ec1214a3797866e6a` with 169 tests run and 8 skipped. The 120 ms CI median budget passed. The 80 ms local median target remains open.

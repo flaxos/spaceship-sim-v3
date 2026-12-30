@@ -1,8 +1,8 @@
 # Spaceship Sim V3 · Delivery Roadmap (Now / Next / Horizon)
 
-**Now · [Persistent Universe](#persistent-universe) (`PU-00..PU-46` Track A Complete through `ADR-134`), [Built-In Creation Suite](#built-in-creation-suite-modding--director-tools-approved-post-pu-runway-cs-01cs-08) (`CS-01..CS-12` Track B Complete through `ADR-138`), Track C Dual-VKB/Combat/Salvage/Co-op Polish (`CB-01..CB-04` Complete through `ADR-142`), Track D Native Godot Parity (`PU-47..PU-51` Complete through `ADR-148`, `208e0bf`), **Tracks E–H Complete (`UAT-01..UAT-03`, `H-01..H-04`, `F-01..F-04`, `G-01..G-03` through `ADR-162`)**, **Living Sol Civilian Expansion Phases 1–6 Complete (`ADR-163..ADR-168`)**, [Flight Dynamics & Navigation Audit Remediation](#flight-dynamics-burn-envelopes--navigation-clarity) (all P0–P2 `F1.1`–`F4.3` resolved & merged through `PRs #53–#57` @ `8b6eb59`, `ADR-097`), [Living Sol & Native Creator Parity](#living-sol-freight-careers-and-native-creation-suite) (`LS-01..LS-04` all 4 phases complete & live), `FB-01` Hard Flip & Burn (`ADR-108`), and Cross-Track Stabilization & Full Verification (`ADR-143`, `33fe4dd`, tag `v1.0.0-abc-milestone`)** — all planned automated engineering tracks across Tracks A–H and Living Sol Phases 1–6 are implemented and verified on clean commits (with Sol `catalogue_hash: 9c514fb7...` unchanged and Android ARM64 Companion APK `1.1.0-vc4` desktop-verified). Ongoing Human UAT sign-off, AVD/physical Android handset & Dual-VKB hardware checks, real wall-clock 7-day endurance, and independent Astra sign-off remain separate open gates in [TEST_EVIDENCE.md](TEST_EVIDENCE.md). Earlier [Ceres review items](#before-pu-08) were resolved in PR #37.
+**Now · Living Sol Adventures A3 is next.** A0/A1 have merged Ceres freight and passenger evidence. A2 has passed its automated acceptance gate. Follow the [A0–A9 sprint status and A3 handoff](docs/persistent/LIVING_SOL_ADVENTURES_ROADMAP.md#current-sprint-status) for remaining checks and dependencies. The [documentation index](docs/README.md) maps current guides and historical records.
 
-**Next design runway** · [Living Sol, freight careers and native Creation Suite](#living-sol-freight-careers-and-native-creation-suite): bridge readability first, a freight economy with real regional dependencies, a staged moon catalogue and orbital-motion rollout, then native Godot authoring parity after the web suite stabilises.
+**Delivered baseline · [Persistent Universe](#persistent-universe) (`PU-00..PU-46` Track A Complete through `ADR-134`), [Built-In Creation Suite](#built-in-creation-suite-modding--director-tools-approved-post-pu-runway--cs-01cs-08) (`CS-01..CS-12` Track B Complete through `ADR-138`), Track C Dual-VKB/Combat/Salvage/Co-op Polish (`CB-01..CB-04` Complete through `ADR-142`), Track D Native Godot Parity (`PU-47..PU-51` Complete through `ADR-148`, `208e0bf`), **Tracks E–H Complete (`UAT-01..UAT-03`, `H-01..H-04`, `F-01..F-04`, `G-01..G-03` through `ADR-162`)**, **Living Sol Civilian Expansion Phases 1–6 Complete (`ADR-163..ADR-168`)**, [Flight Dynamics & Navigation Audit Remediation](#flight-dynamics-burn-envelopes--navigation-clarity) (all P0–P2 `F1.1`–`F4.3` resolved & merged through `PRs #53–#57` @ `8b6eb59`, `ADR-097`), [Living Sol & Native Creator Parity](#living-sol-freight-careers-and-native-creation-suite) (`LS-01..LS-04` all 4 phases complete & live), `FB-01` Hard Flip & Burn (`ADR-108`), and Cross-Track Stabilization & Full Verification (`ADR-143`, `33fe4dd`, tag `v1.0.0-abc-milestone`)** — all planned automated engineering tracks across Tracks A–H and Living Sol Phases 1–6 are implemented and verified on clean commits (with Sol `catalogue_hash: 9c514fb7...` unchanged and Android ARM64 Companion APK `1.1.0-vc4` desktop-verified). Ongoing Human UAT sign-off, AVD/physical Android handset & Dual-VKB hardware checks, real wall-clock 7-day endurance, and independent Astra sign-off remain separate open gates in [TEST_EVIDENCE.md](TEST_EVIDENCE.md). Earlier [Ceres review items](#before-pu-08) were resolved in PR #37.
 
 **CIC baseline** · Phase 20 through Sprint 90 merged in [PR #25](https://github.com/flaxos/spaceship-sim-v3/pull/25) at `f334f4a`. The sprint table and [evidence ledger](TEST_EVIDENCE.md) track the earlier work.
 
@@ -150,7 +150,7 @@ The Ceres flight is an integration checkpoint. Completion requires the [full car
 
 **Review baseline** · All 25 selected Python checks passed on `f058e4b`. [Separate Ceres probes](TEST_EVIDENCE.md#ceres-review-before-pu-08) reproduced failures in six areas. Independent source review supported those findings. Native, browser, human and hardware checks remain open for this pass.
 
-**P0/P1 remediation (PR #37 `3d83e92`, `antigravity/autopilot-hud-soak-polish`, `ed2ac3f` → `379d216`, 17–18 Dec 2026)** · Merged into `main`. All six P0/P1 failures (Autonomy, Encounters, Recovery, Clock, Helm, Docking) plus the preceding autopilot flip-burn / HUD scaling / soak harness polish are implemented and covered by [`tests/test_ceres_p0_p1_fixes.py`](tests/test_ceres_p0_p1_fixes.py) (`7/7`), [`tests/test_autopilot_flip_burn_and_hud.py`](tests/test_autopilot_flip_burn_and_hud.py) (`5/5`), the full Python suite (`373/373`), all `26/26` headless Godot suites, `36,000`-tick / `72h` PU / GPU soaks, and `6/6` smoke targets recorded in [the evidence ledger](TEST_EVIDENCE.md#pre-pu-08-ceres-p0p1-fixes-and-autopilot-hud-soak-polish). Physical Dual-VKB hardware and human solo/two-person playtesting remain `NOT RUN`.
+**P0/P1 remediation (PR #37 `3d83e92`, `antigravity/autopilot-hud-soak-polish`, `ed2ac3f` → `379d216`, 17–18 Dec 2026)** · Merged into `main`. All six P0/P1 failures (Autonomy, Encounters, Recovery, Clock, Helm, Docking) plus the preceding autopilot flip-burn / HUD scaling / soak harness polish are implemented and covered by [`tests/test_ceres_p0_p1_fixes.py`](tests/test_ceres_p0_p1_fixes.py) (`7/7`), [`tests/test_autopilot_flip_burn_and_hud.py`](tests/test_autopilot_flip_burn_and_hud.py) (`5/5`), the full Python suite (`373/373`), all `26/26` headless Godot suites, `36,000`-tick / `72h` PU / GPU soaks, and `6/6` smoke targets recorded in [the evidence ledger](TEST_EVIDENCE.md#pre-pu-08-ceres-p0p1-fixes-and-autopilot-hud--soak-polish-antigravityautopilot-hud-soak-polish-ed2ac3f--296384d-17-dec-2026). Physical Dual-VKB hardware and human solo/two-person playtesting remain `NOT RUN`.
 
 | Priority and area | Reproduced on Ceres | Proposed regression check |
 |---|---|---|
@@ -231,7 +231,7 @@ The Ceres flight is an integration checkpoint. Completion requires the [full car
 
 ### Living Sol, freight careers and native Creation Suite
 
-**Roadmap scope · planned, not implemented.** Deepen the current Persistent Universe rather than replacing its physics, physical trade, NPC logistics or existing creator tools. The [design brief](docs/persistent/LIVING_SOL_AND_CREATOR_PARITY.md) defines regional dependencies, pricing and playtest gates. This does not reorder CS-03 through CS-08.
+**Delivered workstream · LS-01 through LS-04.** The [original design brief](docs/persistent/LIVING_SOL_AND_CREATOR_PARITY.md) records the regional dependencies, pricing and playtest goals. Continue from the [Living Sol Adventures sprint status](docs/persistent/LIVING_SOL_ADVENTURES_ROADMAP.md#current-sprint-status).
 
 | Order | Workstream | Player-facing finish line |
 |---|---|---|
@@ -293,8 +293,8 @@ The Ceres High Depot cargo-gantry project ties a lasting station service improve
 
 ### Explicitly Kept Out of Scope (Unless Separately Promoted)
 
-- **Planet/moon axial spin & daylight illumination cycles** (`LS-03` · `ADR-106`, [DECISIONS.md](DECISIONS.md#L301)).
-- **Creation Suite minor UI-interaction parity items** listed in [CREATOR_PARITY_MATRIX.md](docs/persistent/CREATOR_PARITY_MATRIX.md#L9-L16) (mouse drag-reposition on native Godot 2D Mission/Star System canvases, per-field sliders vs JSON forms on sub-tabs, and live Godot Proving Grounds sparklines).
+- **Planet/moon axial spin & daylight illumination cycles** (`LS-03` · `ADR-106`, [DECISIONS.md](DECISIONS.md#adr-106)).
+- **Creation Suite minor UI-interaction parity items** listed in [CREATOR_PARITY_MATRIX.md](docs/persistent/CREATOR_PARITY_MATRIX.md#per-tool-parity-matrix-cs-01--cs-08) (mouse drag-reposition on native Godot 2D Mission/Star System canvases, per-field sliders vs JSON forms on sub-tabs, and live Godot Proving Grounds sparklines).
 
 ## 3. Anti-regression invariants (closing V2 failure classes permanently)
 
@@ -320,9 +320,11 @@ Every sprint inherits these non-negotiable gates from `GDD.md` ("What V2 taught 
   - `Antigravity`: bounded cockpit, HUD, tool/smoke, or test slices matching agreed contracts and acceptance evidence.
   - `Flax`: flight-feel sign-off, threshold decisions, hardware testing, and milestone priority shifts.
 
-## 5. Living document map
+## 5. Legacy sprint and design references
 
-- **Persistent Universe** · [GDD extension](GDD.md#persistent-universe-and-careers) · [Approved programme](docs/persistent/PERSISTENT_UNIVERSE_PROGRAMME.md) · [PU-1.0 design and test matrix](docs/persistent/PERSISTENT_UNIVERSE_TDD.md) · [Proposed schema, unapplied](docs/persistent/persistent_schema.proposed.sql) · [Implementation handoff](docs/persistent/IMPLEMENTATION_HANDOFF.md) · [Flight Dynamics & Navigation Audit (`3692872`)](docs/FLIGHT_AUDIT_3692872.md)
+See the [documentation index](docs/README.md) for the current reading order. The numbered sprint briefs below preserve the original plans.
+
+- **Persistent Universe** · [GDD extension](GDD.md#persistent-universe-and-careers) · [Approved programme](docs/persistent/PERSISTENT_UNIVERSE_PROGRAMME.md) · [PU-1.0 design and test matrix](docs/persistent/PERSISTENT_UNIVERSE_TDD.md) · [Proposed schema, unapplied](docs/persistent/persistent_schema.proposed.sql) · [Original PU-00–PU-02 handoff](docs/persistent/IMPLEMENTATION_HANDOFF.md) · [Flight Dynamics & Navigation Audit (`3692872`)](docs/FLIGHT_AUDIT_3692872.md)
 
 - Vision & north star: [GDD.md](GDD.md)
 - Quickstart & UAT guide: [README.md](README.md)

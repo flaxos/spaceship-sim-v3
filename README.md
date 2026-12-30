@@ -1,10 +1,12 @@
 # Spaceship Sim V3
 
-Fly one ship to a stationary beacon using a keyboard and an original Godot helm. Python owns motion, pilot authority, thrust and the flight clock. Godot sends input and draws the view from snapshots.
+Fly a hard-sci-fi ship in 3D, take a bridge seat with friends, or build a persistent career in Sol. Python owns the simulation and pilot authority. Godot, the web cockpit and ShipOS send intents and display server state.
+
+[Documentation index](docs/README.md) · [Current Living Sol sprint status and A3 handoff](docs/persistent/LIVING_SOL_ADVENTURES_ROADMAP.md#current-sprint-status)
 
 ## Play the game (Main Menu & Mission Select)
 
-From this folder with Python 3.12, Godot 4.4 and Make available, start the game cleanly into the live 3D **Main Menu & Mission Select**:
+From this folder with Python 3.12, Godot 4.4.1 and Make available, start the game cleanly into the live 3D **Main Menu & Mission Select**:
 
 ```sh
 make play
@@ -25,7 +27,7 @@ The CLI launcher opens a private loopback server on an OS-assigned port and star
 
 ## First approach
 
-The amber diamond marks the beacon. The reticle marks your nose. The cyan velocity marker shows how the ship is actually moving relative to the beacon. A marker at the window edge points toward an off-screen direction. Signed closing speed becomes positive as range falls. Finish within **25 m**, moving below **0.5 m/s** for **3 s**. These are provisional playtest thresholds.
+Run `make cockpit ARGS="--scenario flight_lab_01"` to start this exercise. The amber diamond marks the beacon. The reticle marks your nose. The cyan velocity marker shows how the ship is actually moving relative to the beacon. A marker at the window edge points toward an off-screen direction. Signed closing speed becomes positive as range falls. Finish within **25 m**, moving below **0.5 m/s** for **3 s**. These are provisional playtest thresholds.
 
 1. Take about 15 seconds to find the beacon and controls. Hold **A** for 5 s, coast for 5 s, then hold **D** for 5 s. This moves the ship about 5 m left and cancels the lateral drift.
 2. Press **1** for full drive. At roughly **30 m/s** (30 s), press **0**. The ship continues toward the beacon.
@@ -83,7 +85,7 @@ When `--web-gateway` is enabled (loopback `127.0.0.1:8765` by default; pass `--w
 Start a local Sol Persistent Universe (`PU-00..PU-51` + Track G `F-01..F-04`: 5-beat career opener, cockpit radio chatter & payoff cards, running-cold stealth/faction heat/port amnesty, and 6 faction story arcs with persisted unlocks; `3`-ship starter fleet, Wire `v=4` `/ws/v2/stream`, `/universe` Web cockpit, and 3-context native Godot shell) or open the zero-build `/creator` Creation Suite (`CS-01` Shipyard Studio, `CS-02` Visual Mission Editor, `CS-03` Story & Campaign Graph Editor, `CS-04` Boss-Mode Live Director, `CS-05` Attribute, AI & Economy Data Studio, `CS-06` Star System & Celestial Catalogue Builder, `CS-07` 3D Kitbash, Hardpoint Socket Gizmos & Audio/VFX Tweaker, and `CS-08` Proving Grounds, Replay Director & `.ssv3pack` Mod Manager):
 
 ```sh
-make universe          # Quickstart persistent Sol server + /universe web client
+make universe ARGS="--catalogue sol"  # Quickstart Sol when creating a fresh save
 make universe-stop     # Graceful checkpoint & stop
 make universe-spawn    # Spawn additional player ship or upgrade legacy DBs (--ensure-starter-fleet)
 make universe-wipe     # Admin pre-wipe backup & clean reset
@@ -92,6 +94,8 @@ make android-apk       # Build & verify signed Android ARM64 PU Companion APK (b
 python3 -m flight_lab.creation_cli duel --alpha bastion_gunship --beta corvette_escort --seeds 16
 python3 -m flight_lab.creation_cli pack --pack-id my_mod_01 --version 1.0.0
 ```
+
+Quickstart reuses the save in its state directory. See the [operations runbook](docs/persistent/PU_OPERATIONS_RUNBOOK.md#3-running-stopping--monitoring-the-server) to choose a separate directory and port for a fresh world.
 
 To join an existing service from `./play.sh`, open **Persistent Universe**, enter its **Server URL** (including the port) and matching **Account Token**, then click **Connect Persistent Universe**. The menu restores the connection next time. **Start & Enter Local Ceres Universe** is available at the default loopback endpoint. If quickstart reports a held save lock, use the running service's URL to connect.
 
@@ -103,7 +107,7 @@ For each sideload update, increment `version/code` and change `version/name` in 
 
 See [PU_OPERATIONS_RUNBOOK.md](docs/persistent/PU_OPERATIONS_RUNBOOK.md), [FLEET_ROLES_AND_SHIP_CLASSES.md](docs/FLEET_ROLES_AND_SHIP_CLASSES.md), [TRACK_F_HARDENING_AUDIT.md](docs/TRACK_F_HARDENING_AUDIT.md), [FLIGHT_AUDIT_3692872.md](docs/FLIGHT_AUDIT_3692872.md), [openapi_v2.json](docs/openapi_v2.json), and [asyncapi_v2.json](docs/asyncapi_v2.json) for operations, the 16-hull fleet taxonomy & mapped systems (`ADR-169`), opt-in `--public-hardening` / `create-invite` / `backup-rotate` / `upgrade-check`, flight-dynamics invariants (`ADR-097`), and Wire `v=4` / REST `v2` schemas.
 
-## Verification & release hardening (`v1.0.0` + GitHub Actions CI)
+## Verification and release hardening
 
 ```sh
 make flight-test
@@ -124,7 +128,7 @@ python3 -m flight_lab.replay --summary build/pilot/server.jsonl
 godot --headless --path cockpit --script res://tests/test_cockpit.gd
 ```
 
-Human & Dual-VKB acceptance steps are documented in [UAT_PLAYBOOK.md](UAT_PLAYBOOK.md). GitHub Actions CI (`.github/workflows/ci.yml`) runs `lint_lore_copy`, strict 50-scenario audits, and stdlib Python suites on every PR. Use the **Click-to-Pin feedback overlay** (`Alt+F12` / `Ctrl+Shift+F` / `BUG / PIN`) and **Guided UAT Checklist drawer** (`Alt+F11` / `--uat` / `?uat=1` / `UAT` button) during playtests, inspect filed pins via `make uat-inbox`, and check player-facing copy against [docs/LORE_AND_COPY_GUIDE.md](docs/LORE_AND_COPY_GUIDE.md) with `make copy-lint`.
+Human & Dual-VKB acceptance steps are documented in [UAT_PLAYBOOK.md](UAT_PLAYBOOK.md). [GitHub Actions CI](.github/workflows/ci.yml) runs `lint_lore_copy`, strict 50-scenario audits, and stdlib Python suites on every PR. Use the **Click-to-Pin feedback overlay** (`Alt+F12` / `Ctrl+Shift+F` / `BUG / PIN`) and **Guided UAT Checklist drawer** (`Alt+F11` / `--uat` / `?uat=1` / `UAT` button) during playtests, inspect filed pins via `make uat-inbox`, and check player-facing copy against [docs/LORE_AND_COPY_GUIDE.md](docs/LORE_AND_COPY_GUIDE.md) with `make copy-lint`.
 
 The Python suite exercises analytic motion, systems conservation, assist takeover, `ORBIT_HOLD` circularization & gravity surface impact safety, Hill orbital rendezvous/docking (`g_rel` in `GOTO_TARGET`/`DOCK_ALIGN`), planetoid solid-body LOS occlusion (`gravity.py`, `sensors.py`, `ai.py`), gravity-curved railgun projectiles + tidal lead solver, deterministic NPC tactical AI (`raider_expanse` / `escort_friendly`), active decoy CM sensor spoofing, symmetric ship/NPC forward-ejected guided torpedoes with CM/PD counterplay, underway Engineering `field_patch` (`0.75` cap & checkpoint parity), Expanse high-G `crew_stress` / `g_loc_active` hysteresis & `0.25` drive cap, opt-in same-faction `fleet_order` wingman autonomy & human claim yield, opt-in lazy-imported `google-antigravity` SDK `nl_bridge` structured drafts + external TCP `Engineering`/`Ops` AI crewmate sidecar (`agy_bridge.py`, `tools/agy_crew_agent.py`, `test_agy_sdk_bridge.py`), `gravity_bound` Keplerian stations, docking, sensors, Command Policy, Engineering Standby, ShipOS chat/phrase confirmation, Expanse RCS flip-and-burn, fixed-forward (0° gimbal) `6000 m/s` ballistic railgun lead & LOS angular-rate tracking, declarative hull capability checks, symplectic Velocity Verlet gravity, Belt Sector contracts/cruise/checkpoints, multi-ship Fog-of-War isolation, symmetric ship-to-ship tow tethers, continuous mid-burn checkpoints, Horizon Wire `v=3` lossless keyframe/delta streaming, non-blocking async local-LLM `nl_bridge` translation, and wire framing. `flight-smoke` covers Sprint 1, Sprint 2 (`flight_lab_02`), and Sprint 4 (`tutorial_01` + HUD-out ShipOS drill) with 30/120 FPS replay parity; `crew-smoke` runs two live Godot clients (`helm` + `engineering`) on `last_berth_01`; `scenario-smoke` verifies `rescue_01` and three-seat `encounter_01` via `flight_lab.host`; `expanse-smoke` verifies rigid RCS inertia, radiator thermal stealth, countermeasures, subsystem mission-kills, and `orbital_skirmish_01` (`ORBIT_HOLD`, `[O]` `BODY_ORBIT`, `[Tab]`, maneuvering Expanse AI, decoy CM sensor spoofing, escort PD, 30/120 FPS parity); `bridge-smoke` verifies enclosed 3D `SubViewport` console monitors (`CONSOLE_LOOK`), 3D `Ops` holomap zoom, standby policies & human claim yield, crew chat/phrase confirmation, Expanse `FLIP_RETROGRADE`, and zero-gimbal fixed-forward railgun engagement with 30/120 FPS parity; `sector-smoke` verifies three-seat `sector_01`, declarative hulls, Velocity Verlet gravity, `4x` safe cruise skip with alert/input drop, berth services, contracts, checkpoints, and 30/120 FPS parity; `fleet-smoke` verifies both two-ship `skirmish_pvp_01` (`rocinante` + `--ship opfor_corvette`) and two-ship cooperative `fleet_coop_01` (`vanguard` + `--ship mule_tug`) over Wire `v=3` keyframe/delta streaming (`--wire-v3`), Fog-of-War isolation, wire compression ratios, and 30/120 FPS parity (`test_cockpit.gd` additionally verifies `[O]` orbital HUD prediction frames, ballistic lead pipper, `OpsPanel` target lock preservation / `TRP` ammo / `[OCCLUDED]` / sector actions / wingman order controls, `EngineeringPanel` berth services & `field_patch` countdowns, `ShipOSPanel` unread alert counters & draft advisor badge `[ANTIGRAVITY_SDK]`, `OpsMap3D` target highlight & clamping, HUD alerts/subsystem pills/altitude cautions/G-LOC vignette/`BRK` flip margin, hull-specific 3D silhouettes, planetoid/SOI visuals, 6-DOF RCS plumes, transient 3D weapon/PD beam flash, 3D tow cable, oriented berth collar, and CM flare spheres). Graphical mode needs a local display. Each smoke invocation writes a new directory under `build/` with server, cockpit, timing and replay evidence. To record a pilot session, create a fresh directory and run:
 
