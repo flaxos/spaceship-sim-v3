@@ -5610,12 +5610,15 @@ function renderBridgeControls() {
   }
 }
 
+function webShipSession() {
+  return `${latestUniverse?.principal?.account_id || "captain"}:web`;
+}
+
 async function sendShipCommand(command, { preferWs = true } = {}) {
   if (!activeShipId) {
     return { status: 0, data: { status: "denied", reason: "no_active_ship" } };
   }
-  const acct = latestUniverse?.principal?.account_id || "captain";
-  const sess = `${acct}:web`;
+  const sess = webShipSession();
   const cmdId = `web-${command.type || "cmd"}-${Date.now()}-${Math.floor(Math.random() * 1e5)}`;
   if (preferWs && wsLive && wsConn && wsConn.readyState === WebSocket.OPEN) {
     try {
@@ -6948,7 +6951,7 @@ async function runShipRendezvous(targetId, { advance = true } = {}) {
   setStatusMsg(`Engaging orbital rendezvous to ${targetId}…`);
   const res = await api(`/api/v2/ships/${activeShipId}/rendezvous`, {
     method: "POST",
-    body: { target_id: String(targetId), auto_undock: true, advance: Boolean(advance) },
+    body: { target_id: String(targetId), auto_undock: true, advance: Boolean(advance), session: webShipSession() },
   });
   if (res.status === 200 && res.data?.ok) {
     const adv = res.data.advance_result || {};

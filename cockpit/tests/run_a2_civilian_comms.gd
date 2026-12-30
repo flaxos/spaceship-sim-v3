@@ -27,7 +27,7 @@ func _button_by_text(parent: Node, label: String) -> Button:
 	return null
 
 
-func _run() -> void:
+func _join_persistent_universe() -> Node:
 	var helm := HelmScene.instantiate()
 	root.add_child(helm)
 	await process_frame
@@ -40,25 +40,33 @@ func _run() -> void:
 	var connect_button := _button_by_text(menu, "CONNECT PERSISTENT UNIVERSE")
 	if connect_button == null or not connect_button.is_visible_in_tree():
 		push_error("Persistent Universe Main Menu button is unavailable")
-		quit(1)
-		return
+		return null
 	connect_button.pressed.emit()
 	if not await _wait_for(func() -> bool: return helm._pu_client.active and not helm._buffer.latest.is_empty()):
 		push_error("Persistent Universe bridge failed to connect")
+		return null
+	return helm
+
+
+func _press_key(code: Key) -> void:
+	for pressed in [true, false]:
+		var event := InputEventKey.new()
+		event.keycode = code
+		event.pressed = pressed
+		Input.parse_input_event(event)
+
+
+func _run() -> void:
+	var helm := await _join_persistent_universe()
+	if helm == null:
 		quit(1)
 		return
-	var f1 := InputEventKey.new()
-	f1.keycode = KEY_F1
-	f1.pressed = true
-	Input.parse_input_event(f1)
+	_press_key(KEY_F1)
 	if not await _wait_for(func() -> bool: return helm._pu_context == "BRIDGE"):
 		push_error("Native F1 failed to open the 3D bridge from Orbital View")
 		quit(1)
 		return
-	var f2 := InputEventKey.new()
-	f2.keycode = KEY_F2
-	f2.pressed = true
-	Input.parse_input_event(f2)
+	_press_key(KEY_F2)
 	var comms = helm._comms
 	var hail_id := OS.get_environment("PU_TEST_HAIL")
 	var choice := OS.get_environment("PU_TEST_CHOICE")
