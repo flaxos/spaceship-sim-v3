@@ -10,7 +10,7 @@ The [GDD](../../GDD.md) sets the product direction. The numbered sections preser
 | [A0](#a0--experience-baseline-current-state-reconciliation-and-design-contracts) | Baseline recorded | Fresh Ceres freight and passenger traces with an isolated starting save and repeatable harness. [A0/A1 report](LIVING_SOL_A0_A1.md) |
 | [A1](#a1--first-hour-career-progression-and-meaningful-decisions) | Starter career slice merged | Guided freight and passenger voyages with custody, settlement and SQLite rejoin. [PR #147](https://github.com/flaxos/spaceship-sim-v3/pull/147) |
 | [A2](#a2--context-aware-encounter-orchestration) | Automated gate passed | Civilian encounter catalogue, schedule, outcomes, survey, rescue and repeat yard with live two-owner and native-render evidence. [A2 report](LIVING_SOL_A2_RATIONS_WATCH.md) |
-| [A3](#a3--authored-journeys-and-systemic-aftermath) | In progress | [The Last Shift](LIVING_SOL_A3_LAST_SHIFT.md) is the first authored journey. The Quiet Lantern and Bread and Water remain in scope. [Kickoff checklist](#a3-kickoff-checklist) |
+| [A3](#a3--authored-journeys-and-systemic-aftermath) | In progress | [The Last Shift](LIVING_SOL_A3_LAST_SHIFT.md) and [The Quiet Lantern](LIVING_SOL_A3_QUIET_LANTERN.md) are playable. Bread and Water and the twelve-template gate remain open. [Kickoff checklist](#a3-kickoff-checklist) |
 | [A4](#a4--voyage-life-crew-return-brief-and-interruption-handling) | Planned | Depends on A2 and integrates A3. |
 | [A5](#a5--busier-distinctive-sol) | Planned | Depends on A3 and A4. |
 | [A6](#a6--career-balancing-economies-of-attention-and-replayability) | Planned | Depends on A1–A5. |
@@ -24,7 +24,7 @@ The [GDD](../../GDD.md) sets the product direction. The numbered sections preser
 
 1. Start with **The Last Shift** at Ceres. Write its beat graph and role variants using existing freight, rescue, hails, receipts and dockyard services. Map the normal delivery, player assistance and relay branches, including decline, expiry, partial completion and reconnect.
 2. Use one disposable Sol save and ordinary player entry points to prove the whole chain before expanding. Verify real movement, cargo and service changes, exactly-once rewards and a later arrival at the changed port. Record the commit, seed, entry point and observed results.
-3. Extend the same data-driven journal and authoring validation to **The Quiet Lantern** and **Bread and Water**. Keep the three-chain, twelve-template exit criteria in [A3 delivery scope](#a3--authored-journeys-and-systemic-aftermath). Record browser, native, physical and human evidence separately as each is collected.
+3. [The Quiet Lantern](LIVING_SOL_A3_QUIET_LANTERN.md) extends the same journal and validation to Ceres-to-Tycho science and freight. Continue with **Bread and Water** and reach twelve current encounter templates. Keep the remaining [A3 exit checks](#a3--authored-journeys-and-systemic-aftermath) open and record browser, native, physical and human evidence separately.
 
 ## 1. The experience we are building
 

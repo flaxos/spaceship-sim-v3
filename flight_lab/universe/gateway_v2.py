@@ -2414,7 +2414,7 @@ class PersistentApiGateway:
                 if fn_fg is None:
                     await self._send_json(writer, 404, {"ok": False, "error": "fleet_ops_unavailable"})
                     return
-                res_fg = fn_fg(ship_id)
+                res_fg = fn_fg(ship_id, account_id=principal.account_id)
                 await self._send_json(writer, 200 if res_fg.get("ok") else int(res_fg.get("http_status", 400)), res_fg)
                 return
             if method == "POST" and sub == ["fleet-ops", "action"]:

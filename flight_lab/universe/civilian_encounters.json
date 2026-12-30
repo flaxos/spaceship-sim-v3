@@ -478,6 +478,189 @@
           ]
         }
       }
+    },
+    {
+      "id": "belt_quiet_lantern",
+      "version": 1,
+      "title": "The Quiet Lantern",
+      "senders": [
+        "Sera Nwosu · Tycho Union"
+      ],
+      "region_weights": {
+        "belt": 1,
+        "ceres": 1
+      },
+      "cooldown_s": 86400,
+      "once_per_account": true,
+      "manual_start": true,
+      "entry": "recovery",
+      "beats": {
+        "recovery": {
+          "kind": "LANTERN_RECOVERY",
+          "mode": "berth",
+          "station": "ceres_low_depot",
+          "evidence": "journey_dispatch",
+          "window_s": 900,
+          "reason": "The Quiet Lantern was evacuated. Its recorder is still in the wreck.",
+          "task": "Answer Sera in Comms. Recovery uses the local Sector Events board.",
+          "text": "Sera Nwosu, Tycho Union. Lantern’s crew got out. Their recorder is still flashing outside Low. We service her beacon at Hygiea. I need to know what she was hearing before the crew cut power.",
+          "expiry": "Low Depot kept the wreck on the public watch.",
+          "choices": [
+            {
+              "id": "recover",
+              "label": "Take the recorder call",
+              "next": "recorder",
+              "follow_up_s": 5184000,
+              "outcome": "Use FLY TO SITE in Sector Events. Recover the recorder in Salvage, then dock and decode it in Comms."
+            },
+            {
+              "id": "decline",
+              "label": "Leave the wreck on the public watch",
+              "terminal": "declined",
+              "outcome": "Low Depot still has the public call. Resume the journal when you can help."
+            }
+          ]
+        },
+        "recorder": {
+          "kind": "LANTERN_RECORDER",
+          "mode": "berth",
+          "station": "ceres_low_depot",
+          "evidence": "journey_recorder",
+          "window_s": 900,
+          "reason": "The recovered data identifies a repeating beacon echo and a broken handling cradle.",
+          "task": "Fly to Quiet Lantern, salvage the recorder and decode it while docked. Return to Low Depot for Sera’s call.",
+          "text": "Lantern heard a double echo from the Hygiea test buoy. A lab ship can sample it. Her crew also reported a cracked handling cradle at Tycho. If you have 180 kg free, there’s a replacement here at Low. I can open either docket.",
+          "expiry": "Sera filed the decoded recorder. Both dockets can be discussed on return.",
+          "choices": [
+            {
+              "id": "survey",
+              "label": "Open the survey docket (tier-1 lab)",
+              "next": "survey_terms",
+              "follow_up_s": 5184000,
+              "outcome": "Accept Lantern Beacon Echo in Science and plot for Tycho-Hygiea.",
+              "action": "open_survey"
+            },
+            {
+              "id": "parts",
+              "label": "Open the 180 kg freight docket",
+              "next": "parts_terms",
+              "follow_up_s": 5184000,
+              "outcome": "Accept the Lantern handling cradle in Freight. Load at Low and settle delivery at Tycho-Hygiea.",
+              "action": "open_parts"
+            },
+            {
+              "id": "decline",
+              "label": "Keep the report on file",
+              "terminal": "declined",
+              "outcome": "The recorder stays on file. Resume at Low Depot to choose a docket."
+            }
+          ]
+        },
+        "survey_terms": {
+          "kind": "LANTERN_SURVEY_TERMS",
+          "mode": "berth",
+          "station": "hygiea_shipyard",
+          "evidence": "journey_survey",
+          "window_s": 900,
+          "reason": "The Union has accepted the beacon evidence. It wants written terms for using it in the pump test.",
+          "task": "Fly to Hygiea, collect at the beacon echo and settle the survey. Answer Sera while docked at the shipyard.",
+          "text": "The echo repeats under load. We can retune the fuel pumps with your readings and sixty kilos of shop parts. The Union wants permission to share the calibration table with every berth. The receiver logs stay with your ship.",
+          "expiry": "Tycho kept the survey receipt. The pump release can wait for a new agreement.",
+          "choices": [
+            {
+              "id": "release",
+              "label": "Share the calibration table with the berths",
+              "next": "survey_return",
+              "follow_up_s": 5184000,
+              "outcome": "The Union accepted the calibration terms. Check the pump test in Station Services, then return to this berth.",
+              "action": "release_survey"
+            },
+            {
+              "id": "decline",
+              "label": "Hold the calibration table",
+              "terminal": "declined",
+              "outcome": "The survey payout stands. Tycho will wait to run the new governors. Resume when ready."
+            }
+          ]
+        },
+        "parts_terms": {
+          "kind": "LANTERN_PARTS_TERMS",
+          "mode": "berth",
+          "station": "hygiea_shipyard",
+          "evidence": "journey_parts",
+          "window_s": 900,
+          "reason": "Tycho has custody of the replacement cradle and is waiting for the release agreement.",
+          "task": "Accept and load the Lantern cradle at Low Depot. Plot for Tycho-Hygiea and settle the entire kit. If the order expires, check Freight for a replacement order.",
+          "text": "The new cradle is bolted down. Union inspection will release it to all haulers, including independents, if our test results go on the shared receiving log. Do I have your assent to file the results under those terms?",
+          "expiry": "Tycho kept the cradle installed and isolated. Resume to settle its release.",
+          "choices": [
+            {
+              "id": "release",
+              "label": "File the test results for all haulers",
+              "next": "parts_return",
+              "follow_up_s": 5184000,
+              "outcome": "The Union accepted the handling terms. Check the cradle test in Station Services, then return to this berth.",
+              "action": "release_parts"
+            },
+            {
+              "id": "decline",
+              "label": "Hold the release for now",
+              "terminal": "declined",
+              "outcome": "The cargo receipt stands. The cradle stays isolated until you return to the agreement."
+            }
+          ]
+        },
+        "survey_return": {
+          "kind": "LANTERN_SURVEY_RETURN",
+          "mode": "berth",
+          "station": "hygiea_shipyard",
+          "evidence": "journey_revisit",
+          "window_s": 900,
+          "reason": "The calibrated pumps are online and Sera has seen your new latch.",
+          "task": "Wait for commissioning, cast off, and hard latch again at Tycho-Hygiea.",
+          "text": "Welcome back. Your berth is on the new pump curve. Same hose and stock, fifteen percent more flow. We’ve left your table in Station Services for the next watch.",
+          "expiry": "The pumps remain calibrated. Resume for the return readback.",
+          "choices": [
+            {
+              "id": "log",
+              "label": "Log the new pump rate",
+              "terminal": "completed",
+              "outcome": "Return logged. Tycho’s propellant transfer rate is 15% higher."
+            },
+            {
+              "id": "decline",
+              "label": "Leave the return readback open",
+              "terminal": "declined",
+              "outcome": "The calibration remains in service. Resume when you want to close the return log."
+            }
+          ]
+        },
+        "parts_return": {
+          "kind": "LANTERN_PARTS_RETURN",
+          "mode": "berth",
+          "station": "hygiea_shipyard",
+          "evidence": "journey_revisit",
+          "window_s": 900,
+          "reason": "The released cradle is online and Sera has seen your new latch.",
+          "task": "Wait for commissioning, cast off, and hard latch again at Tycho-Hygiea.",
+          "text": "Back on our collar already. The new cradle carried its first load this watch. Receiving is moving twenty percent more cargo per second. Check the rate if you’re booking another lift.",
+          "expiry": "The cradle remains available. Resume for the return readback.",
+          "choices": [
+            {
+              "id": "log",
+              "label": "Log the new handling rate",
+              "terminal": "completed",
+              "outcome": "Return logged. Tycho’s cargo transfer rate is 20% higher."
+            },
+            {
+              "id": "decline",
+              "label": "Leave the return readback open",
+              "terminal": "declined",
+              "outcome": "The cradle remains in service. Resume when you want to close the return log."
+            }
+          ]
+        }
+      }
     }
   ]
 }

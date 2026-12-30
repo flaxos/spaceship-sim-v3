@@ -28,6 +28,8 @@ EVIDENCE_MODES = {
     "journey_dispatch": "berth",
     "journey_recorder": "berth",
     "journey_commissioned": "berth",
+    "journey_survey": "berth",
+    "journey_parts": "berth",
     "journey_revisit": "berth",
 }
 RECENT_WORK_NS = 3600 * NS_PER_SECOND
@@ -147,7 +149,7 @@ def _parse_beat(raw: dict, anchors: dict[str, set[str]], once: bool) -> Beat:
         if next_beat:
             if "terminal" in ch:
                 raise ValueError("A choice cannot finish the encounter and open another beat.")
-            follow_up_s = _int(ch.get("follow_up_s"), 60, 604800)
+            follow_up_s = _int(ch.get("follow_up_s"), 60, 60 * 86_400)
         else:
             if terminal not in ("completed", "partial", "declined") or "follow_up_s" in ch:
                 raise ValueError("A terminal choice needs a completed, partial or declined outcome.")
@@ -156,8 +158,8 @@ def _parse_beat(raw: dict, anchors: dict[str, set[str]], once: bool) -> Beat:
         if standing and (not once or evidence != "freight_delivered" or terminal != "completed"):
             raise ValueError("Standing requires a one-time completed delivery outcome.")
         action = _id(ch["action"]) if "action" in ch else ""
-        if action and (action != "relay_rescue" or evidence != "journey_dispatch" or not next_beat):
-            raise ValueError("The rescue relay requires a dispatch reply with a follow-up.")
+        if action and (not next_beat or action not in JOURNEY_ACTIONS.get(evidence, ())):
+            raise ValueError(f"Action {action} requires matching journey evidence and a follow-up.")
         choices.append(Choice(_id(ch["id"]), _text(ch["label"], 80), _text(ch["outcome"], 240),
                               terminal, next_beat, follow_up_s, standing, action))
     if len({ch.id for ch in choices}) != len(choices) or not any(ch.terminal == "declined" for ch in choices):
@@ -167,7 +169,20 @@ def _parse_beat(raw: dict, anchors: dict[str, set[str]], once: bool) -> Beat:
                 _text(raw["expiry"], 240), tuple(choices), _text(raw["task"], 300) if "task" in raw else "")
 
 
+JOURNEY_ACTIONS = {
+    "journey_dispatch": {"relay_rescue"},
+    "journey_recorder": {"open_survey", "open_parts"},
+    "journey_survey": {"release_survey"},
+    "journey_parts": {"release_parts"},
+}
+JOURNEY_EDGE_ACTIONS = {
+    ("journey_recorder", "journey_survey"): "open_survey",
+    ("journey_recorder", "journey_parts"): "open_parts",
+    ("journey_survey", "journey_revisit"): "release_survey",
+    ("journey_parts", "journey_revisit"): "release_parts",
+}
 JOURNEY_TRANSITIONS = {
+    *JOURNEY_EDGE_ACTIONS,
     ("journey_dispatch", "journey_recorder"),
     ("journey_recorder", "journey_commissioned"),
     ("journey_commissioned", "journey_revisit"),
@@ -185,11 +200,17 @@ def _validate_graph(entry: str, beats: dict[str, Beat], manual_start: bool) -> N
         beat = beats[beat_id]
         for ch in beat.choices:
             if not ch.next:
+                if manual_start and ch.terminal == "completed" and beat.evidence != "journey_revisit":
+                    raise ValueError("A journey can only complete after a revisit.")
                 continue
             candidate = beats.get(ch.next)
-            if manual_start:
-                if candidate and (beat.evidence, candidate.evidence) not in JOURNEY_TRANSITIONS:
+            if manual_start and candidate:
+                edge = (beat.evidence, candidate.evidence)
+                if edge not in JOURNEY_TRANSITIONS:
                     raise ValueError(f"Follow-up {ch.next} must advance the journey evidence.")
+                expected_action = JOURNEY_EDGE_ACTIONS.get(edge, "")
+                if ch.action != expected_action and ch.action != "relay_rescue":
+                    raise ValueError(f"Follow-up {ch.next} has an action that does not match its evidence.")
             elif candidate and (candidate.station != beat.station or candidate.contract_id != beat.contract_id
                               or (candidate.evidence != beat.evidence and
                                   (beat.evidence, candidate.evidence) != ("freight_loaded", "freight_delivered"))):

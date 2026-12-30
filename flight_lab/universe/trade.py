@@ -457,6 +457,8 @@ class StationProject:
     commissioning_note: str = ""
     outcome_note: str = ""
     dispatch_only: bool = False
+    freight_term_days: int = 14
+    requires_release: bool = False
 
     def all_materials_minor(self) -> tuple[tuple[str, int], ...]:
         items: list[tuple[str, int]] = [(self.commodity_id, int(self.quantity_minor))]
@@ -529,6 +531,41 @@ STATION_PROJECTS = (
         supply_note="The cryo yard needs volatiles and pump spares to install high-flow manifolds.",
         commissioning_note="Yard crews are pressure-testing the high-flow cryo manifolds (6 h commissioning).",
         outcome_note="Online. Propellant pumping doubled, local propellant quotes cut 10%, and a Ceres Cryo-Pump shuttle contract is open.",
+    ),
+    StationProject(
+        project_id="tycho_lantern_cradle",
+        title="Tycho Lantern Handling Cradle",
+        source_station_id="ceres_low_depot",
+        source_body_id="ceres",
+        station_id="hygiea_shipyard",
+        station_body_id="hygiea",
+        commodity_id="machine_parts_kg",
+        quantity_minor=180 * MINOR_PER_UNIT,
+        full_reward_minor=325_000,
+        cargo_rate_multiplier=1.20,
+        commissioning_duration_ns=1_800 * NS_PER_SECOND,
+        supply_note="Bring the replacement handling cradle from Ceres Low Depot.",
+        commissioning_note="The yard is testing the restored handling cradle.",
+        outcome_note="Lantern handling cradle released. Cargo transfers run 20% faster.",
+        dispatch_only=True,
+        freight_term_days=60,
+        requires_release=True,
+    ),
+    StationProject(
+        project_id="tycho_lantern_calibration",
+        title="Tycho Lantern Pump Calibration",
+        source_station_id="hygiea_shipyard",
+        source_body_id="hygiea",
+        station_id="hygiea_shipyard",
+        station_body_id="hygiea",
+        commodity_id="machine_parts_kg",
+        quantity_minor=60 * MINOR_PER_UNIT,
+        full_reward_minor=0,
+        refuel_rate_multiplier=1.15,
+        commissioning_duration_ns=1_800 * NS_PER_SECOND,
+        commissioning_note="The yard is testing the new pump governors against the Lantern survey.",
+        outcome_note="Lantern calibration released. Propellant transfer rates are 15% higher.",
+        dispatch_only=True,
     ),
     StationProject(
         project_id="hygiea_spares_foundry",
@@ -1237,7 +1274,7 @@ class PhysicalTradeEngine:
             title=f"{project.title} · Replacement Kit",
             source_station_id=project.source_station_id, dest_station_id=project.station_id,
             commodity_id=project.commodity_id, quantity_minor=quantity, reward_minor=project.full_reward_minor,
-            deadline_ns=epoch_ns + PROJECT_FREIGHT_TERM_NS, epoch_ns=epoch_ns,
+            deadline_ns=epoch_ns + project.freight_term_days * 86_400 * NS_PER_SECOND, epoch_ns=epoch_ns,
             source="YARD_DISPATCH", mission_kind="MAINTENANCE",
             pricing_breakdown={"station_project_id": project.project_id},
         )
@@ -1255,8 +1292,37 @@ class PhysicalTradeEngine:
             station_id=ctr.dest_station_id, commodity_id=ctr.commodity_id, quantity_minor=ctr.delivered_minor,
             epoch_ns=epoch_ns, reason=f"station_construction:{project_id}",
         )
-        state.update(status="COMMISSIONING", commissioning_work_ns=0, last_commissioning_ns=epoch_ns,
+        state.update(status="AWAITING_RELEASE" if project.requires_release else "COMMISSIONING",
+                     commissioning_work_ns=0, last_commissioning_ns=epoch_ns,
                      materials_consumed_minor={ctr.commodity_id: taken}, delivery_receipt_id=receipt_id)
+
+    def release_dispatch_project(self, project_id: str, source_ref: str, epoch_ns: int) -> bool:
+        """Release staged freight or commission a stock-funded local dispatch."""
+        project = self._station_projects.get(project_id)
+        if not project or not project.dispatch_only:
+            return False
+        state = self.station_project_states.get(project_id)
+        if state is None:
+            if project.source_station_id != project.station_id:
+                return False
+            materials = project.all_materials_minor()
+            if any(self.available_stock_minor(project.station_id, cid) < qty for cid, qty in materials):
+                return False
+            consumed = {
+                cid: self.consume_station_upkeep(
+                    station_id=project.station_id, commodity_id=cid, quantity_minor=qty,
+                    epoch_ns=epoch_ns, reason=f"station_construction:{project_id}",
+                )
+                for cid, qty in materials
+            }
+            state = {"materials_consumed_minor": consumed}
+            self.station_project_states[project_id] = state
+        elif state["status"] != "AWAITING_RELEASE":
+            return state["status"] in ("COMMISSIONING", "DEFERRED_COMMISSIONING", "COMMISSIONED")
+        state.update(status="COMMISSIONING", release_ref=source_ref,
+                     commissioning_work_ns=0, last_commissioning_ns=epoch_ns)
+        self._dirty_sql = True
+        return True
 
     def _advance_station_projects(self, epoch_ns: int) -> list[dict[str, Any]]:
         review_due = epoch_ns >= self._next_project_review_ns
@@ -1299,7 +1365,7 @@ class PhysicalTradeEngine:
                 continue
 
             if project.dispatch_only:
-                if review_due:
+                if review_due and pstate["status"] == "SUPPLYING":
                     self._offer_dispatch_project(project, pstate, epoch_ns)
                 continue
 
@@ -1451,7 +1517,7 @@ class PhysicalTradeEngine:
             materials_rows = []
             for cid_m, req_m in mats:
                 spec_m = self.commodity_specs[cid_m]
-                avail_m = min(req_m, self.available_stock_minor(sid, cid_m)) if done_ns is None and pstate.get("status") not in ("COMMISSIONING", "DEFERRED_COMMISSIONING") else req_m
+                avail_m = min(req_m, self.available_stock_minor(sid, cid_m)) if done_ns is None and pstate.get("status") not in ("COMMISSIONING", "DEFERRED_COMMISSIONING", "AWAITING_RELEASE") else req_m
                 if project.dispatch_only and pstate.get("status") == "SUPPLYING":
                     avail_m = 0
                 materials_rows.append({
@@ -1491,6 +1557,9 @@ class PhysicalTradeEngine:
                 else:
                     note = project.commissioning_note or f"Yard crews are installing {project.title}."
                     summary = f"Commissioning {comm_pct:.0f}% ({rem_h:.1f} h remaining). {note}"
+            elif pstate.get("status") == "AWAITING_RELEASE":
+                status = "AWAITING_RELEASE"
+                summary = "Replacement kit installed. The Tycho Union is waiting for the release agreement."
             else:
                 stalled, _ = self.station_has_survival_deficit(sid)
                 status = "DEFERRED" if stalled else "SUPPLYING"

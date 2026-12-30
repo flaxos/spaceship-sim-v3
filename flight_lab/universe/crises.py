@@ -53,6 +53,15 @@ MAX_ACTIVE_TOTAL_CRISES = 3
 MAX_CRISIS_HISTORY = 16
 
 
+@dataclass(frozen=True)
+class AuthoredRecovery:
+    wreck_id: str
+    ship_name: str
+    title: str
+    ship_type: str
+    brief: str
+
+
 @dataclass
 class SectorCrisis:
     """Persisted Sol macro crisis with escrowed Treasury reward & conserved progress."""
@@ -382,12 +391,18 @@ class SectorCrisisDirector:
         return False
 
     def open_ceres_tender_call(self, now_ns: int) -> dict[str, Any]:
-        wreck = self.world.runtime.registry.get("wreck_ceres_finch")
+        return self.open_authored_recovery(now_ns, AuthoredRecovery(
+            "wreck_ceres_finch", "Finch", "Finch · Stranded Service Tender", "Service tender",
+            "Anik Vale reported a drive failure on the Ceres Combine service tender.",
+        ))
+
+    def open_authored_recovery(self, now_ns: int, recovery: AuthoredRecovery) -> dict[str, Any]:
+        wreck = self.world.runtime.registry.get(recovery.wreck_id)
         if wreck is not None:
             return {"ok": True, "wreck_id": wreck.entity_id}
         result = self.trigger_crisis(
             now_ns, kind="SOL_RESCUE_EXPEDITION", body_id="ceres", station_id="ceres_low_depot",
-            rescue_tender=True,
+            authored_recovery=recovery,
         )
         return {"ok": True, "wreck_id": result["crisis"]["target_entity_id"]} if result["ok"] else result
 
@@ -400,7 +415,7 @@ class SectorCrisisDirector:
         station_id: str | None = None,
         commodity_id: str | None = None,
         manual: bool = True,
-        rescue_tender: bool = False,
+        authored_recovery: AuthoredRecovery | None = None,
     ) -> dict[str, Any]:
         """Launch a conserved, persisted Sol sector crisis."""
         max_lim = MAX_ACTIVE_TOTAL_CRISES if manual else MAX_ACTIVE_ORGANIC_CRISES
@@ -631,7 +646,7 @@ class SectorCrisisDirector:
             if pm > 1.0:
                 r_dir = (-st_pos[1] / pm, st_pos[0] / pm, 0.0)
             w_pos = add(st_pos, scale(r_dir, 18_000.0))
-            wid = "wreck_ceres_finch" if rescue_tender else f"wreck_crisis_{self.seq:03d}"
+            wid = authored_recovery.wreck_id if authored_recovery else f"wreck_crisis_{self.seq:03d}"
             while self.world.runtime.registry.get(wid) is not None:
                 wid = f"wreck_crisis_{self.seq:03d}_{uuid.uuid4().hex[:4]}"
             self.world.runtime.registry.spawn_entity(
@@ -641,7 +656,7 @@ class SectorCrisisDirector:
                 owner_account_id="npc_director",
                 frame_id=f"BCI:{b_id}",
                 manifest={
-                    "source_ship_id": "Finch" if rescue_tender else f"rsv_expedition_{self.seq:02d}",
+                    "source_ship_id": authored_recovery.ship_name if authored_recovery else f"rsv_expedition_{self.seq:02d}",
                     "hull_id": "lab_courier",
                     "dry_mass_kg": 4200.0,
                     "primary_body_id": b_id,
@@ -656,16 +671,16 @@ class SectorCrisisDirector:
             locked_m, issuer_w = self._lock_crisis_escrow(crisis_id, 350_000, int(now_ns))
             meta["issuer_wallet_id"] = issuer_w
             meta["wreck_id"] = wid
-            if rescue_tender:
+            if authored_recovery:
                 deadline_ns = int(now_ns) + 24 * 3600 * NS_PER_SECOND
-                meta["public_brief"] = "Anik Vale reported a drive failure on the Ceres Combine service tender."
+                meta["public_brief"] = authored_recovery.brief
             crisis = SectorCrisis(
                 crisis_id=crisis_id,
                 kind="SOL_RESCUE_EXPEDITION",
                 status="ACTIVE",
-                title="Finch · Stranded Service Tender" if rescue_tender else f"Adrift Research Vessel ({st_name})",
+                title=authored_recovery.title if authored_recovery else f"Adrift Research Vessel ({st_name})",
                 summary=(
-                    f"{'Service tender' if rescue_tender else 'Disabled research courier'} {wid} adrift in {b_id.upper()} orbit near {st_name}. "
+                    f"{authored_recovery.ship_type if authored_recovery else 'Disabled research courier'} {wid} adrift in {b_id.upper()} orbit near {st_name}. "
                     f"Rendezvous and tow {wid} to station collar (or salvage & decode its black box) "
                     f"for a {locked_m / CURRENCY_MINOR_PER_CR:,.0f} Cr Sol Rescue Grant."
                 ),
@@ -685,7 +700,7 @@ class SectorCrisisDirector:
         self.cycle_index += 1
         self.next_crisis_ns = int(now_ns) + int(round(self.cooldown_s * NS_PER_SECOND))
         self.revision += 1
-        if manual and not rescue_tender and self.on_mutated is not None:
+        if manual and not authored_recovery and self.on_mutated is not None:
             self.on_mutated()
         return {"ok": True, "crisis": crisis.to_dict(now_ns=int(now_ns))}
 

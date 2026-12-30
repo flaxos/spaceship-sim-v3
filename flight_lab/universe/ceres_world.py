@@ -52,7 +52,7 @@ from .passengers import PASSENGER_CONFIG_KEY, PassengerServiceDirector
 from .fleet_ops_phase_b import PHASE_B_CONFIG_KEY, PhaseBFleetOpsDirector
 from .crew_ops import CREW_OPS_CONFIG_KEY, CrewAndMaintenanceDirector
 from .stealth_and_consequences import compute_ship_stealth_profile
-from . import last_shift
+from . import last_shift, quiet_lantern
 from .story_arcs import STORY_ARCS_CONFIG_KEY, StoryArcDirector
 from .propulsion import (
     PROPULSION_PROFILES,
@@ -801,6 +801,8 @@ class CeresPersistentWorld:
         resolved_bid: str | None = None
 
         if target_id:
+            if self._private_survey_target_denied(target_id, ship_id, principal_id):
+                return {"ok": False, "reason": "not_visible"}
             if target_id in self.catalogue.stations:
                 st_id, b_id = self._nearest_public_station_berth(node, now_ns, station_id=target_id, berth_id=berth_id)
                 if not st_id:
@@ -1721,9 +1723,9 @@ class CeresPersistentWorld:
         self.runtime.revision += 1
         self._persist_or_defer()
 
-    def get_ship_fleet_ops(self, ship_id: str) -> dict[str, Any]:
+    def get_ship_fleet_ops(self, ship_id: str, *, account_id: str | None = None) -> dict[str, Any]:
         self.materialize_all_nodes(int(self.runtime.clock.sim_time_ns))
-        return self.phase_b.build_ship_view(str(ship_id))
+        return self.phase_b.build_ship_view(str(ship_id), account_id=account_id)
 
     def ship_fleet_ops_action(self, ship_id: str, *, principal_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         self.materialize_all_nodes(int(self.runtime.clock.sim_time_ns))
@@ -1840,7 +1842,7 @@ class CeresPersistentWorld:
         return self.story_arcs.get_state(account_id=str(account_id), ship_id=str(ship_id))
 
     def start_story_arc(self, arc_id: str, *, account_id: str, ship_id: str) -> dict[str, Any]:
-        if arc_id == last_shift.ARC_ID:
+        if arc_id in (last_shift.ARC_ID, quiet_lantern.ARC_ID):
             result = self.ambient_events.civilian_watch.start_journey(
                 arc_id, account_id, ship_id, self.runtime.clock.sim_time_ns)
             return {**result, **self.get_story_arcs(ship_id, account_id=account_id)} if result["ok"] else result
@@ -2169,6 +2171,14 @@ class CeresPersistentWorld:
                 self.persist(clean_shutdown=False, create_checkpoint=False)
         return res
 
+    def _private_survey_target_denied(self, target_id: str, ship_id: str, account_id: str) -> bool:
+        if not target_id.startswith("survey:"):
+            return False
+        survey = self.phase_b.surveys.get(target_id.removeprefix("survey:"))
+        return bool(survey and survey.private_offer and (
+            not survey.is_visible_to(ship_id, account_id) or survey.status != "ACTIVE"
+        ))
+
     def start_ship_rendezvous(
         self,
         ship_id: str,
@@ -2190,6 +2200,9 @@ class CeresPersistentWorld:
             return {"ok": False, "http_status": 404, "reason": "unknown_ship"}
         if node.fidelity == "DESTROYED" or node.engineering.destroyed:
             return {"ok": False, "http_status": 400, "reason": "ship_destroyed"}
+
+        if self._private_survey_target_denied(tid, sid, principal_id):
+            return {"ok": False, "http_status": 404, "reason": "not_visible"}
 
         actor = rec.actor
         helm_owner = actor.pilot.owner

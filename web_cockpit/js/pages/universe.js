@@ -1472,22 +1472,28 @@ function renderCeresCareer() {
 function renderCivilianJourney() {
   const card = $("puJourneyCard");
   if (!card) return;
-  const journey = latestStoryArcs?.ship_id === activeShipId ? latestStoryArcs.journey : null;
-  card.hidden = !journey;
-  if (!journey) {
-    card.replaceChildren();
-    delete card.dataset.signature;
-    return;
-  }
-  const minutes = (seconds) => seconds == null ? null : Math.ceil(seconds / 60);
-  const timing = [
-    journey.remaining_s == null ? "" : `Next journal window · ${minutes(journey.remaining_s)} sim min`,
-    journey.rescue_remaining_s == null ? "" : `Rescue grant · ${minutes(journey.rescue_remaining_s)} sim min`,
-    journey.freight_status ? `Yard freight · ${prettyToken(journey.freight_status)}` : "",
-  ].filter(Boolean).join("   ·   ");
-  const signature = JSON.stringify([journey.title, journey.task, journey.note, timing, journey.can_start, journey.can_resume, journey.action, journey.status]);
+  const story = latestStoryArcs?.ship_id === activeShipId ? latestStoryArcs : null;
+  const journeys = story?.journeys ?? (story?.journey ? [story.journey] : []);
+  card.hidden = !journeys.length;
+  const entries = journeys.map((journey) => {
+    const minutes = (seconds) => Math.ceil(seconds / 60);
+    const timing = [
+      journey.remaining_s == null ? "" : `Next journal window · ${minutes(journey.remaining_s)} sim min`,
+      journey.rescue_remaining_s == null ? "" : `Rescue grant · ${minutes(journey.rescue_remaining_s)} sim min`,
+      journey.freight_status ? `Yard freight · ${prettyToken(journey.freight_status)}` : "",
+    ].filter(Boolean).join("   ·   ");
+    return {journey, timing};
+  });
+  const signature = JSON.stringify(entries.map(({journey, timing}) => [
+    journey.arc_id, journey.title, journey.task, journey.note, timing, journey.can_start,
+    journey.can_resume, journey.start_label, journey.action,
+  ]));
   if (card.dataset.signature === signature) return;
   card.dataset.signature = signature;
+  card.replaceChildren(...entries.map(({journey, timing}) => renderJourneyEntry(journey, timing)));
+}
+
+function renderJourneyEntry(journey, timing) {
   const content = [mkEl("strong", {textContent: journey.title})];
   for (const value of [journey.task, journey.note, timing]) {
     if (value) content.push(mkEl("div", {textContent: value}));
@@ -1495,7 +1501,7 @@ function renderCivilianJourney() {
   if (journey.can_start || journey.can_resume) {
     const button = mkEl("button", {
       type: "button", className: "btn teal",
-      textContent: journey.can_resume ? "Resume journey" : "Open Mara’s dispatch",
+      textContent: journey.can_resume ? "Resume journey" : (journey.start_label || "Open dispatch"),
     });
     button.addEventListener("click", () => runGuardedBtn(button, async () => {
       const res = await api(`/api/v2/story-arcs/${encodeURIComponent(journey.arc_id)}/start`, {
@@ -1516,19 +1522,23 @@ function renderCivilianJourney() {
     rescue: ["Open Sector Events", "fleet", "puCrisesDetails"],
     salvage: ["Open Salvage", "combat", "puTetherDetails"],
     freight: ["Open Freight", "industry", "puTradeBox"],
+    science: ["Open Science", "industry", "puFleetOpsDetails"],
   };
   if (Object.hasOwn(decks, journey.action)) {
     const [label, deck, target] = decks[journey.action];
     content.push(mkEl("button", {type: "button", className: "btn teal", textContent: label, onClick: () => {
       applyPuUiMode("advanced");
-      applyPuViewMode(journey.action === "freight" ? "market" : "split");
+      applyPuViewMode(["freight", "science"].includes(journey.action) ? "market" : "split");
       applyPuDeckFilter(deck);
       const section = $(target);
       if (section instanceof HTMLDetailsElement) section.open = true;
       section?.scrollIntoView({block: "start"});
     }}));
   }
-  card.replaceChildren(...content);
+  const entry = mkEl("article", {className: "pu-fleet-card"});
+  entry.dataset.journeyId = journey.arc_id;
+  entry.append(...content);
+  return entry;
 }
 
 function renderActiveMissionCard() {
