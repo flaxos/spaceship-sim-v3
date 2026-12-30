@@ -140,7 +140,7 @@ class CivilianConsequencesTests(unittest.TestCase):
                     stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
                 )
                 try:
-                    out, err = await asyncio.wait_for(process.communicate(), timeout=50)
+                    out, err = await asyncio.wait_for(process.communicate(), timeout=150 if action == "tow" else 50)
                     self.assertEqual(process.returncode, 0, (out.decode(), err.decode()))
                     self.assertIn(f"PASS Main Menu join and native {action}: {target}".encode(), out)
                 finally:
@@ -761,6 +761,198 @@ class CivilianConsequencesTests(unittest.TestCase):
         repeat = self.world.decode_ship_black_box(SHIP, box_id=rescue_box, principal_id=CAPTAIN)
         self.assertEqual(repeat["reason"], "already_decoded", repeat)
         self.assertEqual(self.world.trade.wallets[wallet]["balance_minor"], balance + crisis["reward_minor"])
+        self.assertTrue(self.world.trade.reconcile_ledger()["ok"])
+
+    def test_dock_align_from_recorder_return_bearing(self):
+        wreck = _spawn_wreck_near(self.world, SHIP, "wreck_a2_dock_bearing", (0.0, 4000.0, 0.0))
+        actor = self.world.runtime.registry.get(SHIP).actor
+        session = f"{CAPTAIN}:http"
+
+        def dispatch(kind, **fields):
+            result = self.world.runtime.dispatch(dict(
+                type=kind, ship_id=SHIP, principal_id=CAPTAIN, session=session, **fields,
+            ))
+            self.assertEqual(result["status"], "accepted", result)
+            return result
+
+        def fly(target):
+            result = self.world.start_ship_rendezvous(
+                SHIP, target_id=target, principal_id=CAPTAIN, session=session, advance=True,
+            )
+            self.assertTrue(result.get("reached"), result)
+
+        fly(wreck.entity_id)
+        dispatch("claim", seat="ops")
+        dispatch("salvage_wreck", wreck_id=wreck.entity_id)
+        fly(LOW)
+        dispatch("assist", mode="DOCK_ALIGN", target_id=LOW)
+        for _ in range(360):
+            self.advance(0.5)
+            if actor.assist.phase == "READY_TO_LATCH":
+                break
+        self.assertEqual(actor.assist.phase, "READY_TO_LATCH")
+        latch = dispatch("dock", target_id=LOW)
+        self.assertEqual((latch["station_id"], latch["berth_id"]), (LOW, "berth_alpha"))
+        self.assertTrue(latch["pre_dock_metrics"]["corridor_ok"])
+        if os.environ.get("SOL_A2_JOURNEY_EVIDENCE"):
+            print(f"Recorder return hard latch at {latch['berth_id']}: {latch['pre_dock_metrics']}")
+
+    def test_public_rescue_tows_wreck_to_collar_and_hard_latches(self):
+        path = f"/api/v2/ships/{SHIP}"
+        client = os.environ.get("SOL_A2_CLIENT", "rest")
+        wallet = self.world.trade.account_wallet_id(CAPTAIN)
+        opening_balance = self.world.trade.wallets[wallet]["balance_minor"]
+        delivery_command_id = "a2-public-tow-delivery"
+
+        async def play():
+            async with self._journey("tow") as (api, command, native, browser, session):
+                crisis = (await api("/api/v2/crises/trigger", kind="SOL_RESCUE_EXPEDITION", station_id=LOW))["crisis"]
+                target = crisis["target_entity_id"]
+                wreck = self.world.runtime.registry.get(target)
+                node = self.world.scheduler.nodes[SHIP]
+                actor = self.world.runtime.registry.get(SHIP).actor
+                original_range = math.dist(node.position_m, wreck.manifest["position_m"])
+                self.assertGreater(original_range, 17_000)
+
+                def tether():
+                    return self.world.combat.get_tether_snapshot_for_ship(SHIP, node.epoch_ns)
+
+                async def fly_to_collar():
+                    start_range = tether()["deliver_range_m"]
+                    self.assertGreater(start_range, 17_000)
+                    for _ in range(60):
+                        self.advance(15)
+                        tow = tether()
+                        self.assertEqual((tow["state"], tow["target_id"]), ("ATTACHED", target), tow)
+                        if tow["deliver_ready"]:
+                            break
+                        await asyncio.sleep(0)
+                    self.assertTrue(tow["deliver_ready"], tow)
+                    self.assertEqual(tow["deliver_station_id"], LOW)
+                    self.assertGreater(tow["peak_tension_n"], 0)
+                    self.assertLessEqual(tow["deliver_range_m"], 350)
+                    self.assertIsNone(node.docked_station_id)
+                    self.assertEqual(self.world.trade.wallets[wallet]["balance_minor"], opening_balance)
+                    self.assertIn(crisis["crisis_id"], self.world.crises.active_crises)
+                    if os.environ.get("SOL_A2_JOURNEY_EVIDENCE"):
+                        print(f"Tow to {LOW}: {start_range:.1f} m -> {tow['deliver_range_m']:.1f} m, "
+                              f"peak {tow['peak_tension_n']:.1f} N")
+
+                async def align():
+                    self.assertEqual(tether()["state"], "FREE")
+                    self.assertIsNone(node.docked_station_id)
+                    for _ in range(480):
+                        self.advance(0.5)
+                        if actor.assist.phase == "READY_TO_LATCH":
+                            return
+                        await asyncio.sleep(0)
+                    self.fail(f"Dock Align did not reach the corridor: {actor.assist.mode}/{actor.assist.phase}")
+
+                if client == "native":
+                    run = asyncio.create_task(native("tow", target))
+                    try:
+                        async with asyncio.timeout(25):
+                            while actor.assist.target_id != LOW and not run.done():
+                                await asyncio.sleep(0.05)
+                        if run.done():
+                            await run
+                        await fly_to_collar()
+                        async with asyncio.timeout(15):
+                            while actor.assist.mode != "DOCK_ALIGN" and not run.done():
+                                await asyncio.sleep(0.05)
+                        if run.done():
+                            await run
+                        await align()
+                        await run
+                    finally:
+                        if not run.done():
+                            run.cancel()
+                            await asyncio.gather(run, return_exceptions=True)
+                elif browser:
+                    await browser.evaluate("""(() => {
+                        for (const id of ['puCrisesDetails', 'puTetherDetails', 'puShipOsDetails'])
+                            document.getElementById(id).open = true;
+                    })()""")
+                    await browser.text("#puCrisesActiveList", target)
+                    await browser.button("FLY TO SITE", "#puCrisesActiveList button")
+                    await browser.text("#puAdminMsg", f"ON_STATION -> {target}")
+                    await browser.wait(f"!!document.querySelector('#puTetherTargetSelect option[value={target}]')",
+                                       "public wreck in the tow controls")
+                    await browser.evaluate(f"document.getElementById('puTetherTargetSelect').value = {json.dumps(target)}")
+                    await browser.button("ATTACH TETHER", "#puTetherAttachBtn")
+                    await browser.text("#puAdminMsg", "tether_attached")
+                    await browser.evaluate(f"document.getElementById('puShipOsInput').value = 'rendezvous {LOW}'")
+                    await browser.button("RUN", "#puShipOsSubmitBtn")
+                    await browser.text("#puShipOsLog", f"RENDEZVOUS ENGAGED: {SHIP} -> {LOW}")
+                    await fly_to_collar()
+                    await browser.button("DELIVER TO BERTH", "#puTetherDeliverBtn")
+                    await browser.text("#puAdminMsg", "wreck_delivered_to_station")
+                    await browser.button("DOCK ALIGN [I]", "#puAssistDockBtn")
+                    await browser.text("#puAssistPill", "DOCK_ALIGN")
+                    await align()
+                    await browser.button("DOCK LATCH [L]", "#puDockLatchBtn")
+                    await browser.text("#puBridgeReadout", "HARD_LATCH")
+                else:
+                    visit = await api(path + "/rendezvous", target_id=target, advance=True, session=session)
+                    self.assertTrue(visit["reached"], visit)
+                    await api(path + "/tether", action="attach", target_id=target, session=session)
+                    early = await api(path + "/tether", action="deliver", session=session, expect=400)
+                    self.assertEqual(early["reason"], "outside_delivery_corridor", early)
+                    await api(path + "/rendezvous", target_id=LOW, advance=False, session=session)
+                    await fly_to_collar()
+                    await api(path + "/tether", action="deliver", session=session, command_id=delivery_command_id)
+                    await command("assist", mode="DOCK_ALIGN")
+                    await align()
+                    await command("dock")
+
+                self.assertEqual(node.docked_station_id, LOW)
+                dock, = (e for e in (await api(path + "/events"))["events"] if e["kind"] == "ship_docked")
+                metrics = dock["payload"]["pre_dock_metrics"]
+                self.assertTrue(metrics["corridor_ok"], metrics)
+                if os.environ.get("SOL_A2_JOURNEY_EVIDENCE"):
+                    print(f"Tow return hard latch at {node.docked_berth_id}: "
+                          f"{metrics['range_m']} m at {metrics['rel_speed_mps']} m/s")
+                return crisis, node.docked_berth_id
+
+        crisis, berth = asyncio.run(play())
+        self.reopen()
+        target, crisis_id = crisis["target_entity_id"], crisis["crisis_id"]
+        wreck = self.world.runtime.registry.get(target)
+        self.assertEqual((wreck.lifecycle, wreck.manifest["delivered_station_id"]), ("RETIRED", LOW))
+        self.assertNotIn(SHIP, self.world.combat.tethers)
+        node = self.world.scheduler.nodes[SHIP]
+        self.assertEqual((node.docked_station_id, node.docked_berth_id), (LOW, berth))
+        recorder = self.world.comms.black_boxes[f"bbox_{target}"]
+        self.assertEqual((recorder.method, recorder.recovered_by_account_id, recorder.recovered_by_ship_id),
+                         ("tow_custody", CAPTAIN, SHIP))
+        self.assertFalse(recorder.decoded)
+        settled, = (c for c in self.world.crises.history if c.crisis_id == crisis_id)
+        self.assertEqual((settled.status, settled.resolved_by_account, settled.progress_kg), ("RESOLVED", CAPTAIN, 1))
+        tow, = (r for r in self.world.trade.custody_receipts.values() if r.get("wreck_id") == target)
+        grant, = (r for r in self.world.trade.custody_receipts.values() if r.get("crisis_id") == crisis_id)
+        self.assertEqual((tow["kind"], tow["station_id"], tow["account_id"], tow["delivered_kg"]),
+                         ("HULL_SALVAGE_DELIVERY", LOW, CAPTAIN, 1050))
+        self.assertEqual((grant["owner_account_id"], grant["payout_minor"]), (CAPTAIN, 350_000))
+
+        async def retry_after_reopen():
+            async with self._journey() as (api, _, _, _, session):
+                if client == "rest":
+                    replay = await api(path + "/tether", action="deliver", session=session, command_id=delivery_command_id)
+                    self.assertTrue(replay["replayed"], replay)
+                    self.assertEqual(replay["receipt"], tow)
+                duplicate = await api(path + "/tether", action="deliver", session=session, expect=400)
+                self.assertEqual(duplicate["reason"], "tether_not_attached", duplicate)
+                # The retained recorder is readable at port without paying the grant again.
+                await api(path + "/comms/blackbox-decode", box_id=recorder.box_id)
+
+        asyncio.run(retry_after_reopen())
+        self.reopen()
+        for reason, amount in ((f"tow_wreck_delivery:{target}", tow["payout_minor"]),
+                               (f"crisis_resolved:{crisis_id}", grant["payout_minor"])):
+            payment, = (r for r in self.world.trade.money_ledger if r["reason"] == reason)
+            self.assertEqual(payment["amount_minor"], amount)
+        self.assertEqual(self.world.trade.wallets[wallet]["balance_minor"],
+                         opening_balance + tow["payout_minor"] + grant["payout_minor"])
         self.assertTrue(self.world.trade.reconcile_ledger()["ok"])
 
     def test_relief_handoff_extends_existing_escrow_once_and_real_cargo_settles(self):

@@ -118,8 +118,27 @@ SOL_A2_CLIENT=native SOL_A2_JOURNEY_EVIDENCE=1 python3 -m unittest "$journeys.te
 SOL_A2_JOURNEY_EVIDENCE=1 python3 -m unittest tests.test_sol_civilian_consequences -v
 ```
 
+## Tow-collar rescue checkpoint
+
+Seed 2026, Hesper at Ceres Low Depot in disposable saves. The public Sector Crises board provided the actual adrift research vessel. The captain flew to the wreck, attached the tether, then used an ordinary rendezvous to Low Depot with the tether attached and the clock advancing through the live 60 Hz flight loop. Use the ShipOS command `rendezvous ceres_low_depot` for the Chrome return. In native Godot, Shift+T attaches and delivers when the collar is ready. After delivery, engage Dock Align and manually issue the latch.
+
+| Check | Observed result |
+| --- | --- |
+| Physical tow and return | The loaded tether closed from 17,515.3 m to 217.1 m from the delivery collar and reached 1,684.2 N peak tension. Delivery released the line and transferred the wreck to Low Depot. Chrome and headless desktop Godot hard-latched Hesper at `berth_beta`, 9.75 m from the collar at 1.159 m/s. |
+| Custody and exact settlement | The station took 1,050 kg of hull alloy and paid its normal tow compensation once. The rescue treasury paid one 3,500 Cr grant. SQLite recovery retained the retired wreck, one receipt per settlement, the tow-custody recorder and Hesper's berth. Duplicate delivery was refused, and decoding the recorder after docking produced no second grant. The ledger reconciled. |
+| Dock Align on the recorder return | On main `011b291`, two actual wreck returns reached station standoff but their manual latch attempts were denied at 73.19 m and 74.03 m. Intercept could drop into collar hover on a small velocity correction while still outside the final approach. Its rotating clearance waypoint also used the collar's velocity without the waypoint offset's rotation. Dock Align now tracks the moving intercept point using both main thrust and RCS until it can enter the final approach. The recorder return latched at `berth_alpha`, 8.89 m out at 1.059 m/s. |
+
+The flow and regressions are in `24588339a64ed3261b1e39c9ffbd5b8315ac0393`. After tow delivery, the bridge targets the delivery station when its selected wreck has just retired. The world checkpoints the released tether, custody, recorder and grant together.
+
+```sh
+tow_test=tests.test_sol_civilian_consequences.CivilianConsequencesTests.test_public_rescue_tows_wreck_to_collar_and_hard_latches
+SOL_A2_JOURNEY_EVIDENCE=1 python3 -m unittest "$tow_test" -v
+SOL_A2_CLIENT=chrome SOL_A2_JOURNEY_EVIDENCE=1 python3 -m unittest "$tow_test" -v
+SOL_A2_CLIENT=native SOL_A2_JOURNEY_EVIDENCE=1 python3 -m unittest "$tow_test" -v
+python3 -m unittest tests.test_sol_civilian_consequences.CivilianConsequencesTests.test_dock_align_from_recorder_return_bearing -v
+```
+
 ## Remaining A2 acceptance
 
-- Run the full tow-collar rescue alternative. Manual Dock Align stalled on the tested wreck-return bearings. This checkpoint used player-approved transfers and the normal automatic capture corridor for the return berths. The manual survey latch has its own proof above.
 - Profile representative live owner concurrency and long-duration scheduler CPU, memory, DB/WAL and traffic growth against an established baseline. Verify Comms bounds under sustained traffic and rendered frame time with live clients.
 - Run the packaged Android client on a physical device through private Comms, reconnect and a visible job consequence. Record separate human UAT through the normal game entry points, including a quiet voyage, decline or expiry, a completed dispatch and a later consequence.

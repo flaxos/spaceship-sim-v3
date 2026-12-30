@@ -8827,7 +8827,7 @@ async function runPuShipOsLine(rawLine) {
   appendShipOsLog(`> ${line}`, "#f2ecdf");
   const res = await api(`/api/v2/ships/${activeShipId}/shipos`, {
     method: "POST",
-    body: { line, command_id: `web-sos-${Date.now()}` },
+    body: { line, command_id: `web-sos-${Date.now()}`, session: webShipSession() },
   });
   const ok = res.status === 200 && Boolean(res.data?.ok);
   const lines = Array.isArray(res.data?.lines) ? res.data.lines : [res.data?.reason || res.data?.error || `HTTP ${res.status}`];
@@ -9019,7 +9019,7 @@ if ($("puResupplyForm")) {
 
 async function runPuTetherAction(action, extra = {}) {
   if (!activeShipId) return;
-  const body = { action, command_id: `web-teth-${action}-${Date.now()}`, ...extra };
+  const body = { action, command_id: `web-teth-${action}-${Date.now()}`, session: webShipSession(), ...extra };
   const res = await api(`/api/v2/ships/${activeShipId}/tether`, { method: "POST", body });
   const ok = res.status === 200 && (res.data?.status === "accepted" || res.data?.ok === true);
   if (ok) {

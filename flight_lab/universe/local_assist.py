@@ -631,7 +631,6 @@ def compute_pu_local_assist(
     use_intercept = (
         not metrics.get("corridor_ok")
         and (dist_now > 20.5 or vrel_now > 1.35 or not in_cone_now)
-        and has_main
     )
 
     if use_intercept:
@@ -646,22 +645,25 @@ def compute_pu_local_assist(
         r_port_st_lead = sub(ps_lead.position_m, st_lead.position_m)
         v_port_st_lead = sub(ps_lead.velocity_mps, st_lead.velocity_mps)
         lead_fwd = rotate(ps_lead.q_wxyz, (1.0, 0.0, 0.0))
-        wp_st = add(r_port_st_lead, scale(lead_fwd, standoff_m))
-        # Arc cleanly around the station hub if ship is behind the port plane
+        offset = scale(lead_fwd, standoff_m)
+        # Arc around the station hub if the ship is behind the port plane.
         if axial_now < -4.0 and norm(r_ship_st) < 160.0:
-            side_vec = sub(r_ship_st, scale(lead_fwd, dot(r_ship_st, lead_fwd)))
-            side_dir = normalize(side_vec, fallback=rotate(ps_lead.q_wxyz, (0.0, 1.0, 0.0)))
-            wp_st = add(wp_st, scale(side_dir, 95.0))
-        err_p = sub(wp_st, r_ship_st)
+            side_vec = sub(r_ship_st, scale(port_fwd_now, dot(r_ship_st, port_fwd_now)))
+            side_dir = normalize(side_vec, fallback=rotate(ps_now.q_wxyz, (0.0, 1.0, 0.0)))
+            lead_side = rotate(ps_lead.q_wxyz, rotate_inv(ps_now.q_wxyz, side_dir))
+            offset = add(offset, scale(lead_side, 95.0))
+        err_p = sub(add(r_port_st_lead, offset), r_ship_st)
         err_d = norm(err_p)
         a_brake = max(0.06, 0.30 * a_crew_max)
         v_cap = clamp(math.sqrt(max(0.0, 2.0 * a_brake * err_d)), 0.35, min(9.0, 0.35 * err_d + 0.35))
-        v_des_st = add(v_port_st_lead, scale(normalize(err_p, fallback=lead_fwd), v_cap)) if err_d > 0.25 else v_port_st_lead
+        # Match the rotating waypoint's velocity as well as the port's.
+        v_wp = add(v_port_st_lead, cross(ps_lead.omega_rad_s, offset))
+        v_des_st = add(v_wp, scale(normalize(err_p, fallback=lead_fwd), v_cap)) if err_d > 0.25 else v_wp
         dv_vec = sub(v_des_st, v_ship_st)
         dv_mag = norm(dv_vec)
         if dv_mag > 0.18:
             a_cmd_mag = min(dv_mag / 1.1, a_crew_max)
-            if a_cmd_mag > 0.90 * a_rcs_max:
+            if has_main and (not has_rcs or a_cmd_mag > 0.90 * a_rcs_max):
                 burn_dir = scale(dv_vec, 1.0 / dv_mag)
                 omega_b, err_deg = _slew_nose_to_dir_body_omega(q_cur, burn_dir)
                 thr_max_dock = min(0.90, thr_crew_cap)
@@ -671,6 +673,11 @@ def compute_pu_local_assist(
                     omega_body=omega_b,
                     phase="INTERCEPT_BURN" if thr > 0.0 else "INTERCEPT_SLEW",
                 )
+        # Keep tracking the intercept waypoint when RCS can supply the correction.
+        # A small velocity error alone does not put the ship on the final approach.
+        omega_b, _ = _slew_to_quat_body_omega(q_cur, ps_now.q_wxyz, omega_ff_bci=ps_now.omega_rad_s)
+        rcs = scale(normalize(dv_vec), min(1.0, dv_mag / (1.1 * a_rcs_max))) if has_rcs and dv_mag > 1e-4 else ZERO
+        return AssistCommand(rcs_body=rotate_inv(q_cur, rcs), omega_body=omega_b, phase="INTERCEPT_TRIM")
 
     # Final proximity collar alignment: match rotating port orientation + centripetal feed-forward + RCS hover
     omega_b, att_err_deg = _slew_to_quat_body_omega(

@@ -1188,23 +1188,40 @@ class CeresPersistentWorld:
         principal_id: str,
         session: str,
     ) -> dict[str, Any]:
-        res = self.combat.handle_tether_action(
-            ship_id,
-            action,
-            params,
-            principal_id=principal_id,
-            session=session,
-            now_ns=int(self.runtime.clock.sim_time_ns),
-            auth=self.auth,
-            trade=self.trade,
-        )
-        if res.get("ok"):
-            sync_ids = {ship_id}
-            if res.get("rescued_ship_id"):
-                rid = str(res["rescued_ship_id"])
-                sync_ids.add(rid)
-                self.autonomy.hard_cut(rid, principal_id, reason="tow_rescue_docked")
-            self.sync_ship_actors_from_nodes(ship_ids=sync_ids)
+        # A collar delivery releases the tether and settles custody, the recorder
+        # and any rescue grant together. Don't checkpoint a partial delivery.
+        delivering = action == "deliver"
+        self._defer_persist_depth += int(delivering)
+        succeeded = False
+        try:
+            res = self.combat.handle_tether_action(
+                ship_id,
+                action,
+                params,
+                principal_id=principal_id,
+                session=session,
+                now_ns=int(self.runtime.clock.sim_time_ns),
+                auth=self.auth,
+                trade=self.trade,
+            )
+            if res.get("ok"):
+                sync_ids = {ship_id}
+                if res.get("wreck_id"):
+                    actor = self.runtime.registry.get(ship_id).actor
+                    if getattr(actor, "pu_selected_target_id", None) == res["wreck_id"]:
+                        actor.pu_selected_target_id = res["station_id"]
+                        actor.pu_selected_berth_id = None
+                if res.get("rescued_ship_id"):
+                    rid = str(res["rescued_ship_id"])
+                    sync_ids.add(rid)
+                    self.autonomy.hard_cut(rid, principal_id, reason="tow_rescue_docked")
+                self.sync_ship_actors_from_nodes(ship_ids=sync_ids)
+            succeeded = res.get("ok", False)
+        finally:
+            self._defer_persist_depth -= int(delivering)
+            if delivering and succeeded and self._defer_persist_depth == 0 and self._deferred_persist_dirty:
+                self._persist_or_defer()
+                self._deferred_persist_dirty = False
         return res
 
     def execute_shipos(

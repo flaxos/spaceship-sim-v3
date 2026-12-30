@@ -38,6 +38,42 @@ func _recover(helm: Node, panel: Control, target: String, public_case: bool) -> 
 
 
 
+func _tow(helm: Node, panel: Control, target: String) -> bool:
+	if not await _wait_for(func() -> bool:
+		return panel._rescue_fly_btn.is_visible_in_tree() and panel._rescue_target_id == target
+	):
+		push_error("Rescue is missing from the Sector Crises board: " + target)
+		return false
+	panel._rescue_fly_btn.pressed.emit()
+	if not await _wait_for(func() -> bool:
+		return helm._buffer.latest.get("assist_phase") == "ON_STATION" and helm._buffer.latest.get("selected_target_id") == target
+	):
+		push_error("Did not reach the tow target")
+		return false
+	_press_key(KEY_F1)
+	if not await _wait_for(func() -> bool: return helm._pu_context == "BRIDGE"):
+		return false
+	_press_key(KEY_T, true)
+	if not await _wait_for(func() -> bool: return helm._buffer.latest.get("tether_target") == target):
+		push_error("Tow grapple did not attach")
+		return false
+	helm._pu_client.request_rendezvous("ceres_low_depot", false, false)
+	if not await _wait_for(func() -> bool: return helm._buffer.latest.get("tether_deliver_ready", false), 90000):
+		push_error("Tow did not enter the delivery collar")
+		return false
+	_press_key(KEY_T, true)
+	if not await _wait_for(func() -> bool: return helm._buffer.latest.get("tether_state") == "FREE"):
+		push_error("Collar delivery did not release the tether")
+		return false
+	_press_key(KEY_I)
+	if not await _wait_for(func() -> bool: return helm._buffer.latest.get("dock_metrics", {}).get("corridor_ok", false), 45000):
+		push_error("Dock Align did not enter the latch corridor after tow delivery")
+		return false
+	_press_key(KEY_L)
+	return await _wait_for(func() -> bool: return helm._buffer.latest.get("dock_state") == "HARD_LATCH")
+
+
+
 func _decode(helm: Node, box_id: String) -> bool:
 	_press_key(KEY_F1)
 	if not await _wait_for(func() -> bool: return helm._pu_context == "BRIDGE"):
@@ -110,6 +146,8 @@ func _run() -> void:
 	match action:
 		"recover", "rescue":
 			ok = await _recover(helm, panel, target, action == "rescue")
+		"tow":
+			ok = await _tow(helm, panel, target)
 		"decode":
 			ok = await _decode(helm, target)
 		"transfer":
