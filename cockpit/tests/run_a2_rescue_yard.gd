@@ -132,12 +132,13 @@ func _transfer(panel: Control, station: String) -> bool:
 	)
 
 
-func _open_journey(panel: Control, journey_id: String) -> bool:
+func _open_journey(panel: Control, journey_id: String, resume: bool = false) -> bool:
 	if not panel._story_arcs_box.visible:
 		panel._story_arcs_toggle_btn.pressed.emit()
 	if not await _wait_for(func() -> bool:
 		var card: Node = panel.find_child("PuCivilianJourneyJournal_" + journey_id, true, false)
-		return card != null and card.get_child_count() == 2 and card.get_child(1).is_visible_in_tree()
+		return card != null and card.get_child_count() == 2 and card.get_child(1).is_visible_in_tree() \
+			and (not resume or card.get_child(1).text == "Resume journey")
 	):
 		push_error("Native story journal did not display the dispatch button")
 		return false
@@ -146,11 +147,112 @@ func _open_journey(panel: Control, journey_id: String) -> bool:
 	return await _wait_for(func() -> bool:
 		var story: Dictionary = panel._state.get("story_arcs", {})
 		for journey in story.get("journeys", []):
-			if journey.get("arc_id") == journey_id and journey.get("status") == "offered":
+			if journey.get("arc_id") == journey_id and (journey.get("status") == "offered" \
+				or (resume and not journey.get("can_resume", true))):
 				return true
 		return false
 	)
 
+
+
+func _bridge_command(helm: Node, key: Key, confirmed: Callable) -> bool:
+	_press_key(KEY_F1)
+	if not await _wait_for(func() -> bool: return helm._pu_context == "BRIDGE"):
+		return false
+	if not helm._pu_client.is_helm_holder():
+		_press_key(KEY_ENTER)
+		if not await _wait_for(func() -> bool: return helm._pu_client.is_helm_holder()):
+			push_error("Helm claim failed (focus=%s, cut=%s, fresh=%s)" % [helm._focused, helm._wait_for_cut, helm._pu_client.is_online_fresh()])
+			return false
+	_press_key(key)
+	if await _wait_for(confirmed):
+		return true
+	push_error("Bridge command %s did not confirm (dock=%s, assist=%s, feedback=%s)" % [
+		key, helm._buffer.latest.get("dock_state"), helm._buffer.latest.get("assist_mode"),
+		helm._cic_holotable.orbital_panel._feedback_lbl.text])
+	return false
+
+
+func _board_action(helm: Node, option: OptionButton, button: Button, row_matches: Callable,
+		expected_feedback: String) -> bool:
+	if not await _wait_for(func() -> bool:
+		for index in option.item_count:
+			if row_matches.call(index):
+				option.select(index)
+				option.item_selected.emit(index)
+				return button.is_visible_in_tree() and not button.disabled
+		return false
+	):
+		push_error("Could not select an enabled board control for " + expected_feedback)
+		return false
+	var feedback: Array[String] = []
+	helm._pu_client.status_message.connect(func(message: String, failed: bool) -> void:
+		if failed or message == expected_feedback:
+			feedback.append(message)
+	)
+	button.pressed.emit()
+	await _wait_for(func() -> bool: return not feedback.is_empty())
+	if expected_feedback not in feedback:
+		push_error("Expected " + expected_feedback + ", got " + str(feedback))
+		return false
+	return true
+
+
+func _science(helm: Node, panel: Control, action: String, title: String) -> bool:
+	var status := {"survey_accept": "OFFERED", "survey_collect": "ACTIVE",
+		"survey_deliver": "SAMPLED", "survey_fly": "ACTIVE"}
+	var row := "[SCI/%s] %s" % [status[action], title]
+	var option: OptionButton = panel._fleet_ops_opt
+	var matches := func(index: int) -> bool: return row in option.get_item_text(index)
+	if action == "survey_fly":
+		if not await _wait_for(func() -> bool:
+			for index in option.item_count:
+				if matches.call(index):
+					option.select(index)
+					option.item_selected.emit(index)
+					return panel._fleet_ops_nav_btn.is_visible_in_tree() and not panel._fleet_ops_nav_btn.disabled
+			return false
+		):
+			return false
+		panel._fleet_ops_nav_btn.pressed.emit()
+		return await _wait_for(func() -> bool:
+			return helm._buffer.latest.get("assist_phase") == "ON_STATION" and str(
+				helm._buffer.latest.get("assist_target_id", "")).begins_with("survey:")
+		)
+	var feedback := {"survey_accept": "Fops Accept Survey: OK", "survey_collect": "Fops Collect Sample: OK",
+		"survey_deliver": "Fops Deliver Sample: OK"}
+	return await _board_action(helm, option, panel._fleet_ops_primary_btn, matches, feedback[action])
+
+
+func _freight(helm: Node, panel: Control, action: String, contract_id: String) -> bool:
+	panel._ctr_scope_all_btn.pressed.emit()
+	var button: Button = {"accept": panel._accept_ctr_btn, "load_contract": panel._load_ctr_btn,
+		"deliver_contract": panel._deliver_ctr_btn}[action]
+	var feedback := {"accept": "Contract Accept: OK", "load_contract": "Trade Load Contract: OK",
+		"deliver_contract": "Trade Deliver Contract: OK"}
+	return await _board_action(helm, panel._contract_opt, button, func(index: int) -> bool:
+		return panel._contract_ids[index] == contract_id
+	, feedback[action])
+
+
+func _passengers(helm: Node, panel: Control, action: String, manifest_id: String) -> bool:
+	return await _board_action(helm, panel._pax_manifest_opt, panel._pax_primary_btn, func(index: int) -> bool:
+		return index < panel._pax_items.size() and panel._pax_items[index].get("manifest_id") == manifest_id \
+			and panel._pax_items[index].get("primary_action") == action
+	, "Pax %s: OK" % action.capitalize())
+
+
+func _refit(panel: Control, loadout: String) -> bool:
+	if not await _wait_for(func() -> bool:
+		return loadout in panel._drydock_loadout_ids and panel._refit_loadout_btn.is_visible_in_tree() \
+			and not panel._refit_loadout_btn.disabled
+	):
+		return false
+	panel._loadout_refit_opt.select(panel._drydock_loadout_ids.find(loadout))
+	panel._refit_loadout_btn.pressed.emit()
+	return await _wait_for(func() -> bool:
+		return ("FIT " + loadout.replace("_", " ").to_upper()) in panel._drydock_standing_lbl.text
+	)
 
 func _run() -> void:
 	var helm := await _join_persistent_universe()
@@ -174,8 +276,26 @@ func _run() -> void:
 			ok = await _transfer(panel, target)
 		"overhaul":
 			ok = await _overhaul(panel, target)
-		"journey":
-			ok = await _open_journey(panel, target)
+		"journey", "resume":
+			ok = await _open_journey(panel, target, action == "resume")
+		"undock":
+			ok = await _bridge_command(helm, KEY_U, func() -> bool:
+				return helm._buffer.latest.get("dock_state") != "HARD_LATCH")
+		"abort":
+			ok = await _bridge_command(helm, KEY_X, func() -> bool:
+				return helm._buffer.latest.get("assist_mode") == "MANUAL")
+		"survey_accept", "survey_fly", "survey_collect", "survey_deliver":
+			ok = await _science(helm, panel, action, target)
+		"refit":
+			ok = await _refit(panel, target)
+		"accept", "load_contract", "deliver_contract":
+			ok = await _freight(helm, panel, action, target)
+		"pax_accept", "pax_board", "pax_disembark":
+			ok = await _passengers(helm, panel, action.trim_prefix("pax_"), target)
+		"project":
+			ok = await _wait_for(func() -> bool:
+				return panel._station_projects_lbl.is_visible_in_tree() and target in panel._station_projects_lbl.text)
+
 	if ok:
 		print("PASS Main Menu join and native %s: %s" % [action, target])
 	else:

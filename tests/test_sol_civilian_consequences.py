@@ -127,7 +127,10 @@ class CivilianConsequencesTests(unittest.TestCase):
             async def command(kind, *, expect=200, **fields):
                 return await api(path + "/commands", expect=expect, session=session, command={"type": kind, **fields})
 
-            async def native(action, target):
+            async def native(action, target, *, choice=None, note=None):
+                if action == "reply":
+                    await answer_native(base, self.token, SHIP, target, choice, note, self.db.parent)
+                    return
                 godot = shutil.which("godot") or shutil.which("godot4")
                 self.assertIsNotNone(godot)
                 cockpit = Path(__file__).resolve().parents[1] / "cockpit"
@@ -159,7 +162,7 @@ class CivilianConsequencesTests(unittest.TestCase):
                 await browser.text("#puStreamPill", "WS v4 LIVE")
                 await browser.evaluate("document.getElementById('puUiAdvancedBtn').click()")
 
-            yield api, command, native, browser, session
+            yield api, command, native if client == "native" else None, browser, session
 
     def bridge_offer(self, kind):
         async def offer():
