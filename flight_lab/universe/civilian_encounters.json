@@ -420,6 +420,64 @@
           ]
         }
       }
+    },
+    {
+      "id": "ceres_last_shift", "version": 1, "title": "The Last Shift",
+      "senders": ["Mara Dain · Ceres Combine"],
+      "region_weights": {"belt": 1, "ceres": 1},
+      "cooldown_s": 86400, "once_per_account": true, "manual_start": true, "entry": "distress",
+      "beats": {
+        "distress": {
+          "kind": "LAST_SHIFT_DISTRESS", "mode": "berth", "station": "ceres_low_depot",
+          "evidence": "journey_dispatch", "window_s": 900,
+          "reason": "The High Depot service tender has lost propulsion outside Low Depot.",
+          "task": "Answer Mara in Comms. Ice haulers can keep their booked delivery. Rescue operators can take the tender call without carrying ice.",
+          "text": "Mara Dain, Combine receiving. I have Anik Vale on the line from the tender Finch. Finch is on emergency power and the drive won't relight. If you're carrying our ice, it still has a berth at High. Can you take the call, or pass it to another watch?",
+          "expiry": "Mara kept the tender on the public distress board. Your ice booking follows its normal terms.",
+          "choices": [
+            {"id": "assist", "label": "Take the Finch call", "outcome": "Use FLY TO SITE in Sector Events after casting off. Recover the recorder or tow Finch to Low Depot, then dock and decode its recorder in Comms.", "next": "recorder", "follow_up_s": 604800},
+            {"id": "relay", "action": "relay_rescue", "label": "Relay to an available civilian watch", "outcome": "Keep your ice booking and check the public distress board for the response.", "next": "recorder", "follow_up_s": 604800},
+            {"id": "freight", "label": "Keep the ice delivery", "outcome": "High Depot still expects the ice. Settle it under Freight after hard latch. The Finch call stays on the distress board.", "terminal": "partial"},
+            {"id": "decline", "label": "Decline the call", "outcome": "Mara left the call with Rescue Dispatch. Your freight and standing follow their usual terms.", "terminal": "declined"}
+          ]
+        },
+        "recorder": {
+          "kind": "LAST_SHIFT_RECORDER", "mode": "berth", "station": "ceres_low_depot",
+          "evidence": "journey_recorder", "window_s": 3600,
+          "reason": "Finch's decoded recorder identifies the seized cargo-drive assembly.",
+          "task": "Recover Finch's recorder and decode it at Low Depot. After a relay, a responding pilot's decode also releases the public order.",
+          "text": "Anik was bringing us the cargo-drive inspection record. The trace shows a seized drive bank at High. I've released the replacement kit here at Low. If you've still got our ice aboard, take both loads on the same run.",
+          "expiry": "The replacement order is public. Take it at Low Depot when you're ready.",
+          "choices": [
+            {"id": "carry", "label": "Check the replacement order in Freight", "outcome": "Accept and load High Depot Cargo Drive Bank freight from Low, deliver it at High, and allow the yard to commission it.", "next": "commissioning", "follow_up_s": 604800},
+            {"id": "decline", "label": "Leave the load for another hauler", "outcome": "The yard kept the order on the public freight board.", "terminal": "declined"}
+          ]
+        },
+        "commissioning": {
+          "kind": "LAST_SHIFT_YARD", "mode": "berth", "station": "ceres_high_depot",
+          "evidence": "journey_commissioned", "window_s": 3600,
+          "reason": "High Depot has commissioned the repaired cargo drive bank.",
+          "task": "At High Depot, settle the drive-bank freight. Watch its yard project in Station Services while the load test runs.",
+          "text": "Mara at High. The yard ran the bank under load and signed it back in. Try the cargo desk next time you dock here. We've opened the second handling line.",
+          "expiry": "The second handling line is online. Station Services shows the new cargo rate.",
+          "choices": [
+            {"id": "revisit", "label": "Log the yard release", "outcome": "Leave High Depot and hard latch here on a later visit to check Mara's desk again.", "next": "revisit", "follow_up_s": 604800},
+            {"id": "decline", "label": "Close the log here", "outcome": "The yard release and the faster cargo lines are on the public station record.", "terminal": "declined"}
+          ]
+        },
+        "revisit": {
+          "kind": "LAST_SHIFT_RETURN", "mode": "berth", "station": "ceres_high_depot",
+          "evidence": "journey_revisit", "window_s": 3600,
+          "reason": "On this return, High Depot is handling cargo with the repaired drive bank.",
+          "task": "On a later High Depot latch, read Mara's call in Comms and check cargo handling in Station Services.",
+          "text": "Mara Dain. I remember your call about Finch. The next ice boat just cleared both lines before the bell. In the old queue it would still be waiting. Good to see you back.",
+          "expiry": "Mara logged your return. High Depot is using the repaired drive bank.",
+          "choices": [
+            {"id": "log", "label": "Close The Last Shift", "outcome": "Return logged. The new handling rate applies to freight at High Depot.", "terminal": "completed"},
+            {"id": "decline", "label": "Close without a reply", "outcome": "The new handling rate remains in service at High Depot.", "terminal": "declined"}
+          ]
+        }
+      }
     }
   ]
 }

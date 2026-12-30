@@ -1469,10 +1469,73 @@ function renderCeresCareer() {
   }));
 }
 
+function renderCivilianJourney() {
+  const card = $("puJourneyCard");
+  if (!card) return;
+  const journey = latestStoryArcs?.ship_id === activeShipId ? latestStoryArcs.journey : null;
+  card.hidden = !journey;
+  if (!journey) {
+    card.replaceChildren();
+    delete card.dataset.signature;
+    return;
+  }
+  const minutes = (seconds) => seconds == null ? null : Math.ceil(seconds / 60);
+  const timing = [
+    journey.remaining_s == null ? "" : `Next journal window · ${minutes(journey.remaining_s)} sim min`,
+    journey.rescue_remaining_s == null ? "" : `Rescue grant · ${minutes(journey.rescue_remaining_s)} sim min`,
+    journey.freight_status ? `Yard freight · ${prettyToken(journey.freight_status)}` : "",
+  ].filter(Boolean).join("   ·   ");
+  const signature = JSON.stringify([journey.title, journey.task, journey.note, timing, journey.can_start, journey.can_resume, journey.action, journey.status]);
+  if (card.dataset.signature === signature) return;
+  card.dataset.signature = signature;
+  const content = [mkEl("strong", {textContent: journey.title})];
+  for (const value of [journey.task, journey.note, timing]) {
+    if (value) content.push(mkEl("div", {textContent: value}));
+  }
+  if (journey.can_start || journey.can_resume) {
+    const button = mkEl("button", {
+      type: "button", className: "btn teal",
+      textContent: journey.can_resume ? "Resume journey" : "Open Mara’s dispatch",
+    });
+    button.addEventListener("click", () => runGuardedBtn(button, async () => {
+      const res = await api(`/api/v2/story-arcs/${encodeURIComponent(journey.arc_id)}/start`, {
+        method: "POST", body: {ship_id: activeShipId},
+      });
+      if (!res.data?.ok) {
+        setStatusMsg(prettyToken(res.data?.reason || "dispatch_unavailable"), true);
+        return;
+      }
+      latestStoryArcs = res.data;
+      renderCivilianJourney();
+      await refreshAll({forceState: true, includeSecondary: true});
+    }));
+    content.push(button);
+  }
+  const decks = {
+    comms: ["Open Comms", "combat", "puCommsDeckDetails"],
+    rescue: ["Open Sector Events", "fleet", "puCrisesDetails"],
+    salvage: ["Open Salvage", "combat", "puTetherDetails"],
+    freight: ["Open Freight", "industry", "puTradeBox"],
+  };
+  if (Object.hasOwn(decks, journey.action)) {
+    const [label, deck, target] = decks[journey.action];
+    content.push(mkEl("button", {type: "button", className: "btn teal", textContent: label, onClick: () => {
+      applyPuUiMode("advanced");
+      applyPuViewMode(journey.action === "freight" ? "market" : "split");
+      applyPuDeckFilter(deck);
+      const section = $(target);
+      if (section instanceof HTMLDetailsElement) section.open = true;
+      section?.scrollIntoView({block: "start"});
+    }}));
+  }
+  card.replaceChildren(...content);
+}
+
 function renderActiveMissionCard() {
   const cardEl = $("puActiveMissionCard");
   if (!cardEl) return;
   renderCeresCareer();
+  renderCivilianJourney();
   const badgeEl = $("puMissionBadge");
   const costPill = $("puMissionCostPill");
   const payPill = $("puMissionPayPill");

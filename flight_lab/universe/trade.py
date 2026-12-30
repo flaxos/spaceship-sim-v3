@@ -456,6 +456,7 @@ class StationProject:
     supply_note: str = ""
     commissioning_note: str = ""
     outcome_note: str = ""
+    dispatch_only: bool = False
 
     def all_materials_minor(self) -> tuple[tuple[str, int], ...]:
         items: list[tuple[str, int]] = [(self.commodity_id, int(self.quantity_minor))]
@@ -466,6 +467,23 @@ class StationProject:
 
 
 STATION_PROJECTS = (
+    StationProject(
+        project_id="ceres_high_drive_bank",
+        title="High Depot Cargo Drive Bank",
+        source_station_id="ceres_low_depot",
+        source_body_id="ceres",
+        station_id="ceres_high_depot",
+        station_body_id="ceres",
+        commodity_id="machine_parts_kg",
+        quantity_minor=120 * MINOR_PER_UNIT,
+        full_reward_minor=145_000,
+        cargo_rate_multiplier=1.25,
+        commissioning_duration_ns=900 * NS_PER_SECOND,
+        supply_note="Collect the replacement drive kit at Low Depot and deliver it under the yard freight order.",
+        commissioning_note="The yard is load-testing the replacement drive bank (15 minutes).",
+        outcome_note="Second handling line online. Cargo transfer rates are 25% higher.",
+        dispatch_only=True,
+    ),
     StationProject(
         project_id="ceres_high_cargo_gantry",
         title="Ceres High Cargo Gantry",
@@ -1120,14 +1138,20 @@ class PhysicalTradeEngine:
         }
 
     def _project_is_unlocked(self, project: StationProject) -> bool:
+        if project.dispatch_only and project.project_id not in self.station_project_states:
+            return False
         prereq = project.prerequisite_project_id
         if not prereq:
             return True
         return prereq in self.commissioned_station_projects
 
     def _project_for_freight(self, ctr: FreightContract) -> StationProject | None:
+        project_id = ctr.pricing_breakdown.get("station_project_id")
+        tagged = self._station_projects.get(project_id)
+        if tagged and tagged.dispatch_only:
+            return tagged
         for project in self._station_projects.values():
-            if not self._project_is_unlocked(project):
+            if project.dispatch_only or not self._project_is_unlocked(project):
                 continue
             if project.station_id != ctr.dest_station_id:
                 continue
@@ -1190,6 +1214,50 @@ class PhysicalTradeEngine:
                 events.extend(self._advance_station_projects(int(epoch_ns or self._current_epoch_ns())))
         return events
 
+    def request_station_project(self, project_id: str, source_ref: str, epoch_ns: int) -> None:
+        project = self._station_projects.get(project_id)
+        if project is None or not project.dispatch_only or project_id in self.station_project_states:
+            return
+        state = {"status": "SUPPLYING", "source_ref": source_ref}
+        self.station_project_states[project_id] = state
+        self._offer_dispatch_project(project, state, epoch_ns)
+        self._dirty_sql = True
+
+    def _offer_dispatch_project(self, project: StationProject, state: dict, epoch_ns: int) -> None:
+        current = self.contracts.get(state.get("contract_id"))
+        if current and current.deadline_ns > epoch_ns and current.status in (
+            "OFFERED", "RESERVED", "ACCEPTED", "IN_PROGRESS",
+        ):
+            return
+        quantity = project.quantity_minor
+        if (self.available_stock_minor(project.source_station_id, project.commodity_id) < quantity
+                or self.available_capacity_minor(project.station_id, project.commodity_id) < quantity):
+            return
+        offer = self.create_dynamic_contract(
+            title=f"{project.title} · Replacement Kit",
+            source_station_id=project.source_station_id, dest_station_id=project.station_id,
+            commodity_id=project.commodity_id, quantity_minor=quantity, reward_minor=project.full_reward_minor,
+            deadline_ns=epoch_ns + PROJECT_FREIGHT_TERM_NS, epoch_ns=epoch_ns,
+            source="YARD_DISPATCH", mission_kind="MAINTENANCE",
+            pricing_breakdown={"station_project_id": project.project_id},
+        )
+        if offer:
+            state["contract_id"] = offer.contract_id
+
+    def _receive_dispatch_project(self, ctr: FreightContract, receipt_id: str, epoch_ns: int) -> None:
+        project_id = ctr.pricing_breakdown.get("station_project_id")
+        project = self._station_projects.get(project_id)
+        state = self.station_project_states.get(project_id)
+        if (not project or not project.dispatch_only or not state or state["status"] != "SUPPLYING"
+                or state.get("contract_id") != ctr.contract_id):
+            return
+        taken = self.consume_station_upkeep(
+            station_id=ctr.dest_station_id, commodity_id=ctr.commodity_id, quantity_minor=ctr.delivered_minor,
+            epoch_ns=epoch_ns, reason=f"station_construction:{project_id}",
+        )
+        state.update(status="COMMISSIONING", commissioning_work_ns=0, last_commissioning_ns=epoch_ns,
+                     materials_consumed_minor={ctr.commodity_id: taken}, delivery_receipt_id=receipt_id)
+
     def _advance_station_projects(self, epoch_ns: int) -> list[dict[str, Any]]:
         review_due = epoch_ns >= self._next_project_review_ns
         if review_due:
@@ -1228,6 +1296,11 @@ class PhysicalTradeEngine:
                         "project_id": pid,
                         "epoch_ns": int(epoch_ns),
                     })
+                continue
+
+            if project.dispatch_only:
+                if review_due:
+                    self._offer_dispatch_project(project, pstate, epoch_ns)
                 continue
 
             mats = project.all_materials_minor()
@@ -1369,6 +1442,8 @@ class PhysicalTradeEngine:
             stock = min(project.quantity_minor, self.available_stock_minor(sid, project.commodity_id))
             done_ns = self.commissioned_station_projects.get(pid)
             pstate = self.station_project_states.get(pid) if isinstance(self.station_project_states.get(pid), dict) else {}
+            if project.dispatch_only and pstate.get("status") == "SUPPLYING":
+                stock = 0
             rate = self._station_rate_minor_s(sid, "cargo_kg_s", 25.0) / MINOR_PER_UNIT
             refuel_rate = self._station_rate_minor_s(sid, "refuel_main", 20.0) / MINOR_PER_UNIT
             station_name = self.catalogue.stations[sid].name
@@ -1377,6 +1452,8 @@ class PhysicalTradeEngine:
             for cid_m, req_m in mats:
                 spec_m = self.commodity_specs[cid_m]
                 avail_m = min(req_m, self.available_stock_minor(sid, cid_m)) if done_ns is None and pstate.get("status") not in ("COMMISSIONING", "DEFERRED_COMMISSIONING") else req_m
+                if project.dispatch_only and pstate.get("status") == "SUPPLYING":
+                    avail_m = 0
                 materials_rows.append({
                     "commodity_id": cid_m,
                     "name": spec_m.name,
@@ -3042,6 +3119,8 @@ class PhysicalTradeEngine:
                 "settlement_kind": str(settlement_kind),
                 "epoch_ns": int(epoch_ns),
             }
+        if settlement_kind == "COMPLETED":
+            self._receive_dispatch_project(ctr, self.custody_receipts[custody_ref]["receipt_id"], epoch_ns)
         # Refund any remainder on PRO_RATA short delivery
         leftover = max(0, esc.amount_minor - esc.released_minor - esc.refunded_minor)
         if leftover > 0:

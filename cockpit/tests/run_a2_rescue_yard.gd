@@ -132,6 +132,24 @@ func _transfer(panel: Control, station: String) -> bool:
 	)
 
 
+func _open_journey(panel: Control, journey_id: String) -> bool:
+	if not panel._story_arcs_box.visible:
+		panel._story_arcs_toggle_btn.pressed.emit()
+	if not await _wait_for(func() -> bool:
+		var card: Node = panel.find_child("PuCivilianJourneyJournal", true, false)
+		return card != null and card.get_child_count() == 2 and card.get_child(1).is_visible_in_tree()
+	):
+		push_error("Native story journal did not display the dispatch button")
+		return false
+	var button: Button = panel.find_child("PuCivilianJourneyJournal", true, false).get_child(1)
+	button.pressed.emit()
+	return await _wait_for(func() -> bool:
+		var story: Dictionary = panel._state.get("story_arcs", {})
+		var journey: Variant = story.get("journey")
+		return journey is Dictionary and journey.get("arc_id") == journey_id and journey.get("status") == "offered"
+	)
+
+
 func _run() -> void:
 	var helm := await _join_persistent_universe()
 	if helm == null:
@@ -154,6 +172,8 @@ func _run() -> void:
 			ok = await _transfer(panel, target)
 		"overhaul":
 			ok = await _overhaul(panel, target)
+		"journey":
+			ok = await _open_journey(panel, target)
 	if ok:
 		print("PASS Main Menu join and native %s: %s" % [action, target])
 	else:
