@@ -210,7 +210,7 @@ func update_state(snapshot: Dictionary) -> void:
 	var can_decode_docked := bool(snapshot.get("can_decode_docked", false))
 	var boxes_all: Array = snapshot.get("black_boxes", []) if snapshot.get("black_boxes") is Array else []
 	for bv0 in boxes_all:
-		if bv0 is Dictionary and not bool((bv0 as Dictionary).get("decoded", false)):
+		if bv0 is Dictionary and not bool(bv0.get("decoded", false)) and bool(bv0.get("can_decode", true)):
 			var bid0 := str((bv0 as Dictionary).get("box_id", (bv0 as Dictionary).get("id", "")))
 			if not bid0.is_empty():
 				_first_undecoded_box_id = bid0

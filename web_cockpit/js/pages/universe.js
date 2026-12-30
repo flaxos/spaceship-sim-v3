@@ -3785,7 +3785,7 @@ function renderCommsDeck() {
 
   const deckSig = JSON.stringify({
     canDecode,
-    boxes: boxes.map((b) => [b.box_id || b.id, b.decoded, b.decoded_station_id]),
+    boxes: boxes.map((b) => [b.box_id || b.id, b.decoded, b.decoded_station_id, b.can_decode]),
     hist: hist.map((h) => [h.id, h.status, h.choice]),
   });
   if (deckSig === lastCommsDeckSig) return;
@@ -3811,7 +3811,7 @@ function renderCommsDeck() {
         const decTag = b.decoded ? ` [DECODED @ ${stationLabel(b.decoded_station_id || "")}]` : " [UNDECODED]";
         info.textContent = `[${String(b.method || "salvage").toUpperCase()}] ${b.title || b.box_id}${decTag} — ${b.summary || ""}`;
         row.appendChild(info);
-        if (!b.decoded && canDecode) {
+        if (!b.decoded && canDecode && b.can_decode !== false) {
           const dbtn = document.createElement("button");
           dbtn.type = "button";
           dbtn.className = "btn green";

@@ -768,6 +768,8 @@ class SectorCrisisDirector:
         wreck_id: str,
         account_id: str,
         now_ns: int,
+        *,
+        persist: bool = True,
     ) -> list[dict[str, Any]]:
         """Settle matching SOL_RESCUE_EXPEDITION on tow-collar delivery or black-box decode."""
         if not self.active_crises:
@@ -777,12 +779,12 @@ class SectorCrisisDirector:
             cr = self.active_crises.get(cid)
             if cr is None or cr.status != "ACTIVE" or cr.kind != "SOL_RESCUE_EXPEDITION":
                 continue
-            if cr.target_entity_id != str(wreck_id):
+            if cr.target_entity_id != str(wreck_id) or now_ns >= cr.deadline_ns:
                 continue
             acct = str(account_id or "acc_captain")
             cr.progress_kg = 1.0
             cr.contributions_by_account[acct] = 1.0
-            evs.append(self._settle_crisis(cr, resolver_account_id=acct, now_ns=int(now_ns)))
+            evs.append(self._settle_crisis(cr, resolver_account_id=acct, now_ns=int(now_ns), manual_persist=persist))
         return evs
 
     def advance_to(self, now_ns: int) -> list[dict[str, Any]]:

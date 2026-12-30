@@ -551,7 +551,8 @@ def compute_pu_local_assist(
         err_d = norm(err_p)
 
         # Already safely on station!
-        if ent_kind != "race_gate" and abs(dist_m - standoff_m) <= max(45.0, 0.15 * standoff_m) and v_rel_mag <= 1.2:
+        arrival_tolerance_m = 30.0 if ent_kind == "wreck" else max(45.0, 0.15 * standoff_m)
+        if ent_kind != "race_gate" and abs(dist_m - standoff_m) <= arrival_tolerance_m and v_rel_mag <= 1.2:
             omega_b, _ = _slew_nose_to_dir_body_omega(q_cur, u_to_tgt)
             if v_rel_mag <= 0.18 and err_d <= 20.0:
                 return AssistCommand(omega_body=omega_b, phase="ON_STATION")

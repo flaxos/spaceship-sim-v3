@@ -3711,6 +3711,7 @@ class PhysicalTradeEngine:
         epoch_ns: int,
         max_range_m: float = 120.0,
         max_rel_speed_mps: float = 2.0,
+        allow_recorder_only: bool = False,
     ) -> dict[str, Any]:
         """Physically recover surviving cargo lots & bounded hull alloy from an orbiting WRECK (PU-21)."""
         self._ensure_live_indexes()
@@ -3723,6 +3724,9 @@ class PhysicalTradeEngine:
             return {"ok": False, "reason": "ship_is_docked"}
         if wreck_record is None or getattr(wreck_record, "kind", "") != "WRECK":
             return {"ok": False, "reason": "unknown_wreck"}
+
+        if wreck_record.lifecycle == "RETIRED" or wreck_record.manifest.get("delivered"):
+            return {"ok": False, "reason": "wreck_unavailable"}
 
         wid = str(wreck_record.entity_id)
         w_body = str(wreck_record.manifest.get("primary_body_id") or wreck_record.frame_id.replace("BCI:", ""))
@@ -3740,7 +3744,7 @@ class PhysicalTradeEngine:
         cur_mass = self.recompute_ship_cargo_mass(ship_id)
         cap_kg = float(node.engineering.cargo_cap_kg)
         free_kg = max(0.0, cap_kg - cur_mass)
-        if free_kg <= 1e-3:
+        if free_kg <= 1e-3 and not allow_recorder_only:
             return {"ok": False, "reason": "cargo_hold_full", "free_kg": 0.0}
 
         recovered_items: list[dict[str, Any]] = []
@@ -3840,15 +3844,16 @@ class PhysicalTradeEngine:
                     epoch_ns=int(epoch_ns),
                 )
 
-        if not recovered_items:
+        if not recovered_items and not allow_recorder_only:
             if not matching_lots and alloy_rem <= 1e-3:
                 return {"ok": False, "reason": "wreck_already_stripped", "wreck_id": wid}
             return {"ok": False, "reason": "cargo_hold_full", "wreck_id": wid}
 
         new_mass = self.recompute_ship_cargo_mass(ship_id)
-        self._dirty_sql = True
-        if self.on_trade_mutated is not None:
-            self.on_trade_mutated(ship_id, True)
+        if recovered_items:
+            self._dirty_sql = True
+            if self.on_trade_mutated is not None:
+                self.on_trade_mutated(ship_id, True)
         return {
             "ok": True,
             "wreck_id": wid,

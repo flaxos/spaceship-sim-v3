@@ -1278,6 +1278,7 @@ class CeresPersistentWorld:
                     w_rec = r
         if w_rec is None or w_rec.kind != "WRECK":
             return {"ok": False, "reason": "no_nearby_wreck"}
+        recorder_only = self.comms.has_unclaimed_rescue_recorder(w_rec)
         res = self.trade.recover_wreck_cargo(
             ship_id=ship_id,
             wreck_record=w_rec,
@@ -1285,6 +1286,7 @@ class CeresPersistentWorld:
             epoch_ns=now_ns,
             max_range_m=SALVAGE_MAX_RANGE_M,
             max_rel_speed_mps=SALVAGE_MAX_SPEED_MPS,
+            allow_recorder_only=recorder_only,
         )
         if not res.get("ok"):
             return res
@@ -2196,6 +2198,10 @@ class CeresPersistentWorld:
 
         resolved_tid = str(eng["target_id"])
         actor.selected_target_id = resolved_tid
+        target_record = self.runtime.registry.get(resolved_tid)
+        if target_record is not None and target_record.kind == "WRECK":
+            actor.pu_selected_target_id = resolved_tid
+            actor.pu_selected_berth_id = None
         actor.pilot.armed = False
         actor.pilot.throttle = 0.0
         actor.pilot.translation = (0.0, 0.0, 0.0)
@@ -2628,7 +2634,7 @@ class CeresPersistentWorld:
             res["event_seq"] = ev["event_seq"]
             wid_dec = str(res.get("wreck_id") or "")
             if wid_dec and hasattr(self, "crises"):
-                for cev in self.crises.on_wreck_recovered(wid_dec, str(principal_id), now_ns):
+                for cev in self.crises.on_wreck_recovered(wid_dec, str(principal_id), now_ns, persist=False):
                     if isinstance(cev, dict) and cev.get("ok"):
                         self.runtime._record_event(
                             kind="pu_sector_crisis_resolved",
@@ -2637,6 +2643,7 @@ class CeresPersistentWorld:
                             principal_id=str(principal_id),
                             payload=cev,
                         )
+            self._on_comms_mutated(str(ship_id))
         return res
 
     def get_ship_mining(self, ship_id: str, *, account_id: str) -> dict[str, Any]:
@@ -3528,6 +3535,8 @@ class CeresPersistentWorld:
                         entity_id=cro_ev.get("ship_id"),
                         payload=cro_ev,
                     ))
+                    if cro_ev.get("kind") == "maintenance_order_completed":
+                        self._persist_or_defer()
             if hasattr(self, "companies") and (not use_lazy or ((commit_tick % 60) == 0)):
                 for co_ev in self.companies.advance_to(commit_ns):
                     all_events.append(self.runtime._record_event(
@@ -3771,6 +3780,7 @@ class CeresPersistentWorld:
         max_sim_s = 7_200.0
         sim_cap_ns = t_sim_start_ns + int(round(max_sim_s * NS_PER_SECOND))
         rcs_prof = PROPULSION_PROFILES["rcs_hydrazine"]
+        target_record = self.runtime.registry.get(target_id)
         ast_orders = self.autonomy.get_standing_orders(ship_id)
 
         reached = False
@@ -3801,6 +3811,8 @@ class CeresPersistentWorld:
                 t_node = self.scheduler.nodes[tracked_ship_id]
                 if int(t_node.epoch_ns) < now_ns and t_node.fidelity != "DESTROYED":
                     self.scheduler._advance_single_node(t_node, now_ns)
+            if target_record is not None and target_record.kind == "WRECK":
+                self.combat.advance_wreck_to(target_record, now_ns)
             ref = _resolve_reference_target(
                 node,
                 self.catalogue,
@@ -3958,6 +3970,8 @@ class CeresPersistentWorld:
                     entity_id=str(pb_ev.get("ship_id") or ship_id),
                     payload=pb_ev,
                 )
+        if target_record is not None and target_record.kind == "WRECK":
+            self.combat.advance_wreck_to(target_record, final_ns)
         self.materialize_all_nodes(final_ns)
         self.sync_ship_actors_from_nodes()
         if not self.store.read_only:
