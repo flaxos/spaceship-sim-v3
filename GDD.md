@@ -1,5 +1,7 @@
 # Spaceship Sim V3 · North Star, GDD and delivery plan
-Status: revised proposal for Flax. Supersedes the earlier terminal-first recommendation. At the Sprint 0 planning review the linked [V3 repository](https://github.com/flaxos/spaceship-sim-v3) was public and empty. This planning folder was outside Git. V2 source baseline: `de20f5e777775e86283725200f261bc6d743c078`.
+This is the game design and product north star. See the [documentation index](docs/README.md) and [active sprint status](docs/persistent/LIVING_SOL_ADVENTURES_ROADMAP.md#current-sprint-status) for delivery and verification.
+
+**Sprint 0 provenance.** The revised proposal for Flax superseded the earlier terminal-first recommendation. At planning review the linked [V3 repository](https://github.com/flaxos/spaceship-sim-v3) was public and empty. This planning folder was outside Git. V2 source baseline: `de20f5e777775e86283725200f261bc6d743c078`.
 
 ## The game
 
@@ -26,11 +28,11 @@ Preserve 3D inertia, mass, orientation, acceleration/G, velocity frames, finite 
 
 ### Persistent Universe and careers
 
-**Approved direction · 15 December 2026 · Planned mode.** A private crew can keep a ship and a career in a populated, real-scale Solar System. Fly from the existing Godot bridge, compare routes and authorize a bounded sequence of burns, coasts, corrections and arrival actions. A crewmate can watch the engineering margins, take over by agreement or check the voyage from ShipOS. On return, the bridge explains what happened, who has control, what comes next and which decisions still need a person.
+**Product direction approved 15 December 2026.** A private crew can keep a ship and a career in a populated, real-scale Solar System. Fly from the existing Godot bridge, compare routes and authorize a bounded sequence of burns, coasts, corrections and arrival actions. A crewmate can watch the engineering margins, take over by agreement or check the voyage from ShipOS. On return, the bridge explains what happened, who has control, what comes next and which decisions still need a person.
 
 The host keeps one shared, administrator-configured clock. Closing the last client leaves ships exposed to detection, collision, depletion, damage and permanent loss. Server downtime is different. An administrator previews the consequences and chooses whether to freeze or advance the world. Multiple propulsion technologies, physical orbital transfers and finite NPC freight make time, fuel, supplies and destination choice matter.
 
-The first playable journey connects two stations orbiting real Ceres. The career continues through all eight planets, their principal moons, the Belt and outer settlements. The existing scenarios, tutorials, campaign, sandbox, local time controls and saves keep their own rules. See the [approved programme](docs/persistent/PERSISTENT_UNIVERSE_PROGRAMME.md) and [sprint sequence](ROADMAP.md#persistent-universe).
+The first playable journey connects two stations orbiting real Ceres. The career continues through all eight planets, their principal moons, the Belt and outer settlements. The existing scenarios, tutorials, campaign, sandbox, local time controls and saves keep their own rules. See the [original PU programme](docs/persistent/PERSISTENT_UNIVERSE_PROGRAMME.md) and [current Living Sol Adventures direction](docs/persistent/LIVING_SOL_ADVENTURES_ROADMAP.md).
 
 ## What V2 taught us
 This is a representative historical audit of key sprints, issues, merged cuts, and proof records, not a claim to have read every commit or run a new live playtest.
@@ -85,7 +87,9 @@ At planning-doc deployment, flax-lab had about 3.0 GiB free. That's enough to re
 
 Flax approved the proposed synthetic manual-flight fixture, fixed 1,000 kg mass and separate 120 s main-drive and 60 s RCS effort reserves. Kinematic rotation uses neither reserve. The 25 m radius, 0.5 m/s speed ceiling and 180-tick dwell remain provisional until the human keyboard trial. The Sprint 0 ledger preserves the historical V2 baseline and the status of its local probes. Sprint 1 evidence applies to the V3 fixture.
 
-## Post-Sprint-5 alignment decisions (Phase 2 / Sprint 6+ direction — NOT YET IMPLEMENTED)
+## Post-Sprint-5 alignment decisions (Phase 2 / Sprint 6+ direction)
+
+These notes capture the proposal at the end of Sprint 5. See the [delivery ledger](ROADMAP.md#2-now--next--horizon--sprint-progression-from-basics-to-polish) for subsequent implementation.
 
 Following Sprints 1–5 local completion (`90aae2d`/`af9043e`) and an interactive design alignment audit against V2 history, Flax locked the Phase 2 evolution path (gated behind human + physical HOTAS UAT on the current build):
 

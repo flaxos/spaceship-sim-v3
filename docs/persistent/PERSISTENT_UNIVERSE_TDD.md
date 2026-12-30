@@ -3,7 +3,7 @@
 
 **Programme approved 15 December 2026 (Australia/Sydney).** D01–D10 are requirements. Engineering choices and benchmark thresholds remain proposals until reviewed and measured.
 
-This is the supplied PU-1.0 specification. Section 1 records its author's earlier remote inspection. Use the [local audit and delivery gates](PERSISTENT_UNIVERSE_PROGRAMME.md) and [handoff](IMPLEMENTATION_HANDOFF.md) for the checkout baseline, current assignments and working rules. The original implementation prompt supplied context only. References below to `persistent_schema.sql` refer to the [unapplied schema proposal](persistent_schema.proposed.sql).
+This is the supplied PU-1.0 specification. Section 1 records its author's earlier remote inspection. The [original programme](PERSISTENT_UNIVERSE_PROGRAMME.md) and [PU-00–PU-02 handoff](IMPLEMENTATION_HANDOFF.md) record the design-era baseline. See the [current sprint status](LIVING_SOL_ADVENTURES_ROADMAP.md#current-sprint-status) for sequencing, [accepted decisions](../../DECISIONS.md) for later engineering contracts, and the [checked-in V2 API schema](../openapi_v2.json) for implemented HTTP interfaces. The original implementation prompt supplied context only. References below to `persistent_schema.sql` refer to the [unapplied schema proposal](persistent_schema.proposed.sql).
 
 ## 0. Executive direction
 

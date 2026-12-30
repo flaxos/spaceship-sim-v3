@@ -1,8 +1,30 @@
 # Living Sol: Adventures & Consequences
 ## Spaceship Sim V3 — persistent universe gameplay, pacing and cinematic expansion
 
-**Status:** proposed implementation runway, 30 December 2026. No gameplay code changed by this document. All tuning targets below are proposed starting points, not observed playtest results. Treat the GDD as the north star and reconcile this runway with the active sprint before implementation.
-**Baseline:** main `bbbdcecdd8782afb43e342d0a108511444d02f47`, [PR #145](https://github.com/flaxos/spaceship-sim-v3/pull/145). Local or later remote changes may supersede this baseline: inspect before editing.
+The [GDD](../../GDD.md) sets the product direction. The numbered sections preserve the design and acceptance criteria from the 30 December 2026 plan, based on main `bbbdcec` and [PR #145](https://github.com/flaxos/spaceship-sim-v3/pull/145). Tuning proposals remain provisional until measured.
+
+## Current sprint status
+
+| Sprint | Delivery status | Evidence or dependency |
+| --- | --- | --- |
+| [A0](#a0--experience-baseline-current-state-reconciliation-and-design-contracts) | Baseline recorded | Fresh Ceres freight and passenger traces with an isolated starting save and repeatable harness. [A0/A1 report](LIVING_SOL_A0_A1.md) |
+| [A1](#a1--first-hour-career-progression-and-meaningful-decisions) | Starter career slice merged | Guided freight and passenger voyages with custody, settlement and SQLite rejoin. [PR #147](https://github.com/flaxos/spaceship-sim-v3/pull/147) |
+| [A2](#a2--context-aware-encounter-orchestration) | Automated gate passed | Civilian encounter catalogue, schedule, outcomes, survey, rescue and repeat yard with live two-owner and native-render evidence. [A2 report](LIVING_SOL_A2_RATIONS_WATCH.md) |
+| [A3](#a3--authored-journeys-and-systemic-aftermath) | Next | Build authored journeys on the A2 encounter and consequence paths. [Kickoff checklist](#a3-kickoff-checklist) |
+| [A4](#a4--voyage-life-crew-return-brief-and-interruption-handling) | Planned | Depends on A2 and integrates A3. |
+| [A5](#a5--busier-distinctive-sol) | Planned | Depends on A3 and A4. |
+| [A6](#a6--career-balancing-economies-of-attention-and-replayability) | Planned | Depends on A1–A5. |
+| [A7](#a7--cinematic-title-sequence-a-ship-with-a-story) | Planned | Capture preparation can start after A0. Integrate after the A5 visual pass when practical. |
+| [A8](#a8--vertical-campaign-integration-shakedown-release-and-handover) | Planned | Integrates A0–A7 and verifies the release candidate. |
+| [A9](#a9--godot-engine-modernization) | Planned last | Starts after the verified A8 release candidate. Retain Godot 4.4.1 as the comparison and rollback baseline. |
+
+**Open acceptance and performance.** A2 human play and physical Android acceptance remain open. The sustained A2 load and desktop measurements passed their automated gate. Orbital frame hitches remain intermittent. [PR #159](https://github.com/flaxos/spaceship-sim-v3/pull/159) removed duplicate checkpoint serialization. Its merged-main CI passed the 120 ms median checkpoint budget, and the 80 ms local target remains open. See the [verification ledger](../../TEST_EVIDENCE.md#living-sol-adventures-a2-and-checkpoint-follow-up) for scope and results.
+
+### A3 kickoff checklist
+
+1. Start with **The Last Shift** at Ceres. Write its beat graph and role variants using existing freight, rescue, hails, receipts and dockyard services. Map the normal delivery, player assistance and relay branches, including decline, expiry, partial completion and reconnect.
+2. Use one disposable Sol save and ordinary player entry points to prove the whole chain before expanding. Verify real movement, cargo and service changes, exactly-once rewards and a later arrival at the changed port. Record the commit, seed, entry point and observed results.
+3. Extend the same data-driven journal and authoring validation to **The Quiet Lantern** and **Bread and Water**. Keep the three-chain, twelve-template exit criteria in [A3 delivery scope](#a3--authored-journeys-and-systemic-aftermath). Record browser, native, physical and human evidence separately as each is collected.
 
 ## 1. The experience we are building
 
@@ -214,8 +236,6 @@ The point is the visual language of grounded space opera: harsh light, scale, da
 - Maintain a compact running ledger: sprint ID, status, base/head, what player can now do, remaining defects, evidence links, live UAT caveats, next dependencies, migration compatibility, quota/disk guard. Preserve handoff if budget runs out. At two unsuccessful attempts on the same blocker, stop repeating, isolate cause, record repair/rethink/park decision and continue independent docs/content.
 - Reconcile any existing roadmap changes, tests and decisions, do not overwrite ongoing development. At end of each phase provide actual proof to user with one concise PR update. Include no secrets or private access configuration in footage or docs.
 
-## 8. Copy/paste kickoff for an implementation agent
+## 8. Implementation kickoff
 
-Work in the existing Spaceship Sim V3 checkout. Read AGENTS.md, GDD.md, ROADMAP.md, TEST_EVIDENCE.md and docs/persistent/LIVING_SOL_ADVENTURES_ROADMAP.md. This programme is the agreed direction: make the PU a compelling playable career with interwoven authored and procedural adventures, consequences, a lively world, balanced access to meaningful jobs and an opening cinematic made from real in-game replay footage. Preserve the hard-sim foundation and current player saves.
-
-First reconcile local and remote state, current writer, existing F-01–F-04, PU-31/36/37, creator/replay tools and PR #145. Establish A0 evidence, distinguish implemented features from unverified experience, and produce an actionable ordered ledger. Then deliver A1 through A8 in dependency order with coherent, fully integrated PRs. Start A9 after the A8 release candidate is verified. Take A7 capture preparation independently only when it won't conflict with the writer or storage. Do not stop after a single superficial feature; a sprint's success is the complete ordinary-input loop, visible persistent aftermath and tested continuation, not a new menu or fake fixture. Complete as much of the programme as the available quota permits, reserving time for verification and a concise recovery handoff. Keep code and art style consistent with the existing original universe. Preserve the single Python simulation and shared clock. Schedule Godot version changes in A9. When a genuine blocker prevents one item, preserve evidence, park it and continue unrelated content/test preparation. Report actual proof and unrun UAT separately.
+Work in the existing checkout. Use the [repository rules](../../AGENTS.md), [game design](../../GDD.md), [current sprint status](#current-sprint-status) and [verification ledger](../../TEST_EVIDENCE.md). Use the [A3 kickoff checklist](#a3-kickoff-checklist) for the next assignment. Recheck the current branch, other writers, disk and upstream before starting. Use disposable saves for proof and preserve the active player world. Keep Python authoritative and record the ordinary-input path through persistent aftermath. Use the sprint exit criteria to decide when to advance.

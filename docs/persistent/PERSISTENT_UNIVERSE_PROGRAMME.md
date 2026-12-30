@@ -1,10 +1,10 @@
 # Persistent Universe programme
 
-**Approved by Flax on 15 December 2026 · Implementation pending**
+**Historical programme approved by Flax on 15 December 2026.** Implementation was pending at approval. The [delivery ledger](../../ROADMAP.md#persistent-universe) tracks the original PU sprints. The [Living Sol sprint status](LIVING_SOL_ADVENTURES_ROADMAP.md#current-sprint-status) supersedes this programme for current sequencing.
 
 A crew leaves a real berth, approves a voyage and closes every client. Hours later the bridge shows where the ship actually went, what it consumed and what decisions remain. The crew may find a changed market, a damaged ship or a permanent loss. A complete career spans the populated Solar System.
 
-[Roadmap and status](../../ROADMAP.md#persistent-universe) · [Game design](../../GDD.md#persistent-universe-and-careers) · [Technical design](PERSISTENT_UNIVERSE_TDD.md) · [Next assignments](IMPLEMENTATION_HANDOFF.md)
+[Roadmap and status](../../ROADMAP.md#persistent-universe) · [Game design](../../GDD.md#persistent-universe-and-careers) · [Technical design](PERSISTENT_UNIVERSE_TDD.md) · [Original PU-00–PU-02 assignments](IMPLEMENTATION_HANDOFF.md)
 
 ## What was approved
 

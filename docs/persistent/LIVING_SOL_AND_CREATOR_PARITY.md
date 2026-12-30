@@ -1,6 +1,6 @@
 # Living Sol, freight careers and native Creation Suite
 
-Status: Living Sol roadmap design with a first Ceres freight slice. Build on [PU-08 through PU-11](PERSISTENT_UNIVERSE_PROGRAMME.md), the current flight/navigation fixes, and the existing [Creation Suite runway](../../ROADMAP.md#built-in-creation-suite-modding--director-tools-approved-post-pu-runway--cs-01cs-08). The role of each region below is a proposed in-game economy, not a claim that these industries exist today.
+Historical design brief for the delivered [LS-01–LS-04 workstream](../../ROADMAP.md#living-sol-freight-careers-and-native-creation-suite). The [Living Sol Adventures roadmap](LIVING_SOL_ADVENTURES_ROADMAP.md) now guides new gameplay work. Build on [PU-08 through PU-11](PERSISTENT_UNIVERSE_PROGRAMME.md), the current flight/navigation fixes, and the existing [Creation Suite runway](../../ROADMAP.md#built-in-creation-suite-modding--director-tools-approved-post-pu-runway--cs-01cs-08). The role of each region below is a proposed in-game economy, not a claim that these industries exist today.
 
 ## 1. Read the bridge before adding to it
 
