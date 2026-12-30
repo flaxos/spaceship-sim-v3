@@ -77,8 +77,16 @@ Run `python3 -m tools.sol_first_hour_trace --career passengers --roll-call --nat
 
 Run `SOL_A2_SOAK_METRICS=1 python3 -m unittest tests.test_sol_civilian_consequences.CivilianSchedulerSoakTests -v` for the two seeded runs. Run `SOL_A2_CLIENT=native python3 -m unittest tests.test_sol_civilian_consequences.CivilianConsequencesTests.test_yard_prep_waits_for_return_and_is_used_once -v` for the native interruption fixture.
 
+## Civilian survey checkpoint
+
+Seed 2026, one captain on the PR #151 game baseline (`99e98db`), using disposable Ceres SQLite. Automated desktop Chrome opened the ordinary `/universe` page and used Fleet Roles to accept the plume survey, fly to the site and collect the sample. The visit undocked from Low Depot and ran the real `RENDEZVOUS_TARGET` controller to `ON_STATION`. The same player rendezvous API flew the return to Low Depot standoff, where the Fleet Roles delivery control settled 1,200 Cr. The test positioned the ship at the berth for the archive hail.
+
+Chrome Comms kept the archive calibration and later read the linked rush dispatch. The test triggered the rush at Low Depot and verified that the persisted private outcome named the same deposit as the public Sector Crises board. A second survey used flight and sampling controls again. Its 16.8 km range, unchanged bounty, sampled status and one-use calibration assignment survived SQLite reopen. Both approaches reached the controller's ordinary close rendezvous. Sampling specifically between the original and calibrated range limits remains untested.
+
+Run `SOL_A2_CLIENT=chrome python3 -m unittest tests.test_sol_civilian_consequences.CivilianConsequencesTests.test_real_sample_settlement_calibrates_the_next_survey -v`. The same test defaults to the REST gateway without browser automation.
+
 ## Remaining A2 acceptance
 
-- Fly the full survey and rescue approaches and repeat-yard voyage through production clients. Exercise a latch interruption during an actual approach and verify that tutorial or training traffic stays isolated from the persistent civilian director.
+- Fly the native Godot survey flow, real rescue approach and repeat-yard voyage through production clients. Complete the survey return latch through ordinary controls and exercise a latch interruption during an actual approach. Verify that tutorial or training traffic stays isolated from the persistent civilian director.
 - Profile representative live owner concurrency and long-duration scheduler CPU, memory, DB/WAL and traffic growth against an established baseline. Verify Comms bounds under sustained traffic and rendered frame time with live clients.
 - Run the packaged Android client on a physical device through private Comms, reconnect and a visible job consequence. Record separate human UAT through the normal game entry points, including a quiet voyage, decline or expiry, a completed dispatch and a later consequence.
