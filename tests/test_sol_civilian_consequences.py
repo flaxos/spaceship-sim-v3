@@ -201,6 +201,7 @@ class CivilianConsequencesTests(unittest.TestCase):
         self.assertEqual(plan.candidate.dest_station_id, destination)
         departure_propellant = node.engineering.main_fuel_kg
         clock = self.world.runtime.clock
+        started_ns = clock.sim_time_ns
         end_ns = int(plan.candidate.arrival_epoch_ns) + 180 * NS_PER_SECOND
         while clock.sim_time_ns < end_ns and node.docked_station_id != destination:
             self.advance(90)
@@ -208,12 +209,18 @@ class CivilianConsequencesTests(unittest.TestCase):
         self.assertEqual(node.docked_berth_id, plan.candidate.dest_berth_id)
         self.assertEqual(plan.status, "COMPLETED")
         self.assertLess(node.engineering.main_fuel_kg, departure_propellant)
+        latch, = (event for event in self.world.autonomy.events
+                  if event["kind"] == "plan_docked" and event["ship_id"] == SHIP
+                  and event["epoch_ns"] > started_ns and event["payload"]["station_id"] == destination)
+        metrics = latch["payload"]["pre_dock_metrics"]
+        self.assertTrue(metrics["corridor_ok"], metrics)
         self.world.persist()
         if browser:
             await browser.text("#puDockPill", "DOCKED")
         if os.environ.get("SOL_A2_JOURNEY_EVIDENCE"):
             print(f"Real transfer to {destination}/{node.docked_berth_id}: "
-                  f"{departure_propellant - node.engineering.main_fuel_kg:.2f} kg main propellant")
+                  f"{departure_propellant - node.engineering.main_fuel_kg:.2f} kg main propellant, "
+                  f"latch at {metrics['range_m']:.2f} m and {metrics['rel_speed_mps']:.3f} m/s")
 
     def test_yard_prep_waits_for_return_and_is_used_once(self):
         path = f"/api/v2/ships/{SHIP}"
