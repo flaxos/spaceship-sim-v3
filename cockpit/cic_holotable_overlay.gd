@@ -45,6 +45,7 @@ var _help_btn: Button
 var _tactical_body: HBoxContainer
 var orbital_panel: PanelContainer
 var _orbital_view_active := false
+var _pending_orbital_snapshot: Variant = null
 var _persistent_mode := false
 var _bar_btns: Array[Button] = []
 var _bar_lbls: Array[Label] = []
@@ -298,6 +299,7 @@ func _ready() -> void:
 	if orbital_panel.has_signal("workspace_view_changed"):
 		orbital_panel.workspace_view_changed.connect(func(_m: String) -> void: _sync_bar_highlights())
 	root_v.add_child(orbital_panel)
+	orbital_panel.visibility_changed.connect(_apply_pending_orbital_snapshot)
 
 	# 2A. LEFT RAIL: Contacts, Uncertain Flares, Last-Known + Embedded Tactical Lesson Card
 	_left_panel = PanelContainer.new()
@@ -2372,6 +2374,7 @@ func set_persistent_mode(enabled: bool) -> void:
 	if enabled:
 		set_orbital_view_enabled(true)
 	else:
+		_pending_orbital_snapshot = null
 		if _role_pill != null:
 			_role_pill.text = "OBSERVER · VIEW ONLY"
 		if _own_status_lbl != null:
@@ -2386,5 +2389,16 @@ func update_persistent_header(role_text: String, status_text: String) -> void:
 
 
 func update_orbital_snapshot(snapshot: Dictionary) -> void:
-	if orbital_panel != null and orbital_panel.has_method("set_orbital_snapshot"):
-		orbital_panel.set_orbital_snapshot(snapshot)
+	_pending_orbital_snapshot = snapshot
+	_apply_pending_orbital_snapshot()
+
+
+func _apply_pending_orbital_snapshot() -> void:
+	if _pending_orbital_snapshot == null or orbital_panel == null:
+		return
+	# A reparented mobile workspace follows its own drawer lifecycle.
+	if is_ancestor_of(orbital_panel) and not orbital_panel.is_visible_in_tree():
+		return
+	var snapshot: Dictionary = _pending_orbital_snapshot
+	_pending_orbital_snapshot = null
+	orbital_panel.set_orbital_snapshot(snapshot)
