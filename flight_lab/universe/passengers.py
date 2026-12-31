@@ -200,6 +200,7 @@ class PassengerServiceDirector:
         self.on_mutated = on_mutated
         self.manifests: dict[str, PassengerManifest] = {}
         self.watch_briefs: dict[str, passenger_watch.PassengerWatch] = {}
+        self.ship_watch_quiet_mode: dict[str, bool] = {}
         self.opened_freight_watches: set[str] = set()
         self.station_arrivals: dict[str, list[dict[str, Any]]] = {}
         self.civilian_holds: dict[str, tuple[str, str, int]] = {}
@@ -597,7 +598,7 @@ class PassengerServiceDirector:
             return {"ok": False, "reason": "ship_destroyed", "http_status": 400}
 
         action = str(payload.get("action", "")).strip().lower()
-        is_watch_action = action in ("watch_open", "watch_dismiss", "watch_serve_meal", "watch_keep_stores")
+        is_watch_action = action in passenger_watch.WATCH_ACTIONS
         if is_watch_action and "CAPTAIN" not in self.world.auth.roles_for_ship(pid, sid):
             return {"ok": False, "reason": "watch_requires_captain", "http_status": 403}
         cmd_id = payload.get("command_id")
@@ -610,9 +611,12 @@ class PassengerServiceDirector:
         now_ns = int(self.world.runtime.clock.sim_time_ns)
         self.ensure_scheduled_services(now_ns)
         mid = str(payload.get("manifest_id", "")).strip()
+        if is_watch_action and not mid and action == "watch_set_quiet_mode":
+            active_w = self.watch_briefs.get(sid)
+            mid = active_w.manifest_id if active_w is not None else ""
         freight_watch = is_watch_action and mid.startswith(passenger_watch.FREIGHT_PREFIX)
         m = passenger_watch.freight_contract(self, mid) if freight_watch else self.manifests.get(mid)
-        if m is None and not freight_watch:
+        if m is None and not freight_watch and action != "watch_set_quiet_mode":
             return self._store_idempotent(pid, cid_k, dig, {"ok": False, "reason": "unknown_manifest", "http_status": 404})
 
         exp_rev = payload.get("expected_revision")
@@ -620,10 +624,12 @@ class PassengerServiceDirector:
             return self._store_idempotent(pid, cid_k, dig, {"ok": False, "reason": "revision_conflict", "current_revision": m.revision, "http_status": 409})
 
         if is_watch_action:
-            reason = passenger_watch.watch_action(self, sid, node, mid, action, now_ns)
+            reason = passenger_watch.watch_action(
+                self, sid, node, mid, action, now_ns, principal_id=pid, payload=payload
+            )
             if reason:
                 return {"ok": False, "reason": reason, "http_status": 409}
-            res = self._store_idempotent(pid, cid_k, dig, {"ok": True, "action": action})
+            res = self._store_idempotent(pid, cid_k, dig, {"ok": True, "action": action, "watch_brief": passenger_watch.watch_brief(self, sid)})
             if self.on_mutated:
                 self.on_mutated(sid)
             return res
@@ -1031,6 +1037,7 @@ class PassengerServiceDirector:
             "hab_berths": berths,
             "watch_brief": watch_brief,
             "watch_candidate": watch_candidate,
+            "watch_quiet_mode": bool(self.ship_watch_quiet_mode.get(sid, False)),
             "cabin_class": cabin_cls,
             "cabin_class_label": CABIN_CLASS_LABELS.get(cabin_cls, "2nd Class (Standard)"),
             "comfort_g_limit": float(CABIN_CLASS_COMFORT_G.get(cabin_cls, COMFORT_G_LIMIT)),
@@ -1075,6 +1082,7 @@ class PassengerServiceDirector:
             "station_arrivals": {k: list(v[-20:]) for k, v in sorted(self.station_arrivals.items())},
             "civilian_holds": self.civilian_holds,
             "watch_briefs": passenger_watch.export_briefs(self.watch_briefs),
+            "ship_watch_quiet_mode": {k: bool(v) for k, v in sorted(self.ship_watch_quiet_mode.items())},
             "opened_freight_watches": sorted(self.opened_freight_watches),
             "command_cache": {
                 f"{k[0]}::{k[1]}": [v[0], v[1]] for k, v in sorted(self._command_cache.items())
@@ -1092,6 +1100,9 @@ class PassengerServiceDirector:
             if isinstance(m, dict) and m.get("manifest_id")
         }
         self.opened_freight_watches = set(saved.get("opened_freight_watches", ()))
+        self.ship_watch_quiet_mode = {
+            str(k): bool(v) for k, v in (saved.get("ship_watch_quiet_mode") or {}).items()
+        }
         self.watch_briefs = passenger_watch.restore_briefs(saved.get("watch_briefs", {}), self.manifests)
         self.civilian_holds = {mid: (str(a), str(s), int(until))
                                for mid, (a, s, until) in saved.get("civilian_holds", {}).items()}

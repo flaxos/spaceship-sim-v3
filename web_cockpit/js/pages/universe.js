@@ -7958,6 +7958,8 @@ async function sendPassengerAction(payload, label) {
   await refreshAll({ forceState: true });
 }
 
+let lastWatchActionSig = "";
+
 function renderPassengerWatch(px) {
   const panel = $("puPassengerWatch");
   if (!panel) return;
@@ -7966,10 +7968,190 @@ function renderPassengerWatch(px) {
   panel.hidden = !(brief || candidate);
   if (panel.hidden) {
     panel.open = false;
+    lastWatchActionSig = "";
     return;
   }
   const manifest = brief || candidate;
   $("puPassengerWatchTitle").textContent = `Watch officer brief · ${manifest.title}`;
+
+  // Contextual watch audio cue when new actionable decision opens (respects Quiet Mode & sound toggle)
+  if (brief) {
+    const actIds = (brief.grouped_notices?.actionable || []).map((n) => n.id).join("|");
+    const sig = `${brief.manifest_id}:${actIds}`;
+    if (lastWatchActionSig && actIds && sig !== lastWatchActionSig && !brief.quiet_mode) {
+      try { PuBridgeAudio.playCue("hail"); } catch (_e) {}
+    }
+    lastWatchActionSig = sig;
+  } else {
+    lastWatchActionSig = "";
+  }
+
+  // Return brief summary
+  const retEl = $("puPassengerWatchReturn");
+  if (retEl) {
+    const rb = brief?.return_brief;
+    retEl.hidden = !rb;
+    if (rb) {
+      const badgeTxt = rb.badge_count > 0 ? `${rb.badge_count} notice(s)` : "All clear";
+      const quietTxt = rb.quiet_mode ? " · Quiet mode on" : "";
+      const nodes = [
+        mkEl("h4", { textContent: `Return brief · ${badgeTxt}${quietTxt}` }),
+        mkEl("p", { textContent: `Position: ${rb.current_position}` }),
+        mkEl("p", { textContent: `Voyage leg: ${rb.completed_leg}` }),
+        mkEl("p", { textContent: `Next step: ${rb.next_action} — ${rb.next_action_reason}` }),
+      ];
+      if (Array.isArray(rb.pending_choices) && rb.pending_choices.length) {
+        nodes.push(mkEl("p", { textContent: `Pending decisions: ${rb.pending_choices.join("; ")}` }));
+      }
+      if (Array.isArray(rb.expired_choices) && rb.expired_choices.length) {
+        nodes.push(mkEl("p", { textContent: `Closed while away: ${rb.expired_choices.join("; ")}` }));
+      }
+      retEl.replaceChildren(...nodes);
+    }
+  }
+
+  // Grouped notifications by significance (Actionable / Advisory / Routine chatter)
+  const noticesEl = $("puPassengerWatchNotices");
+  if (noticesEl) {
+    const gn = brief?.grouped_notices;
+    noticesEl.hidden = !gn;
+    if (gn) {
+      const blocks = [];
+      const addGroup = (key, title, items) => {
+        if (!Array.isArray(items) || !items.length) return;
+        const box = mkEl("div", { className: "pu-watch-section" });
+        box.dataset.watchGroup = key;
+        box.appendChild(mkEl("h4", { textContent: `${title} (${items.length})` }));
+        const ul = mkEl("ul");
+        for (const it of items) {
+          ul.appendChild(mkEl("li", { textContent: `${it.title} — ${it.detail}` }));
+        }
+        box.appendChild(ul);
+        blocks.push(box);
+      };
+      addGroup("actionable", "Action required", gn.actionable);
+      addGroup("advisory", "Port & voyage advisories", gn.advisory);
+      if (!brief.quiet_mode) {
+        addGroup("chatter", "Routine watch notes", gn.chatter);
+      } else if (Array.isArray(gn.chatter) && gn.chatter.length) {
+        blocks.push(mkEl("div", {
+          className: "pu-watch-section",
+          textContent: `Quiet mode active: ${gn.chatter.length} routine watch note(s) muted. Actionable choices remain visible.`,
+        }));
+      }
+      noticesEl.replaceChildren(...blocks);
+    }
+  }
+
+  // Destination conditions & opt-in service preparation offers
+  const destEl = $("puPassengerWatchDestination");
+  if (destEl) {
+    const da = brief?.destination_advice;
+    destEl.hidden = !(brief && da && brief.status === "active");
+    if (!destEl.hidden) {
+      const nodes = [
+        mkEl("h4", { textContent: `Destination port · ${da.station_name}` }),
+        mkEl("p", { textContent: da.port_condition_summary }),
+      ];
+      for (const rl of (da.ship_readiness_lines || [])) {
+        nodes.push(mkEl("p", { textContent: rl }));
+      }
+      const existingKinds = new Set(
+        (brief.bookings || [])
+          .filter((b) => b.status === "BOOKED" || b.status === "READY_AT_BERTH")
+          .map((b) => b.service_kind),
+      );
+      for (const off of (da.service_offers || [])) {
+        const row = mkEl("div", { className: "pu-watch-row" });
+        const costTxt = Number(off.estimated_cost_cr || 0) > 0 ? `~${Number(off.estimated_cost_cr).toFixed(2)} Cr` : "0 Cr";
+        const detailTxt = off.available
+          ? `${off.label} (${costTxt} · ${off.timing_label})`
+          : `${off.label} — Unavailable: ${off.unavailable_reason}`;
+        row.appendChild(mkEl("span", { textContent: detailTxt }));
+        if (px.can_manage_watch && off.available && !existingKinds.has(off.service_kind)) {
+          const btn = mkEl("button", {
+            className: off.recommended ? "btn teal" : "btn",
+            type: "button",
+            textContent: `Book ${off.service_kind === "refuel_main" ? "refuel" : (off.service_kind === "resupply_provisions" ? "provisions" : "inspection")}`,
+          });
+          btn.dataset.watchBookService = off.service_kind;
+          btn.onclick = () => sendPassengerAction(
+            { action: "watch_book_service", manifest_id: manifest.manifest_id, service_kind: off.service_kind },
+            `PREPARED ${off.label.toUpperCase()}`,
+          );
+          row.appendChild(btn);
+        }
+        nodes.push(row);
+      }
+      destEl.replaceChildren(...nodes);
+    }
+  }
+
+  // Active & past service preparation bookings (captain confirmation on berth; zero offline spend)
+  const bkEl = $("puPassengerWatchBookings");
+  if (bkEl) {
+    const bks = Array.isArray(brief?.bookings) ? brief.bookings : [];
+    bkEl.hidden = !bks.length;
+    if (bks.length) {
+      const nodes = [mkEl("h4", { textContent: "Prepared port services (billed only on berth confirmation)" })];
+      for (const bk of bks) {
+        const row = mkEl("div", { className: "pu-watch-row" });
+        const statusTxt = String(bk.status || "").replace(/_/g, " ");
+        row.appendChild(mkEl("span", {
+          textContent: `[${statusTxt}] ${bk.label} @ ${bk.station_name} — ${bk.note || ""}`,
+        }));
+        if (px.can_manage_watch && bk.status === "READY_AT_BERTH") {
+          const fBtn = mkEl("button", { className: "btn green", type: "button", textContent: "Confirm at berth" });
+          fBtn.dataset.watchFulfill = bk.booking_id;
+          fBtn.onclick = () => sendPassengerAction(
+            { action: "watch_fulfill_booking", manifest_id: manifest.manifest_id, booking_id: bk.booking_id },
+            "BOOKED SERVICE CONFIRMED",
+          );
+          row.appendChild(fBtn);
+        }
+        if (px.can_manage_watch && (bk.status === "BOOKED" || bk.status === "READY_AT_BERTH")) {
+          const cBtn = mkEl("button", { className: "btn", type: "button", textContent: "Cancel booking" });
+          cBtn.dataset.watchCancel = bk.booking_id;
+          cBtn.onclick = () => sendPassengerAction(
+            { action: "watch_cancel_booking", manifest_id: manifest.manifest_id, booking_id: bk.booking_id },
+            "SERVICE BOOKING CANCELLED",
+          );
+          row.appendChild(cBtn);
+        }
+        nodes.push(row);
+      }
+      bkEl.replaceChildren(...nodes);
+    }
+  }
+
+  // Optional mid-voyage work (ease drive wear / rest fatigued watch crew)
+  const workEl = $("puPassengerWatchWork");
+  if (workEl) {
+    const work = Array.isArray(brief?.optional_work) ? brief.optional_work : [];
+    workEl.hidden = !(px.can_manage_watch && brief?.status === "active" && work.length);
+    if (!workEl.hidden) {
+      const nodes = [mkEl("h4", { textContent: "Optional coast work" })];
+      for (const item of work) {
+        const row = mkEl("div", { className: "pu-watch-row" });
+        row.appendChild(mkEl("span", { textContent: item.detail }));
+        const wBtn = mkEl("button", { className: "btn teal", type: "button", textContent: item.label });
+        wBtn.dataset.watchWork = item.action;
+        wBtn.onclick = () => sendPassengerAction(
+          {
+            action: item.action,
+            manifest_id: manifest.manifest_id,
+            ...(item.practice ? { practice: item.practice } : {}),
+            ...(item.crew_id ? { crew_id: item.crew_id } : {}),
+          },
+          item.label.toUpperCase(),
+        );
+        row.appendChild(wBtn);
+        nodes.push(row);
+      }
+      workEl.replaceChildren(...nodes);
+    }
+  }
+
   const log = $("puPassengerWatchLog");
   log.hidden = !brief;
   const logText = (brief?.entries || []).map((entry) => entry.text);
@@ -7980,6 +8162,18 @@ function renderPassengerWatch(px) {
   const readout = $("puPassengerWatchReadout");
   if (lines.join("\n") !== Array.from(readout.children, (row) => row.textContent).join("\n")) {
     readout.replaceChildren(...lines.map((textContent) => mkEl("p", { textContent })));
+  }
+  const quietBtn = $("puWatchQuiet");
+  if (quietBtn) {
+    quietBtn.hidden = !(brief && px.can_manage_watch);
+    const isQ = Boolean(brief?.quiet_mode);
+    quietBtn.textContent = isQ ? "Quiet mode: On" : "Quiet mode: Off";
+    quietBtn.setAttribute("aria-pressed", isQ ? "true" : "false");
+    quietBtn.classList.toggle("teal", isQ);
+    quietBtn.onclick = () => sendPassengerAction(
+      { action: "watch_set_quiet_mode", manifest_id: manifest.manifest_id, quiet_mode: !isQ },
+      !isQ ? "WATCH QUIET MODE ON" : "WATCH QUIET MODE OFF",
+    );
   }
   for (const [id, show, action, label] of [
     ["puWatchOpen", candidate, "watch_open", "WATCH BRIEF OPEN"],

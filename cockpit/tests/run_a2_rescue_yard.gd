@@ -302,6 +302,17 @@ func _run() -> void:
 				var opening_note := "Brief opened with contract cargo aboard." if target.begins_with("freight:") else "Brief opened with 3 passengers aboard."
 				ok = ok and await _wait_for(func() -> bool:
 					return opening_note in panel._passenger_watch_text.text)
+		"watch_confirm_booking":
+			var fulfill_btn: Button = panel._watch_buttons["watch_fulfill_booking"]
+			var quiet_btn: Button = panel._watch_buttons["watch_set_quiet_mode"]
+			ok = await _wait_for(func() -> bool:
+				return fulfill_btn.is_visible_in_tree() and quiet_btn.is_visible_in_tree() and panel._watch_ready_booking_id == target)
+			if ok:
+				ok = fulfill_btn.size.y >= 44 and quiet_btn.size.y >= 44 and "POSITION:" in panel._passenger_watch_text.text
+				var before_fulfilled: int = str(panel._passenger_watch_text.text).count("[BOOKING FULFILLED]")
+				fulfill_btn.pressed.emit()
+				ok = ok and await _wait_for(func() -> bool:
+					return panel._watch_ready_booking_id != target and str(panel._passenger_watch_text.text).count("[BOOKING FULFILLED]") > before_fulfilled)
 		"project":
 			ok = await _wait_for(func() -> bool:
 				return panel._station_projects_lbl.is_visible_in_tree() and target in panel._station_projects_lbl.text)
