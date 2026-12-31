@@ -292,6 +292,15 @@ func _run() -> void:
 			ok = await _freight(helm, panel, action, target)
 		"pax_accept", "pax_board", "pax_disembark":
 			ok = await _passengers(helm, panel, action.trim_prefix("pax_"), target)
+		"watch_open":
+			var button: Button = panel._watch_buttons["watch_open"]
+			ok = await _wait_for(func() -> bool:
+				return button.is_visible_in_tree() and panel._watch_manifest == target)
+			if ok:
+				ok = button.size.y >= 44 and panel._passenger_watch_text.autowrap_mode != TextServer.AUTOWRAP_OFF
+				button.pressed.emit()
+				ok = ok and await _wait_for(func() -> bool:
+					return "Brief opened with 3 passengers aboard." in panel._passenger_watch_text.text)
 		"project":
 			ok = await _wait_for(func() -> bool:
 				return panel._station_projects_lbl.is_visible_in_tree() and target in panel._station_projects_lbl.text)

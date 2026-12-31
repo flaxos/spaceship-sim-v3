@@ -2390,6 +2390,7 @@ class PersistentApiGateway:
                     await self._send_json(writer, 404, {"ok": False, "error": "passengers_unavailable"})
                     return
                 res_pg = fn_pg(ship_id)
+                res_pg["can_manage_watch"] = "CAPTAIN" in self.auth.roles_for_ship(principal.account_id, ship_id)
                 await self._send_json(writer, 200 if res_pg.get("ok") else int(res_pg.get("http_status", 400)), res_pg)
                 return
             if method == "POST" and sub == ["passengers", "action"]:

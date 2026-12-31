@@ -212,6 +212,10 @@ var _wallet_send_btn: Button
 var _receipts_lbl: Label
 var _company_lbl: Label
 var _pax_lbl: Label
+var _passenger_watch: VBoxContainer
+var _passenger_watch_text: Label
+var _watch_buttons: Dictionary = {}
+var _watch_manifest := ""
 var _fleet_ops_lbl: Label
 var _fleet_ops_row: HFlowContainer
 var _fleet_ops_opt: OptionButton
@@ -3005,6 +3009,34 @@ func _ready() -> void:
 	_pax_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_pax_lbl.add_theme_color_override("font_color", Color("9ff5c8"))
 	_market_group.add_child(_pax_lbl)
+
+	_passenger_watch = VBoxContainer.new()
+	_passenger_watch.name = "PuPassengerWatch"
+	_passenger_watch.hide()
+	_market_group.add_child(_passenger_watch)
+	_passenger_watch_text = Label.new()
+	_passenger_watch_text.name = "PuPassengerWatchText"
+	_passenger_watch_text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_passenger_watch_text.add_theme_color_override("font_color", Color("d6ecff"))
+	_passenger_watch.add_child(_passenger_watch_text)
+	var watch_actions := HFlowContainer.new()
+	_passenger_watch.add_child(watch_actions)
+	for item in [
+		["watch_open", "START WATCH BRIEF"],
+		["watch_serve_meal", "SERVE THE MEAL"],
+		["watch_keep_stores", "KEEP STORES"],
+		["watch_dismiss", "DISMISS BRIEF"],
+	]:
+		var action: String = item[0]
+		var button := Button.new()
+		button.name = action
+		button.text = item[1]
+		button.custom_minimum_size.y = 44
+		button.pressed.connect(func() -> void:
+			passenger_action_requested.emit({"action": action, "manifest_id": _watch_manifest})
+		)
+		watch_actions.add_child(button)
+		_watch_buttons[action] = button
 
 	_pax_ops_row = HFlowContainer.new()
 	_pax_ops_row.name = "PuPassengerOpsRow"
@@ -6382,11 +6414,41 @@ func _refresh_company_controls() -> void:
 		_co_route_toggle_btn.text = "RESUME ROUTE" if _active_company_route_status == "PAUSED" else "PAUSE ROUTE"
 
 
+func _refresh_passenger_watch(px: Dictionary) -> void:
+	var brief: Dictionary = px.get("watch_brief") if px.get("watch_brief") is Dictionary else {}
+	var candidate: Dictionary = px.get("watch_candidate") if px.get("watch_candidate") is Dictionary else {}
+	var can_manage := bool(px.get("can_manage_watch", false))
+	var shown := not brief.is_empty() or (can_manage and not candidate.is_empty())
+	_passenger_watch.visible = shown
+	if not shown:
+		_watch_manifest = ""
+		return
+	var record := candidate if brief.is_empty() else brief
+	_watch_manifest = str(record.get("manifest_id", ""))
+	var lines: PackedStringArray = ["WATCH OFFICER BRIEF · %s" % str(record.get("title", ""))]
+	if brief.is_empty():
+		lines.append("Follow the changes aboard during this rotation.")
+	else:
+		for entry: Dictionary in brief.get("entries", []):
+			lines.append(str(entry.get("text", "")))
+		for line: String in brief.get("lines", []):
+			lines.append(line)
+		lines.append(str(brief.get("next_step", "")))
+	_passenger_watch_text.text = "\n".join(lines)
+	_watch_buttons["watch_open"].visible = can_manage and brief.is_empty()
+	_watch_buttons["watch_dismiss"].visible = can_manage and not brief.is_empty()
+	var meal_pending := can_manage and bool(brief.get("meal_pending", false))
+	_watch_buttons["watch_serve_meal"].visible = meal_pending
+	_watch_buttons["watch_serve_meal"].disabled = not bool(brief.get("can_serve_meal", false))
+	_watch_buttons["watch_keep_stores"].visible = meal_pending
+
+
 func _refresh_passenger_controls() -> void:
 	if _pax_manifest_opt == null:
 		return
 	var px_v: Variant = _state.get("passengers", {})
 	var px: Dictionary = px_v if px_v is Dictionary else {}
+	_refresh_passenger_watch(px)
 	var dock_st := str(_state.get("docked_station_id", ""))
 	var free_b := int(px.get("free_berths", 0))
 	var cls_rank_map := {"THIRD_CLASS": 1, "SECOND_CLASS": 2, "FIRST_CLASS": 3}
