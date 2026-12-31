@@ -11,7 +11,7 @@ The [GDD](../../GDD.md) sets the product direction. The numbered sections preser
 | [A1](#a1--first-hour-career-progression-and-meaningful-decisions) | Starter career slice merged | Guided freight and passenger voyages with custody, settlement and SQLite rejoin. [PR #147](https://github.com/flaxos/spaceship-sim-v3/pull/147) |
 | [A2](#a2--context-aware-encounter-orchestration) | Automated gate passed | Civilian encounter catalogue, schedule, outcomes, survey, rescue and repeat yard with live two-owner and native-render evidence. [A2 report](LIVING_SOL_A2_RATIONS_WATCH.md) |
 | [A3](#a3--authored-journeys-and-systemic-aftermath) | Automated gate passed | Three complete desktop journeys and twelve reusable encounter templates. [A3 acceptance evidence](#a3-automated-acceptance) records client coverage and open human and physical Android checks. |
-| [A4](#a4--voyage-life-crew-return-brief-and-interruption-handling) | Passenger watch slice verified | [Titan–Enceladus watch brief](LIVING_SOL_A4_PASSENGER_WATCH.md), including restart comparison and touch input. A second route and handset and human checks remain open. |
+| [A4](#a4--voyage-life-crew-return-brief-and-interruption-handling) | Two passenger routes verified in isolated saves | [Titan–Enceladus and Ceres Low–Hygiea](LIVING_SOL_A4_PASSENGER_WATCH.md), including forced restart comparisons and emulated touch. Physical handset, human play and broader voyage-life coverage remain open. |
 | [A5](#a5--busier-distinctive-sol) | Planned | Depends on A3 and A4. |
 | [A6](#a6--career-balancing-economies-of-attention-and-replayability) | Planned | Depends on A1–A5. |
 | [A7](#a7--cinematic-title-sequence-a-ship-with-a-story) | Planned | Capture preparation can start after A0. Integrate after the A5 visual pass when practical. |
@@ -177,7 +177,7 @@ Creator rehearsed both routes and rejected invalid evidence transitions. In Chro
 - Contextual audio/UI feedback should communicate what's happening (notification grouping, subtle engine/crew atmosphere, accessible text). Reuse existing audio settings; no unlicensed recordings.
 **Exit:** two multi-stage voyages with disconnect, two-client handoff and forced server restart; compare chronology, stores, crew, payout and pending decisions with reference run. Short mobile check-in actually completes a permitted action and reconnects. No surprise forced decision while away; no contradictory callouts.
 
-The passenger watch slice gives the captain a finite-stores decision and tracks the rotation through disembarkation. See [the play evidence and remaining work](LIVING_SOL_A4_PASSENGER_WATCH.md).
+Titan–Enceladus and Ceres Low–Hygiea cover serving the meal, keeping stores and letting the request expire at docking. See [the verification and remaining work](LIVING_SOL_A4_PASSENGER_WATCH.md).
 
 ### A5 — Busier, distinctive Sol
 **Depends:** A3/A4. **Outputs:** regional opportunity packs, recognizable port identities and in-world activity that reflects simulation.

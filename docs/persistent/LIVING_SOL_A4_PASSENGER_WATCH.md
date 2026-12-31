@@ -24,6 +24,15 @@ python3 -m unittest tests.test_sol_passenger_watch -v
 SOL_A4_CLIENTS=1 python3 -m unittest tests.test_sol_passenger_watch -v
 ```
 
-## A4 continuation
+## Second voyage · Ceres Low to Hygiea
 
-Use the existing Belt Foundry Technician Rotation from Ceres Low to Hygiea for a second distinct route. Verify a different outcome through two clients and a forced restart, preferably keeping stores or leaving the decision unanswered. Compare its crew, stores, timeline and fare with an uninterrupted run. Extend the existing watch officer feed to paid freight, destination conditions and service preparation, then verify grouped notices and physical Android check-in. Human play should evaluate whether the break reads clearly and whether its cost feels worth it during a long trip.
+Belt Foundry Technician Rotation, seed 2026, Epstein starter ship and Balanced transfer. Four disposable full-Sol saves pair uninterrupted and restarted runs for **Keep stores** and for leaving the request unanswered. The normal gateway handles booking, boarding, plan approval and disembarkation. The isolated test advances the simulation in hour increments with ambient events and crises disabled.
+
+| Check | Observed result |
+| --- | --- |
+| Voyage and settlement | Three technicians added 285 kg. The first docked sample was at 2,142,000 simulation seconds, at Slipway Alpha, with 2,101.57 kg of propellant burned. The 72-hour fare window elapsed in transit. Disembarkation settled 2,040 Cr once after the 15% late-arrival rebate. A repeat was rejected and the ledger reconciled. |
+| Disconnect, restart and authority | The ship advanced offline. At nine simulation hours the crew client saw the same pending brief and was refused the captain's action. After an unclean checkpoint, SIGKILL and Freeze recovery, the captain returned at the same epoch with the same pending brief. |
+| Godot desktop to Chrome phone viewport | The captain opened the brief from Trade after joining via Godot's Main Menu. After recovery, Chrome joined the live stream. At 390 × 844, emulated touch tapped **Keep stores**. The control fit the viewport and met the 44 px check. After leaving the page and rejoining the stream, the receipt was still present and the meal actions were closed. |
+| Reference and expiry | Restarted runs matched their uninterrupted references at the pending checkpoint and at settlement. The brief recorded opt-in, castoff, the request, the response when given, hard latch and disembarkation in order. Keeping stores caused no extra draw or crew change. An unanswered meal closed at hard latch and a late attempt was rejected. The two choices had identical final stores, crew, berth and settlement. |
+
+The client-enabled command above covers both routes. The second voyage tests the existing passenger watch and its return brief. Broader A4 work still includes paid freight watch coverage, destination conditions and service preparation, grouped notices and contextual feedback. Physical Android check-in and human play remain open. Human play should assess the clarity of the request and whether the optional meal feels worthwhile on a long trip.
