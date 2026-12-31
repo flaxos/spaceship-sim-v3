@@ -392,7 +392,46 @@
     #puCeresCareer .btn { min-height: 44px; white-space: normal; }
     #puCeresCareerMessage { margin: 0 0 8px; color: #dce8f5; }
     #puPassengerWatch [hidden] { display: none; }
-    #puPassengerWatch .btn { min-height: 44px; }
+    #puPassengerWatch .btn { min-height: 44px; white-space: normal; }
+    .pu-watch-section {
+      margin: 6px 0;
+      padding: 8px 10px;
+      border-radius: 6px;
+      border: 1px solid rgba(141, 228, 221, 0.24);
+      background: rgba(10, 22, 34, 0.62);
+      font-size: calc(0.84rem * var(--ui-scale, 1));
+      color: #e4f0fb;
+      overflow-wrap: anywhere;
+    }
+    .pu-watch-section[data-watch-group="actionable"] {
+      border-color: rgba(98, 245, 168, 0.58);
+      background: rgba(14, 44, 38, 0.72);
+    }
+    .pu-watch-section[data-watch-group="advisory"] {
+      border-color: rgba(255, 209, 102, 0.48);
+      background: rgba(44, 30, 12, 0.58);
+    }
+    .pu-watch-section h4 {
+      margin: 0 0 4px;
+      font-size: calc(0.76rem * var(--ui-scale, 1));
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: #8de4dd;
+    }
+    .pu-watch-section[data-watch-group="actionable"] h4 { color: #79f7b7; }
+    .pu-watch-section[data-watch-group="advisory"] h4 { color: #ffd166; }
+    .pu-watch-section p, .pu-watch-section li { margin: 2px 0; line-height: 1.4; }
+    .pu-watch-section ul { margin: 4px 0 0 18px; padding: 0; }
+    .pu-watch-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 4px 0;
+      border-top: 1px solid rgba(141, 228, 221, 0.14);
+    }
+    .pu-watch-row:first-of-type { border-top: none; }
     .pu-mission-return[hidden] { display: none; }
     .pu-mission-return {
       border-top: 1px solid rgba(141, 228, 221, 0.25);
@@ -1097,12 +1136,18 @@
         <details id="puPassengerWatch" class="expanse-details" hidden>
           <summary id="puPassengerWatchTitle">Watch officer brief</summary>
           <div class="details-body">
+            <div id="puPassengerWatchReturn" class="pu-watch-section" hidden></div>
+            <div id="puPassengerWatchNotices" hidden></div>
+            <div id="puPassengerWatchDestination" class="pu-watch-section" hidden></div>
+            <div id="puPassengerWatchBookings" class="pu-watch-section" hidden></div>
+            <div id="puPassengerWatchWork" class="pu-watch-section" hidden></div>
             <ol id="puPassengerWatchLog"></ol>
             <div id="puPassengerWatchReadout"></div>
             <div class="pu-mission-actions">
               <button id="puWatchOpen" class="btn teal" type="button" hidden>Start watch brief</button>
               <button id="puWatchServe" class="btn green" type="button" hidden>Serve the meal</button>
               <button id="puWatchKeep" class="btn" type="button" hidden>Keep stores</button>
+              <button id="puWatchQuiet" class="btn" type="button" aria-pressed="false" hidden>Quiet mode: Off</button>
               <button id="puWatchDismiss" class="btn" type="button" hidden>Dismiss brief</button>
             </div>
           </div>

@@ -216,6 +216,12 @@ var _passenger_watch: VBoxContainer
 var _passenger_watch_text: Label
 var _watch_buttons: Dictionary = {}
 var _watch_manifest := ""
+var _watch_quiet_mode := false
+var _watch_ready_booking_id := ""
+var _watch_cancel_booking_id := ""
+var _watch_next_practice := "CONSERVATIVE"
+var _watch_rest_crew_id := ""
+var _watch_last_action_sig := ""
 var _fleet_ops_lbl: Label
 var _fleet_ops_row: HFlowContainer
 var _fleet_ops_opt: OptionButton
@@ -3025,6 +3031,14 @@ func _ready() -> void:
 		["watch_open", "START WATCH BRIEF"],
 		["watch_serve_meal", "SERVE THE MEAL"],
 		["watch_keep_stores", "KEEP STORES"],
+		["watch_book_refuel", "BOOK REFUEL"],
+		["watch_book_provisions", "BOOK PROVISIONS"],
+		["watch_book_inspection", "BOOK INSPECTION"],
+		["watch_fulfill_booking", "CONFIRM SERVICE"],
+		["watch_cancel_booking", "CANCEL BOOKING"],
+		["watch_set_practice", "EASE DRIVE WEAR"],
+		["watch_rest_crew", "REST CREW"],
+		["watch_set_quiet_mode", "QUIET MODE: OFF"],
 		["watch_dismiss", "DISMISS BRIEF"],
 	]:
 		var action: String = item[0]
@@ -3033,7 +3047,27 @@ func _ready() -> void:
 		button.text = item[1]
 		button.custom_minimum_size.y = 44
 		button.pressed.connect(func() -> void:
-			passenger_action_requested.emit({"action": action, "manifest_id": _watch_manifest})
+			match action:
+				"watch_book_refuel":
+					passenger_action_requested.emit({"action": "watch_book_service", "manifest_id": _watch_manifest, "service_kind": "refuel_main"})
+				"watch_book_provisions":
+					passenger_action_requested.emit({"action": "watch_book_service", "manifest_id": _watch_manifest, "service_kind": "resupply_provisions"})
+				"watch_book_inspection":
+					passenger_action_requested.emit({"action": "watch_book_service", "manifest_id": _watch_manifest, "service_kind": "dockyard_inspection"})
+				"watch_fulfill_booking":
+					if not _watch_ready_booking_id.is_empty():
+						passenger_action_requested.emit({"action": "watch_fulfill_booking", "manifest_id": _watch_manifest, "booking_id": _watch_ready_booking_id})
+				"watch_cancel_booking":
+					if not _watch_cancel_booking_id.is_empty():
+						passenger_action_requested.emit({"action": "watch_cancel_booking", "manifest_id": _watch_manifest, "booking_id": _watch_cancel_booking_id})
+				"watch_set_practice":
+					passenger_action_requested.emit({"action": "watch_set_practice", "manifest_id": _watch_manifest, "practice": _watch_next_practice})
+				"watch_rest_crew":
+					passenger_action_requested.emit({"action": "watch_rest_crew", "manifest_id": _watch_manifest, "crew_id": _watch_rest_crew_id})
+				"watch_set_quiet_mode":
+					passenger_action_requested.emit({"action": "watch_set_quiet_mode", "manifest_id": _watch_manifest, "quiet_mode": not _watch_quiet_mode})
+				_:
+					passenger_action_requested.emit({"action": action, "manifest_id": _watch_manifest})
 		)
 		watch_actions.add_child(button)
 		_watch_buttons[action] = button
@@ -6422,25 +6456,98 @@ func _refresh_passenger_watch(px: Dictionary) -> void:
 	_passenger_watch.visible = shown
 	if not shown:
 		_watch_manifest = ""
+		_watch_last_action_sig = ""
 		return
 	var record := candidate if brief.is_empty() else brief
 	_watch_manifest = str(record.get("manifest_id", ""))
-	var lines: PackedStringArray = ["WATCH OFFICER BRIEF · %s" % str(record.get("title", ""))]
+	_watch_quiet_mode = bool(brief.get("quiet_mode", false))
+	var quiet_tag := " · QUIET" if _watch_quiet_mode else ""
+	var lines: PackedStringArray = ["WATCH OFFICER BRIEF · %s%s" % [str(record.get("title", "")), quiet_tag]]
+	var can_book := {"refuel_main": false, "resupply_provisions": false, "dockyard_inspection": false}
+	_watch_ready_booking_id = ""
+	_watch_cancel_booking_id = ""
+	var has_practice_opt := false
+	_watch_rest_crew_id = ""
 	if brief.is_empty():
 		lines.append("Follow the changes aboard during this voyage.")
 	else:
+		var rb: Dictionary = brief.get("return_brief") if brief.get("return_brief") is Dictionary else {}
+		if not rb.is_empty():
+			lines.append("POSITION: %s | %s" % [str(rb.get("current_position", "")), str(rb.get("completed_leg", ""))])
+			var exp_list: Array = rb.get("expired_choices", [])
+			if not exp_list.is_empty():
+				lines.append("CLOSED WHILE AWAY: %s" % "; ".join(PackedStringArray(exp_list)))
+		var gn: Dictionary = brief.get("grouped_notices") if brief.get("grouped_notices") is Dictionary else {}
+		var act_ids: PackedStringArray = []
+		for n_v in Array(gn.get("actionable", [])):
+			if n_v is Dictionary:
+				act_ids.append(str(n_v.get("id", "")))
+				lines.append("[ACTION] %s — %s" % [str(n_v.get("title", "")), str(n_v.get("detail", ""))])
+		var act_sig := "%s:%s" % [_watch_manifest, "|".join(act_ids)]
+		if not _watch_last_action_sig.is_empty() and not act_ids.is_empty() and act_sig != _watch_last_action_sig:
+			if _pu_audio_enabled and not _watch_quiet_mode:
+				pu_audio_cue_requested.emit("hail")
+		_watch_last_action_sig = act_sig
+		for n_v in Array(gn.get("advisory", [])):
+			if n_v is Dictionary:
+				lines.append("[ADVICE] %s — %s" % [str(n_v.get("title", "")), str(n_v.get("detail", ""))])
+		if not _watch_quiet_mode:
+			for n_v in Array(gn.get("chatter", [])):
+				if n_v is Dictionary:
+					lines.append("[NOTE] %s" % str(n_v.get("detail", "")))
+		var da: Dictionary = brief.get("destination_advice") if brief.get("destination_advice") is Dictionary else {}
+		if not da.is_empty() and str(brief.get("status", "")) == "active":
+			lines.append("DESTINATION: %s" % str(da.get("port_condition_summary", "")))
+			var booked_kinds: Dictionary = {}
+			for bk_v in Array(brief.get("bookings", [])):
+				if bk_v is Dictionary:
+					var st_b := str(bk_v.get("status", ""))
+					if st_b in ["BOOKED", "READY_AT_BERTH"]:
+						booked_kinds[str(bk_v.get("service_kind", ""))] = true
+						if _watch_cancel_booking_id.is_empty():
+							_watch_cancel_booking_id = str(bk_v.get("booking_id", ""))
+					if st_b == "READY_AT_BERTH" and _watch_ready_booking_id.is_empty():
+						_watch_ready_booking_id = str(bk_v.get("booking_id", ""))
+					lines.append("[BOOKING %s] %s @ %s — %s" % [
+						st_b.replace("_", " "), str(bk_v.get("label", "")),
+						str(bk_v.get("station_name", "")), str(bk_v.get("note", "")),
+					])
+			for off_v in Array(da.get("service_offers", [])):
+				if off_v is Dictionary:
+					var sk := str(off_v.get("service_kind", ""))
+					if bool(off_v.get("available", false)) and not booked_kinds.has(sk):
+						can_book[sk] = true
+		for w_v in Array(brief.get("optional_work", [])):
+			if w_v is Dictionary:
+				var wa := str(w_v.get("action", ""))
+				if wa == "watch_set_practice":
+					has_practice_opt = true
+					_watch_next_practice = str(w_v.get("practice", "CONSERVATIVE"))
+				elif wa == "watch_rest_crew":
+					_watch_rest_crew_id = str(w_v.get("crew_id", ""))
 		for entry: Dictionary in brief.get("entries", []):
 			lines.append(str(entry.get("text", "")))
 		for line: String in brief.get("lines", []):
 			lines.append(line)
 		lines.append(str(brief.get("next_step", "")))
 	_passenger_watch_text.text = "\n".join(lines)
+	var active_brief := can_manage and not brief.is_empty() and str(brief.get("status", "")) == "active"
 	_watch_buttons["watch_open"].visible = can_manage and brief.is_empty()
 	_watch_buttons["watch_dismiss"].visible = can_manage and not brief.is_empty()
 	var meal_pending := can_manage and bool(brief.get("meal_pending", false))
 	_watch_buttons["watch_serve_meal"].visible = meal_pending
 	_watch_buttons["watch_serve_meal"].disabled = not bool(brief.get("can_serve_meal", false))
 	_watch_buttons["watch_keep_stores"].visible = meal_pending
+	_watch_buttons["watch_book_refuel"].visible = active_brief and bool(can_book["refuel_main"])
+	_watch_buttons["watch_book_provisions"].visible = active_brief and bool(can_book["resupply_provisions"])
+	_watch_buttons["watch_book_inspection"].visible = active_brief and bool(can_book["dockyard_inspection"])
+	_watch_buttons["watch_fulfill_booking"].visible = can_manage and not _watch_ready_booking_id.is_empty()
+	_watch_buttons["watch_cancel_booking"].visible = can_manage and not _watch_cancel_booking_id.is_empty()
+	_watch_buttons["watch_set_practice"].visible = active_brief and has_practice_opt
+	_watch_buttons["watch_set_practice"].text = "EASE DRIVE WEAR" if _watch_next_practice == "CONSERVATIVE" else "BALANCED PRACTICE"
+	_watch_buttons["watch_rest_crew"].visible = active_brief and not _watch_rest_crew_id.is_empty()
+	_watch_buttons["watch_set_quiet_mode"].visible = can_manage and not brief.is_empty()
+	_watch_buttons["watch_set_quiet_mode"].text = "QUIET MODE: ON" if _watch_quiet_mode else "QUIET MODE: OFF"
 
 
 func _refresh_passenger_controls() -> void:

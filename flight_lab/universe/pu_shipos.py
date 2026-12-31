@@ -23,7 +23,8 @@ from .bridge_view import build_bridge_view
 
 PU_SHIPOS_HELP_LINES: tuple[str, ...] = (
     "PU SHIPOS COMMANDS (identical seat RBAC & physics rules as 3D Bridge):",
-    "  READ-ONLY: help | status | alerts | targets | comms | blackbox | crew | crewops | maint | belt | hangar | career | charter | industry | projects | pins | c2 | tether | drydock | standing",
+    "  READ-ONLY: help | status | alerts | targets | comms | blackbox | crew | crewops | maint | belt | hangar | career | charter | industry | projects | pins | c2 | tether | drydock | standing | watchbrief",
+    "  WATCH:     watchbrief | watchbrief open | watchbrief quiet <on|off> | watchbrief book <refuel_main|resupply_provisions|dockyard_inspection> | watchbrief fulfill <booking_id> | watchbrief cancel <booking_id> | watchbrief meal <serve|keep> | watchbrief practice <conservative|balanced> | watchbrief rest | watchbrief dismiss",
     "  CREW/MAINT: crewops | maint | practice <conservative|balanced|overdrive> | inspect | overhaul <drive|reactor|rcs|life_support|hull_overhaul> | cancelmaint <order_id> | provisions | rest <crew_id>",
     "  COMPANY:    company | company create <name> [capital_cr] | company assign [ship_id] | company route <src> <dst> <commodity> [kg] [runs]",
     "  CAREER:    career | pay <account_id> <cr> [memo] | charter [dest_st] [commodity] [shuttle|trade] [runs] | stopcharter",
@@ -674,6 +675,44 @@ def _translate_to_pu_commands(raw_line: str) -> tuple[str, list[dict[str, Any]],
             runs_v = int(args[5]) if len(args) >= 6 else 4
             return "company_act", [{"action": "create_route", "source_station_id": args[1], "dest_station_id": args[2], "commodity_id": args[3], "amount_kg": kg_v, "target_runs": runs_v}], None
         return "error", [], "usage: company | company create <name> [capital_cr] | company assign [ship_id] | company route <src> <dst> <commodity> [kg] [runs]"
+    if cmd in ("watchbrief", "watch_brief", "voyage"):
+        if not args:
+            return "read", [{"read_kind": "watch_brief"}], None
+        sub_w = args[0].lower()
+        if sub_w == "open":
+            return "watch_act", [{"action": "watch_open", "manifest_id": args[1] if len(args) >= 2 else ""}], None
+        if sub_w == "dismiss":
+            return "watch_act", [{"action": "watch_dismiss"}], None
+        if sub_w == "quiet":
+            if len(args) >= 2:
+                qv = args[1].lower() in ("on", "true", "1", "yes", "quiet")
+                return "watch_act", [{"action": "watch_set_quiet_mode", "quiet_mode": qv}], None
+            return "watch_act", [{"action": "watch_set_quiet_mode"}], None
+        if sub_w == "meal" and len(args) >= 2:
+            mv = args[1].lower()
+            if mv in ("serve", "yes", "share"):
+                return "watch_act", [{"action": "watch_serve_meal"}], None
+            if mv in ("keep", "reserve", "no"):
+                return "watch_act", [{"action": "watch_keep_stores"}], None
+            return "error", [], "usage: watchbrief meal <serve|keep>"
+        if sub_w == "book" and len(args) >= 2:
+            svc_w = args[1].lower()
+            payload_b: dict[str, Any] = {"action": "watch_book_service", "service_kind": svc_w}
+            if len(args) >= 3:
+                try:
+                    payload_b["amount_kg"] = float(args[2])
+                except ValueError:
+                    return "error", [], "usage: watchbrief book <refuel_main|resupply_provisions|dockyard_inspection> [amount_kg]"
+            return "watch_act", [payload_b], None
+        if sub_w == "fulfill" and len(args) >= 2:
+            return "watch_act", [{"action": "watch_fulfill_booking", "booking_id": args[1]}], None
+        if sub_w == "cancel" and len(args) >= 2:
+            return "watch_act", [{"action": "watch_cancel_booking", "booking_id": args[1]}], None
+        if sub_w == "practice" and len(args) >= 2:
+            return "watch_act", [{"action": "watch_set_practice", "practice": args[1].upper()}], None
+        if sub_w == "rest":
+            return "watch_act", [{"action": "watch_rest_crew", "crew_id": args[1] if len(args) >= 2 else ""}], None
+        return "error", [], "usage: watchbrief | watchbrief open|quiet|book|fulfill|cancel|meal|practice|rest|dismiss"
     if cmd in ("pax", "passengers"):
         if not args:
             return "read", [{"read_kind": "passengers"}], None
@@ -1326,6 +1365,50 @@ def execute_pu_shipos_line(
             if not act_l:
                 out_l.append("  No active Sol sector crises (use 'crisis trigger [shortage|blockade|rush|rescue]').")
             return {"ok": True, "http_status": 200, "mode": "read", "lines": out_l}
+        if rk == "watch_brief":
+            pv = world.get_ship_passengers(ship_id)
+            wb = pv.get("watch_brief") if isinstance(pv, dict) else None
+            wc = pv.get("watch_candidate") if isinstance(pv, dict) else None
+            if not wb:
+                if wc:
+                    return {
+                        "ok": True,
+                        "http_status": 200,
+                        "mode": "read",
+                        "lines": [
+                            f"WATCH OFFICER BRIEF: Ready to open for {wc.get('title')} ({wc.get('manifest_id')}).",
+                            "  Run `watchbrief open` (Captain only) to track crew, port conditions, and service preparation.",
+                        ],
+                    }
+                return {
+                    "ok": True,
+                    "http_status": 200,
+                    "mode": "read",
+                    "lines": ["WATCH OFFICER BRIEF: No active voyage brief. Board a worker rotation or load paid freight first."],
+                }
+            rb = wb.get("return_brief") or {}
+            gn = wb.get("grouped_notices") or {}
+            da = wb.get("destination_advice") or {}
+            q_lbl = "QUIET" if wb.get("quiet_mode") else "NORMAL"
+            out_l = [
+                f"WATCH OFFICER BRIEF · {wb.get('title')} [{str(wb.get('status', 'active')).upper()} · {q_lbl}]",
+                f"  POSITION: {rb.get('current_position', '--')}",
+                f"  LEG:      {rb.get('completed_leg', '--')}",
+                f"  NEXT:     {rb.get('next_action', wb.get('next_step', '--'))} — {rb.get('next_action_reason', '')}",
+                f"  PORT:     {da.get('port_condition_summary', '--')}",
+            ]
+            for n in (gn.get("actionable") or []):
+                out_l.append(f"  [ACTION]  {n.get('title')}: {n.get('detail')}")
+            for n in (gn.get("advisory") or []):
+                out_l.append(f"  [ADVICE]  {n.get('title')}: {n.get('detail')}")
+            if not wb.get("quiet_mode"):
+                for n in (gn.get("chatter") or []):
+                    out_l.append(f"  [NOTE]    {n.get('title')}: {n.get('detail')}")
+            for bk in (wb.get("bookings") or []):
+                out_l.append(f"  [BOOKING] {bk.get('booking_id')} · {bk.get('label')} [{bk.get('status')}] ~{bk.get('estimated_cost_cr', 0):,.2f} Cr")
+            for exp_txt in (rb.get("expired_choices") or []):
+                out_l.append(f"  [EXPIRED] {exp_txt}")
+            return {"ok": True, "http_status": 200, "mode": "read", "lines": out_l}
         if rk == "story":
             sa = world.get_story_arcs(ship_id, account_id=principal_id)
             out_l = ["FACTION STORY ARCS:"]
@@ -1406,6 +1489,34 @@ def execute_pu_shipos_line(
         rt_d = res.get("route") or {}
         line = f"COMPANY ROUTE LAUNCHED [{rt_d.get('route_id')}]: {rt_d.get('title')}" if res.get("ok") else f"DENIED: {res.get('reason')}"
         return {"ok": bool(res.get("ok")), "http_status": 200 if res.get("ok") else int(res.get("http_status", 400)), "mode": "exec", "result": res, "lines": [line]}
+
+    if mode == "watch_act":
+        p = dict(cmds[0])
+        pv = world.get_ship_passengers(ship_id)
+        if not p.get("manifest_id"):
+            if p.get("action") == "watch_open":
+                wc = pv.get("watch_candidate") if isinstance(pv, dict) else None
+                p["manifest_id"] = str(wc.get("manifest_id", "")) if isinstance(wc, dict) else ""
+            else:
+                wb = pv.get("watch_brief") if isinstance(pv, dict) else None
+                p["manifest_id"] = str(wb.get("manifest_id", "")) if isinstance(wb, dict) else ""
+        if command_id:
+            p["command_id"] = command_id
+        res = world.ship_passenger_action(ship_id, principal_id=principal_id, payload=p)
+        if not res.get("ok"):
+            return {
+                "ok": False,
+                "http_status": int(res.get("http_status", 400)),
+                "reason": str(res.get("reason", "watch_denied")),
+                "lines": [f"DENIED ({p.get('action')}): {res.get('reason')}"],
+            }
+        wb_now = res.get("watch_brief")
+        summary_line = (
+            f"WATCH BRIEF {str(p.get('action')).upper()}: OK · Quiet={'ON' if wb_now.get('quiet_mode') else 'OFF'}"
+            if isinstance(wb_now, dict)
+            else f"WATCH BRIEF {str(p.get('action')).upper()}: OK"
+        )
+        return {"ok": True, "http_status": 200, "mode": "exec", "result": res, "lines": [summary_line]}
 
     if mode == "pax_act":
         if not (world.auth.can_trade_ship(principal_id, ship_id) or world.auth.can_command_ship(principal_id, ship_id)):
