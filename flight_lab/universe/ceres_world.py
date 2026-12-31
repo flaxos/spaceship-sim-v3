@@ -49,7 +49,7 @@ from .career_opener import CAREER_OPENER_CONFIG_KEY, CareerOpenerTracker
 from .ceres_career import build_ceres_career_guide
 from .company import COMPANY_CONFIG_KEY, CompanyLogisticsDirector
 from .passengers import PASSENGER_CONFIG_KEY, PassengerServiceDirector
-from .passenger_watch import note_port, offer_meals
+from .passenger_watch import note_freight_paid, note_port, offer_meals
 from .fleet_ops_phase_b import PHASE_B_CONFIG_KEY, PhaseBFleetOpsDirector
 from .crew_ops import CREW_OPS_CONFIG_KEY, CrewAndMaintenanceDirector
 from .stealth_and_consequences import compute_ship_stealth_profile
@@ -1790,6 +1790,7 @@ class CeresPersistentWorld:
         ship_id = contract.assigned_ship_id
         if not ship_id or ship_id.startswith("npc_"):
             return
+        note_freight_paid(self.passengers, ship_id, contract.contract_id, paid_minor, epoch_ns)
         self.atmosphere.emit_payoff(
             ship_id,
             kind="PAYDAY",

@@ -1,4 +1,4 @@
-# Living Sol A4 · Passenger watch brief
+# Living Sol A4 · Passenger and freight watch briefs
 
 Board a worker rotation and start its watch brief. In the browser, open **Watch officer brief** in the mission card. In Godot, open **Trade** and find the brief under the passenger summary. It stays available across sign-ins and seat changes until the captain dismisses it. Authorized crew can read the same brief. The captain makes the decisions.
 
@@ -35,4 +35,14 @@ Belt Foundry Technician Rotation, seed 2026, Epstein starter ship and Balanced t
 | Godot desktop to Chrome phone viewport | The captain opened the brief from Trade after joining via Godot's Main Menu. After recovery, Chrome joined the live stream. At 390 × 844, emulated touch tapped **Keep stores**. The control fit the viewport and met the 44 px check. After leaving the page and rejoining the stream, the receipt was still present and the meal actions were closed. |
 | Reference and expiry | Restarted runs matched their uninterrupted references at the pending checkpoint and at settlement. The brief recorded opt-in, castoff, the request, the response when given, hard latch and disembarkation in order. Keeping stores caused no extra draw or crew change. An unanswered meal closed at hard latch and a late attempt was rejected. The two choices had identical final stores, crew, berth and settlement. |
 
-The client-enabled command above covers both routes. The second voyage tests the existing passenger watch and its return brief. Broader A4 work still includes paid freight watch coverage, destination conditions and service preparation, grouped notices and contextual feedback. Physical Android check-in and human play remain open. Human play should assess the clarity of the request and whether the optional meal feels worthwhile on a long trip.
+## Paid freight · Titan to Enceladus
+
+A loaded, paying cargo or resupply contract can open the same watch brief before arrival. The captain starts it from the browser mission card or Godot Trade. After 30 minutes underway, the watch officer proposes a meal break. Only fatigued off-watch crew are eligible on freight. Serving uses the same per-diner provisions and full-day reserve as passenger service. Keeping stores or leaving the offer unanswered takes no extra provisions. The request closes at the destination hard latch. The brief points the captain to contract delivery and records the amount paid by the normal freight settlement.
+
+| Check | Observed result |
+| --- | --- |
+| Route and payout | Seed 2026, Titan–Enceladus Filtration & Pump Spares Return Load, Balanced planner transfer and disposable full-Sol saves. Gateway acceptance, load and delivery settled 2,400 Cr once. The ledger reconciled, and a repeat delivery was rejected. |
+| Offline and restart | The pending brief, simulation time, crew and stores matched at the nine-hour checkpoint in both saves. A crew client could read the brief and was refused the captain's action. The restarted save recovered from SIGKILL in Freeze mode. In the uninterrupted save, landing closed the unanswered request. |
+| Desktop and emulated touch | The captain started the freight brief in headless Godot through the production Main Menu and Trade control. After recovery, Chrome joined the live stream and at 390 × 844 tapped **Serve the meal** using emulated touch. The action cost 0.75 kg water and 0.35 kg rations and reduced crew fatigue without advancing the clock. A second serving was refused. |
+
+Physical Android and human play remain open. Destination-condition advice, service preparation and booking, grouped notices, and contextual feedback remain open. The arrival cue uses the actual destination and delivery step.

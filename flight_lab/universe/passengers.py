@@ -200,6 +200,7 @@ class PassengerServiceDirector:
         self.on_mutated = on_mutated
         self.manifests: dict[str, PassengerManifest] = {}
         self.watch_briefs: dict[str, passenger_watch.PassengerWatch] = {}
+        self.opened_freight_watches: set[str] = set()
         self.station_arrivals: dict[str, list[dict[str, Any]]] = {}
         self.civilian_holds: dict[str, tuple[str, str, int]] = {}
         self.last_step_ns: int = 0
@@ -609,16 +610,17 @@ class PassengerServiceDirector:
         now_ns = int(self.world.runtime.clock.sim_time_ns)
         self.ensure_scheduled_services(now_ns)
         mid = str(payload.get("manifest_id", "")).strip()
-        m = self.manifests.get(mid)
-        if m is None:
+        freight_watch = is_watch_action and mid.startswith(passenger_watch.FREIGHT_PREFIX)
+        m = passenger_watch.freight_contract(self, mid) if freight_watch else self.manifests.get(mid)
+        if m is None and not freight_watch:
             return self._store_idempotent(pid, cid_k, dig, {"ok": False, "reason": "unknown_manifest", "http_status": 404})
 
         exp_rev = payload.get("expected_revision")
-        if exp_rev is not None and int(exp_rev) != int(m.revision):
+        if exp_rev is not None and m is not None and int(exp_rev) != int(m.revision):
             return self._store_idempotent(pid, cid_k, dig, {"ok": False, "reason": "revision_conflict", "current_revision": m.revision, "http_status": 409})
 
         if is_watch_action:
-            reason = passenger_watch.watch_action(self, sid, node, m, action, now_ns)
+            reason = passenger_watch.watch_action(self, sid, node, mid, action, now_ns)
             if reason:
                 return {"ok": False, "reason": reason, "http_status": 409}
             res = self._store_idempotent(pid, cid_k, dig, {"ok": True, "action": action})
@@ -1021,6 +1023,8 @@ class PassengerServiceDirector:
                 for m in active if m["kind"] == "WORKER_ROTATION" and m["status"] == "BOARDED"
                 and not m["watch_opened"] and m["dest_station_id"] != dock_st
             ), None)
+            if watch_candidate is None and node is not None and node.fidelity != "DESTROYED":
+                watch_candidate = passenger_watch.freight_candidate(self, sid, dock_st)
         return {
             "ok": True,
             "ship_id": sid,
@@ -1071,6 +1075,7 @@ class PassengerServiceDirector:
             "station_arrivals": {k: list(v[-20:]) for k, v in sorted(self.station_arrivals.items())},
             "civilian_holds": self.civilian_holds,
             "watch_briefs": passenger_watch.export_briefs(self.watch_briefs),
+            "opened_freight_watches": sorted(self.opened_freight_watches),
             "command_cache": {
                 f"{k[0]}::{k[1]}": [v[0], v[1]] for k, v in sorted(self._command_cache.items())
             },
@@ -1086,6 +1091,7 @@ class PassengerServiceDirector:
             for m in saved.get("manifests", ())
             if isinstance(m, dict) and m.get("manifest_id")
         }
+        self.opened_freight_watches = set(saved.get("opened_freight_watches", ()))
         self.watch_briefs = passenger_watch.restore_briefs(saved.get("watch_briefs", {}), self.manifests)
         self.civilian_holds = {mid: (str(a), str(s), int(until))
                                for mid, (a, s, until) in saved.get("civilian_holds", {}).items()}
