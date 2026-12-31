@@ -2227,6 +2227,16 @@ See [Bread and Water verification](docs/persistent/LIVING_SOL_A3_BREAD_AND_WATER
 - **Automated A2 sustained load and native rendering.** [PR #158](https://github.com/flaxos/spaceship-sim-v3/pull/158) passed the automated gate on a disposable Sol world with 105 NPCs, two authenticated owners and 4× shared time over 12 wall minutes, including 10 minutes under load. In the paired at-berth native sample, Bridge p99 fell from 91.9 to 42.4 ms. Orbital still showed intermittent hitches. See [commands, measurements and remaining device and human acceptance](docs/persistent/LIVING_SOL_A2_RATIONS_WATCH.md#sustained-live-performance-and-native-frames).
 - **Checkpoint storage.** [PR #159](https://github.com/flaxos/spaceship-sim-v3/pull/159) reused canonical encodings during checkpoint saves. [Merged-main CI run 52752199068](https://github.com/flaxos/spaceship-sim-v3/actions/runs/52752199068) passed on `792b30f48a2b60e0da21b57ec1214a3797866e6a` with 169 tests run and 8 skipped. The 120 ms CI median budget passed. The 80 ms local median target remains open.
 
+## Living Sol Adventures A5 · A Busier, Distinctive Sol (Automated Gate Passed)
+
+Branch `antigravity/living-sol-a5-distinctive-sol` (from `main` @ `e3ab39a`). See [LIVING_SOL_A5_DISTINCTIVE_SOL.md](docs/persistent/LIVING_SOL_A5_DISTINCTIVE_SOL.md).
+
+| Verification layer | Command or procedure | Observed result |
+| --- | --- | --- |
+| Automated simulation, regional hubs, shortage/revisit & cross-track regression | `node --check web_cockpit/js/pages/universe.js`, `python3 -m tools.lint_lore_copy`, `python3 -m tools.audit_scenarios --strict`, `SOL_A5_CLIENTS=1 python3 -m unittest tests.test_sol_a5_distinctive_sol tests.test_station_development tests.test_phase1_living_industry tests.test_h01_ci_workflow -v` | **PASS.** Verified 4 distinct hubs (Ceres, Tycho-Hygiea, Saturn, Jupiter), 14 validated encounter templates, unchanged `catalogue_hash` (`9c514fb7...`), zero fake traffic entities, live spot-sell `_track_job(job)` fix, Ceres High Depot shortage -> physical delivery -> gantry commissioning -> revisit recovery (`reconcile_ledger()["ok"] == True`), ShipOS `portnews`, and Chrome `390×844` `#puHubBulletin` fit with zero console errors. |
+| Native Godot 4.4.1 RTX 3060 Vulkan visual/frame proof & Android/desktop layout | `A5_PROOF_DIR=... DISPLAY=:0 godot --path cockpit --resolution 1280x720 --script res://tests/run_a5_hub_visual_proof.gd`, `test_g03_mobile_pu_companion_ui.gd`, `test_pu41_cockpit_parity_ui.gd` | **PASS (`NVIDIA GeForce RTX 3060`, `Vulkan 1.4.329 Forward+`).** Matched 1280×720 viewpoints across Ceres before/after (`59.9 FPS`, `p50 16.67–16.70 ms`, `p95 20.36–20.54 ms`), Tycho-Hygiea (`59.9 FPS`, `p50 16.64 ms`, `p95 20.88 ms`), and Ganymede (`59.8 FPS`, `p50 16.73 ms`, `p95 20.53 ms`). `G-03` mobile tabs & `PU-41` (`570/570` checks, 0 failed) passed. |
+| Physical Android handset & human play | Real handset UAT and human hub exploration | **NOT RUN (open).** Separate acceptance gates per `AGENTS.md`. |
+
 ## Living Sol Adventures A4 · Voyage life, destination prep, grouped notices & return brief (Automated Gate Passed)
 
 Branch `antigravity/living-sol-a4-voyage-life` (from `main` @ `95b42538a9097792b62847efdc525fc65bdccf7c`). See full breakdown in [LIVING_SOL_A4_PASSENGER_WATCH.md](docs/persistent/LIVING_SOL_A4_PASSENGER_WATCH.md).

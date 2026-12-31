@@ -92,6 +92,41 @@ class CockpitAtmosphereFeed:
             return "transit"
         return "mining" if pbody in ("ceres", "vesta", "pallas") else "transit"
 
+    def _hub_chatter_override(self, ship_id: str, ctx: str, idx: int) -> tuple[str, str] | None:
+        """Return grounded regional hub chatter from recurring port personnel when docked or approaching."""
+        if ctx not in ("docked", "approach"):
+            return None
+        sched = getattr(self.world, "scheduler", None)
+        trade = getattr(self.world, "trade", None)
+        node = sched.nodes.get(ship_id) if sched is not None else None
+        if node is None or trade is None or not hasattr(trade, "station_industry_status"):
+            return None
+        st_id = str(getattr(node, "docked_station_id", "") or "")
+        if not st_id:
+            aut = getattr(self.world, "autonomy", None)
+            ap = aut.active_plan_for_ship(ship_id) if (aut is not None and hasattr(aut, "active_plan_for_ship")) else None
+            if ap is not None:
+                st_id = str(getattr(getattr(ap, "candidate", None), "dest_station_id", "") or "")
+        if not st_id:
+            return None
+        from .sol_hubs import build_hub_bulletin
+        hub = build_hub_bulletin(trade, st_id, world=self.world)
+        if not hub.get("ok") or hub.get("hub_id") == "sol":
+            return None
+        chars = hub.get("characters") or []
+        lead = chars[idx % len(chars)] if chars else {"name": hub["station_name"], "desk": "Port Control"}
+        sender = f"{lead['name']} · {lead['desk']}".upper()
+        news = hub.get("news_items") or []
+        if news and idx % 2 == 0:
+            item = news[0]
+            return sender, f"{self._ship_label(ship_id)}, {item['headline']} {item['detail']}"
+        tr = hub.get("traffic") or {}
+        return (
+            sender,
+            f"{self._ship_label(ship_id)}, {hub['station_name']} ({hub['hub_name']}) — "
+            f"{tr.get('docked_count', 0)} docked, {tr.get('inbound_count', 0)} inbound. {hub['tagline']}",
+        )
+
     def maybe_emit_chatter(self, ship_id: str, now_ns: int, *, force: bool = False) -> dict[str, Any] | None:
         sid = str(ship_id)
         last_ns = self._last_chatter_ns.get(sid)
@@ -100,14 +135,19 @@ class CockpitAtmosphereFeed:
         ctx = self._context_for_ship(sid)
         pool = _CHATTER_LINES.get(ctx, _CHATTER_LINES["docked"])
         idx = self._chatter_cursor.get(sid, 0)
-        sender, tpl = pool[idx % len(pool)]
+        override = self._hub_chatter_override(sid, ctx, idx)
+        if override is not None:
+            sender, text = override
+        else:
+            sender, tpl = pool[idx % len(pool)]
+            text = tpl.format(ship=self._ship_label(sid))
         self._chatter_cursor[sid] = idx + 1
         self._last_chatter_ns[sid] = int(now_ns)
         entry = {
             "id": f"cht_{sid}_{idx + 1}",
             "context": ctx,
             "sender": sender,
-            "text": tpl.format(ship=self._ship_label(sid)),
+            "text": text,
             "sim_time_ns": str(int(now_ns)),
         }
         dq = self._chatter.setdefault(sid, deque(maxlen=MAX_CHATTER_PER_SHIP))

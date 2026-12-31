@@ -2481,6 +2481,17 @@ class PersistentApiGateway:
             await self._send_json(writer, 200 if st_res.get("ok") else 404, st_res)
             return
 
+        if len(parts) == 5 and parts[:3] == ["api", "v2", "stations"] and parts[4] == "hub" and self.service_handler is not None:
+            if method != "GET":
+                await self._send_json(writer, 405, {"error": "method_not_allowed"})
+                return
+            from .sol_hubs import build_hub_bulletin
+            hub_res = build_hub_bulletin(
+                self.service_handler, parts[3], world=getattr(self.service_handler, "_world_ref", None)
+            )
+            await self._send_json(writer, 200 if hub_res.get("ok") else 404, hub_res)
+            return
+
         if len(parts) == 5 and parts[:3] == ["api", "v2", "stations"] and parts[4] == "crew-pool":
             if method != "GET":
                 await self._send_json(writer, 405, {"error": "method_not_allowed"})

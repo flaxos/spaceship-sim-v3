@@ -1279,6 +1279,33 @@ function renderStationServicesSummary() {
     if (projectNotice.textContent !== notice) projectNotice.textContent = notice;
     projectNotice.hidden = !notice;
   }
+  const hubBox = $("puHubBulletin");
+  if (hubBox) {
+    const focusSvc = (dockSvc?.hub_bulletin?.ok ? dockSvc : (destSvc?.hub_bulletin?.ok ? destSvc : null));
+    const hub = focusSvc?.hub_bulletin;
+    hubBox.hidden = !hub;
+    if (hub) {
+      const tr = hub.traffic || {};
+      const accent = hub.visual_profile?.accent_hex || "#8de4dd";
+      hubBox.style.borderColor = hub.shortage_alert ? "rgba(255, 130, 102, 0.72)" : accent;
+      const nodes = [
+        mkEl("h4", {
+          textContent: `${hub.station_name} · ${hub.hub_name} · Traffic ${tr.traffic_level || "QUIET"} (${tr.docked_count || 0} docked, ${tr.inbound_count || 0} inbound)`,
+          style: `color:${hub.shortage_alert ? "#ff9e80" : accent};`,
+        }),
+        mkEl("p", { textContent: hub.character_greeting || hub.tagline || "" }),
+      ];
+      const news = Array.isArray(hub.news_items) ? hub.news_items.slice(0, 3) : [];
+      if (news.length) {
+        const ul = mkEl("ul");
+        for (const item of news) {
+          ul.appendChild(mkEl("li", { textContent: `[${item.kind}] ${item.headline} ${item.detail}` }));
+        }
+        nodes.push(ul);
+      }
+      hubBox.replaceChildren(...nodes);
+    }
+  }
   const parts = [];
   if (dockSt) {
     if (dockSvc?.stock) {
@@ -3145,12 +3172,35 @@ function drawCeresMap() {
   const tenderReadySid = String(latestFleetOps?.tender_ready_station?.station_id || "");
 
   localStations.forEach((st, idx) => {
-    const col = palette[idx % palette.length];
+    const hubVis = stationServicesById[st.station_id]?.hub_visual;
+    const col = hubVis?.accent_hex || palette[idx % palette.length];
     const isSel = st.station_id === selectedDestId;
     const isHov = mapHoverId === `station:${st.station_id}`;
     const [sxM, syM] = resolveStationPose2d(st, bodyGm, simS);
     const px = cx + sxM * scale;
     const py = cy - syM * scale;
+    if (hubVis?.shortage_alert) {
+      ctx.save();
+      ctx.strokeStyle = "rgba(255, 93, 93, 0.85)";
+      ctx.lineWidth = 1.6;
+      ctx.setLineDash([3, 3]);
+      ctx.beginPath();
+      ctx.arc(px, py, 13, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    } else if (Array.isArray(hubVis?.commissioned_modules) && hubVis.commissioned_modules.length > 0) {
+      ctx.save();
+      ctx.strokeStyle = col;
+      ctx.lineWidth = 1.3;
+      ctx.beginPath();
+      ctx.moveTo(px, py - 11);
+      ctx.lineTo(px + 11, py);
+      ctx.lineTo(px, py + 11);
+      ctx.lineTo(px - 11, py);
+      ctx.closePath();
+      ctx.stroke();
+      ctx.restore();
+    }
     const stBCls = String(stBerthClasses[st.station_id] || "").toUpperCase();
     const stBRank = berthRankMap[stBCls] || 4;
     const needsTender = Boolean(stBCls) && shipBerthRank > stBRank;

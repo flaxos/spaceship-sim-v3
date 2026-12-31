@@ -601,6 +601,53 @@ STATION_PROJECTS = (
         commissioning_note="Foundry crews are calibrating zero-tailings precision mills (12 h commissioning).",
         outcome_note="Online. Precision spares yield rose +20%, local spares quotes fell 8%, and a Hygiea → Ceres spares route opened.",
     ),
+    StationProject(
+        project_id="ganymede_cryo_manifold",
+        title="Ganymede Agricultural Cryo-Manifold",
+        source_station_id="europa_volatiles_rig",
+        source_body_id="europa",
+        station_id="ganymede_central_station",
+        station_body_id="ganymede",
+        commodity_id="water_ice_kg",
+        quantity_minor=240 * MINOR_PER_UNIT,
+        full_reward_minor=340_000,
+        refuel_rate_multiplier=1.6,
+        propellant_price_discount_pct=8.0,
+        storage_cap_bonus_minor=(("water_ice_kg", 2_500 * MINOR_PER_UNIT),),
+        unlock_standing_series=(
+            (
+                "std_jovian_cryo_shuttle",
+                "Europa → Ganymede Cryo Feed Shuttle (3 Runs)",
+                "europa_volatiles_rig",
+                "ganymede_central_station",
+                "water_ice_kg",
+                260.0,
+                290_000,
+                24.0,
+                3,
+                "PRO_RATA",
+            ),
+        ),
+        supply_note="Ganymede Gate needs fresh Europa cryo ice to commission its expanded propellant manifold.",
+        commissioning_note="Jovian pier crews are chilling down the new cryo manifold (2 h commissioning).",
+        outcome_note="Online. Ganymede fueling runs 60% faster, propellant quotes dropped 8%, and a Jovian cryo shuttle opened.",
+    ),
+    StationProject(
+        project_id="saturn_plume_collector",
+        title="Enceladus Plume Intake Collector",
+        source_station_id="titan_industrial_hub",
+        source_body_id="titan",
+        station_id="enceladus_plume_harvest",
+        station_body_id="enceladus",
+        commodity_id="filtration_spares_kg",
+        quantity_minor=180 * MINOR_PER_UNIT,
+        full_reward_minor=310_000,
+        cargo_rate_multiplier=1.5,
+        recipe_efficiency_bonus=("enceladus_plume", "water_ice_kg", 25 * MINOR_PER_UNIT),
+        supply_note="Plume Dock needs Titan filtration assemblies to bring the secondary ice collector arm online.",
+        commissioning_note="Waterworks technicians are aligning the secondary plume intake louvers (2 h commissioning).",
+        outcome_note="Online. Enceladus cargo loading runs 50% faster and plume water-ice output rose by 25 kg per cycle.",
+    ),
 )
 PROJECT_REVIEW_NS = 2 * 3_600 * NS_PER_SECOND
 PROJECT_FREIGHT_TERM_NS = 14 * 86_400 * NS_PER_SECOND
@@ -983,6 +1030,21 @@ class PhysicalTradeEngine:
                 "ctr_saturn_titan_rhea_supply_03",
                 "Titan → Rhea Depot Synthesis Volatiles Resupply",
                 "titan_industrial_hub", "rhea_research_ring", "volatiles_kg", 45.0, 195_000, 14.0 * 86_400.0,
+            ),
+            (
+                "ctr_jovian_europa_volatiles_01",
+                "Europa → Ganymede Cryo Ice Spine Run",
+                "europa_volatiles_rig", "ganymede_central_station", "water_ice_kg", 240.0, 290_000, 14.0 * 86_400.0,
+            ),
+            (
+                "ctr_jovian_ganymede_rations_02",
+                "Ganymede → Europa Hydro-Dome Rations Supply",
+                "ganymede_central_station", "europa_volatiles_rig", "rations_kg", 160.0, 235_000, 14.0 * 86_400.0,
+            ),
+            (
+                "ctr_tycho_ceres_spares_01",
+                "Tycho-Hygiea → Ceres Precision Spares Express",
+                "hygiea_shipyard", "ceres_low_depot", "machine_parts_kg", 180.0, 365_000, 30.0 * 86_400.0,
             ),
         )
         stock_backed_ids = {offer[0] for offer in stock_backed_specs}
@@ -3549,6 +3611,7 @@ class PhysicalTradeEngine:
                 wallet_id=str(payer_wallet_id) if payer_wallet_id else None,
             )
             self.transfer_jobs[job.transfer_id] = job
+            self._track_job(job)
             if immediate:
                 self._apply_job_delta(job, job.target_minor, now_ns)
                 self._complete_job(job, now_ns)
@@ -5414,6 +5477,11 @@ class PhysicalTradeEngine:
             disc_pct = self._station_propellant_discount_pct(sid)
             if disc_pct > 0.0:
                 out["propellant_service_discount_pct"] = disc_pct
+            from .sol_hubs import build_hub_bulletin
+            bulletin = build_hub_bulletin(self, sid, world=getattr(self, "_world_ref", None))
+            if bulletin.get("ok"):
+                out["hub_bulletin"] = bulletin
+                out["hub_visual"] = bulletin["visual_profile"]
         return out
 
     def station_market(self, station_id: str, *, now_ns: int | None = None) -> dict[str, Any]:

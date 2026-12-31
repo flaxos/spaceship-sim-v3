@@ -351,6 +351,11 @@ def build_bridge_view(
             "dock_state": "HARD_LATCH" if node.fidelity == "DOCKED" else ("CORRIDOR" if dock_metrics.get("corridor_ok") else "FREE"),
             "dock_metrics": dock_metrics,
         }
+        if trade is not None and hasattr(trade, "station_industry_status"):
+            from .sol_hubs import build_hub_visual_profile
+            ref_station_dict["hub_visual"] = build_hub_visual_profile(
+                trade, ref_st.station_id, world=getattr(trade, "_world_ref", None)
+            )
 
     local_stations: list[dict[str, Any]] = []
     for dist_m, st, sv in local_candidates[:MAX_LOCAL_STATIONS]:

@@ -802,6 +802,86 @@
           ]
         }
       }
+    },
+    {
+      "id": "ganymede_cryo_manifest",
+      "version": 1,
+      "title": "Ganymede Cryo Pier Clearance",
+      "senders": [
+        "Port Factor Dalia Vance · Ganymede Gate",
+        "Oskar Benitez · Hydro-Dome Quartermaster"
+      ],
+      "region_weights": {
+        "jupiter": 8
+      },
+      "cooldown_s": 43200,
+      "entry": "clearance",
+      "beats": {
+        "clearance": {
+          "kind": "GANYMEDE_CRYO_CLEARANCE",
+          "mode": "berth",
+          "station": "ganymede_central_station",
+          "evidence": "passengers_arrived",
+          "window_s": 900,
+          "reason": "Ganymede Gate logged your Jovian technician rotation across the hydro-ring.",
+          "text": "Ganymede Gate here. Your Europa cryo shift cleared the hydro-ring transfer lock cleanly. Want us to countersign your Jovian manifest ledger so outer-ring dispatch notes your run?",
+          "expiry": "Ganymede Gate filed the crew rotation receipt under normal pier traffic.",
+          "choices": [
+            {
+              "id": "countersign",
+              "label": "Countersign the Jovian manifest",
+              "outcome": "Port Factor Vance countersigned your Jovian manifest ledger on the bridge circuit.",
+              "terminal": "completed"
+            },
+            {
+              "id": "decline",
+              "label": "Keep the standard receipt",
+              "outcome": "Ganymede Gate closed the line. Your passenger manifest receipt stays on file.",
+              "terminal": "declined"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "tycho_slipway_check",
+      "version": 1,
+      "title": "Tycho Slipway Bench Sign-Off",
+      "senders": [
+        "Chief Yardwright Soren Lind · Slipway Alpha",
+        "Mina Osei · Foundry Clerk"
+      ],
+      "region_weights": {
+        "belt": 6
+      },
+      "cooldown_s": 43200,
+      "entry": "signoff",
+      "beats": {
+        "signoff": {
+          "kind": "TYCHO_SLIPWAY_SIGNOFF",
+          "mode": "berth",
+          "station": "hygiea_shipyard",
+          "evidence": "maintenance_completed",
+          "window_s": 900,
+          "reason": "Slipway Alpha closed a workshop order on your vessel at Tycho-Hygiea.",
+          "text": "Slipway Alpha here. Bench diagnostics cleared and our cranes are backed off your hull. Log the foundry sign-off on your bridge record before casting off?",
+          "expiry": "Slipway Alpha filed the maintenance clearance on the yard ledger.",
+          "choices": [
+            {
+              "id": "sign",
+              "label": "Log the Tycho yard sign-off",
+              "outcome": "Chief Yardwright Lind entered your inspection sign-off in the Tycho register.",
+              "terminal": "completed"
+            },
+            {
+              "id": "decline",
+              "label": "Use the workshop receipt",
+              "outcome": "Slipway Alpha cleared the channel. Your completed work order remains on file.",
+              "terminal": "declined"
+            }
+          ]
+        }
+      }
     }
   ]
 }

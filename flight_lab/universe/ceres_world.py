@@ -348,6 +348,8 @@ class CeresPersistentWorld:
         self.autonomy = autonomy
         self.services = services
         self.trade: PhysicalTradeEngine = services  # type: ignore[assignment]
+        if hasattr(self.trade, "__dict__"):
+            self.trade._world_ref = self
         self._batch_logistics_step: bool = False
         self.comms = comms or CommsRelayService(
             catalogue, scheduler, auth=auth, universe_id=runtime.universe_id
@@ -4755,6 +4757,8 @@ class CeresPersistentWorld:
         self.autonomy = autonomy
         self.services = services
         self.trade = services
+        if hasattr(self.trade, "__dict__"):
+            self.trade._world_ref = self
         self.comms = comms
         self.logistics = logistics
         self.combat = PersistentCombatEngine(
