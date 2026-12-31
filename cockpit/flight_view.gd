@@ -63,6 +63,18 @@ var _canopy_glass_mat: ShaderMaterial
 var _beacon: Node3D
 var _berth: Node3D
 var _berth_drum: Node3D
+var _berth_hub_rigs: Dictionary = {}
+var _berth_cranes: Array[Node3D] = []
+var _berth_commissioned_rig: Node3D
+var _berth_window_mat: StandardMaterial3D
+var _berth_beacon_mat: StandardMaterial3D
+var _berth_accent_mat: StandardMaterial3D
+var _berth_hub_theme := "sol_standard"
+var _berth_hub_beacon_period := 1.6
+var _berth_hub_shortage := false
+var _berth_hub_active_cranes := 1
+var _berth_hub_commissioned_count := 0
+var _berth_hub_sig := ""
 var _ship_rig: Node3D
 var _hull_fallback_core: Node3D
 var _drive_plume: MeshInstance3D
@@ -358,6 +370,19 @@ func _process(delta: float) -> void:
 		_plume_inner_shader_mat.set_shader_parameter("time_sec", _vfx_time)
 	if _berth_drum != null and _berth != null and _berth.visible:
 		_berth_drum.rotate_z(delta * 0.45)
+	if _berth != null and _berth.visible:
+		for ci in range(_berth_cranes.size()):
+			var crane := _berth_cranes[ci]
+			if crane != null and crane.visible:
+				var swing := sin(_vfx_time * (0.45 + 0.12 * float(ci)) + float(ci) * 1.57) * 0.24
+				crane.rotation.y = swing
+		if _berth_beacon_mat != null:
+			var period := maxf(0.35, _berth_hub_beacon_period)
+			var pulse := 0.30 + 0.70 * pow(maxf(0.0, sin(_vfx_time * TAU / period)), 2.0)
+			_berth_beacon_mat.emission_energy_multiplier = (1.8 if _berth_hub_shortage else 1.2) * pulse
+		if _berth_window_mat != null and _berth_hub_shortage:
+			var warn_p := 0.55 + 0.45 * sin(_vfx_time * 3.2)
+			_berth_window_mat.emission_energy_multiplier = 0.42 * warn_p
 	for td in _track_drums:
 		if td != null and td.is_visible_in_tree():
 			td.rotate_z(delta * 0.45)
@@ -621,6 +646,7 @@ func show_flight(pose: Dictionary, snapshot: Dictionary, local: Dictionary) -> v
 				else:
 					_berth.position = berth_pos
 				_berth.visible = true
+				_apply_station_hub_visuals(snapshot)
 			else:
 				_berth.visible = false
 		_update_gravity_bodies(pose, snapshot)
@@ -2760,6 +2786,233 @@ func _make_berth() -> void:
 	if station_glb != null:
 		AssetLoader.fit_node_to_length_m(station_glb, float(ScaleRegistry.structure_spec("belt_station").length_m), "z")
 		_berth_drum = station_glb.find_child("CentrifugeDrum", true, false) as Node3D
+	_build_station_hub_hero_modules()
+
+
+func _add_hub_mesh(parent: Node3D, mesh: PrimitiveMesh, pos: Vector3, rot: Vector3, mat: Material, lod_end: float = 18000.0) -> MeshInstance3D:
+	var mi := MeshInstance3D.new()
+	mi.mesh = mesh
+	mi.position = pos
+	mi.rotation = rot
+	mi.material_override = mat
+	mi.visibility_range_end = lod_end
+	mi.visibility_range_end_margin = 600.0
+	parent.add_child(mi)
+	return mi
+
+
+func _build_station_hub_hero_modules() -> void:
+	var steel_mat := StandardMaterial3D.new()
+	steel_mat.albedo_color = Color("526170")
+	steel_mat.metallic = 0.72
+	steel_mat.roughness = 0.38
+
+	_berth_accent_mat = StandardMaterial3D.new()
+	_berth_accent_mat.albedo_color = Color("b87d4b")
+	_berth_accent_mat.metallic = 0.58
+	_berth_accent_mat.roughness = 0.42
+	_berth_accent_mat.emission_enabled = true
+	_berth_accent_mat.emission = Color("ffb275")
+	_berth_accent_mat.emission_energy_multiplier = 0.22
+
+	_berth_window_mat = StandardMaterial3D.new()
+	_berth_window_mat.albedo_color = Color("5a7d76")
+	_berth_window_mat.metallic = 0.30
+	_berth_window_mat.roughness = 0.25
+	_berth_window_mat.emission_enabled = true
+	_berth_window_mat.emission = Color("ffd39b")
+	_berth_window_mat.emission_energy_multiplier = 0.58
+
+	_berth_beacon_mat = StandardMaterial3D.new()
+	_berth_beacon_mat.albedo_color = Color("ff9f43")
+	_berth_beacon_mat.emission_enabled = true
+	_berth_beacon_mat.emission = Color("ff9f43")
+	_berth_beacon_mat.emission_energy_multiplier = 1.35
+
+	# Illuminated habitation window strip & 4 corner approach beacons around the berth apron
+	var win_ring := TorusMesh.new()
+	win_ring.inner_radius = 15.8
+	win_ring.outer_radius = 16.9
+	win_ring.rings = 32
+	win_ring.ring_segments = 8
+	_add_hub_mesh(_berth, win_ring, Vector3(0.0, 0.0, -28.0), Vector3(PI * 0.5, 0.0, 0.0), _berth_window_mat, 14000.0)
+	_add_hub_mesh(_berth, win_ring, Vector3(0.0, 0.0, -52.0), Vector3(PI * 0.5, 0.0, 0.0), _berth_window_mat, 14000.0)
+
+	var b_orb := SphereMesh.new()
+	b_orb.radius = 1.35
+	b_orb.height = 2.7
+	b_orb.radial_segments = 12
+	b_orb.rings = 6
+	for bp in [Vector3(14.5, 11.5, -8.0), Vector3(-14.5, 11.5, -8.0), Vector3(14.5, -11.5, -8.0), Vector3(-14.5, -11.5, -8.0)]:
+		_add_hub_mesh(_berth, b_orb, bp, Vector3.ZERO, _berth_beacon_mat, 22000.0)
+
+	# 1. Ceres Hub: Twin amber industrial cargo gantry towers flanking the collar
+	var ceres_rig := Node3D.new()
+	ceres_rig.name = "HubCeresRig"
+	ceres_rig.visible = false
+	_berth.add_child(ceres_rig)
+	var pylon := BoxMesh.new()
+	pylon.size = Vector3(4.2, 34.0, 7.0)
+	var cross_arm := BoxMesh.new()
+	cross_arm.size = Vector3(42.0, 3.2, 4.5)
+	_add_hub_mesh(ceres_rig, pylon, Vector3(-21.0, 2.0, -24.0), Vector3.ZERO, steel_mat)
+	_add_hub_mesh(ceres_rig, pylon, Vector3(21.0, 2.0, -24.0), Vector3.ZERO, steel_mat)
+	_add_hub_mesh(ceres_rig, cross_arm, Vector3(0.0, 18.0, -24.0), Vector3.ZERO, _berth_accent_mat)
+	_berth_hub_rigs["ceres_amber"] = ceres_rig
+
+	# 2. Tycho-Hygiea Hub: Heavy drydock slipway truss frame + foundry bridge
+	var tycho_rig := Node3D.new()
+	tycho_rig.name = "HubTychoRig"
+	tycho_rig.visible = false
+	_berth.add_child(tycho_rig)
+	var slip_beam := BoxMesh.new()
+	slip_beam.size = Vector3(3.4, 3.4, 72.0)
+	var arch_bar := BoxMesh.new()
+	arch_bar.size = Vector3(54.0, 3.8, 5.2)
+	for sx in [-26.0, 26.0]:
+		for sy in [-18.0, 18.0]:
+			_add_hub_mesh(tycho_rig, slip_beam, Vector3(sx, sy, -38.0), Vector3.ZERO, steel_mat)
+	_add_hub_mesh(tycho_rig, arch_bar, Vector3(0.0, 20.0, -18.0), Vector3.ZERO, _berth_accent_mat)
+	_add_hub_mesh(tycho_rig, arch_bar, Vector3(0.0, -20.0, -54.0), Vector3.ZERO, _berth_accent_mat)
+	_berth_hub_rigs["tycho_cyan"] = tycho_rig
+
+	# 3. Saturn Hub: Dual concentric petrochemical cryo-tank rings + refinery flare mast
+	var saturn_rig := Node3D.new()
+	saturn_rig.name = "HubSaturnRig"
+	saturn_rig.visible = false
+	_berth.add_child(saturn_rig)
+	var cryo_ring := TorusMesh.new()
+	cryo_ring.inner_radius = 25.0
+	cryo_ring.outer_radius = 29.0
+	cryo_ring.rings = 32
+	cryo_ring.ring_segments = 10
+	_add_hub_mesh(saturn_rig, cryo_ring, Vector3(0.0, 0.0, -32.0), Vector3(PI * 0.5, 0.0, 0.0), _berth_accent_mat)
+	_add_hub_mesh(saturn_rig, cryo_ring, Vector3(0.0, 0.0, -64.0), Vector3(PI * 0.5, 0.0, 0.0), steel_mat)
+	var flare_mast := CylinderMesh.new()
+	flare_mast.top_radius = 1.2
+	flare_mast.bottom_radius = 2.4
+	flare_mast.height = 42.0
+	_add_hub_mesh(saturn_rig, flare_mast, Vector3(0.0, 32.0, -48.0), Vector3.ZERO, steel_mat)
+	_berth_hub_rigs["saturn_gold"] = saturn_rig
+
+	# 4. Jupiter Hub: Illuminated hydro-dome cluster + shielded radial collector vanes
+	var jovian_rig := Node3D.new()
+	jovian_rig.name = "HubJovianRig"
+	jovian_rig.visible = false
+	_berth.add_child(jovian_rig)
+	var dome := SphereMesh.new()
+	dome.radius = 6.2
+	dome.height = 12.4
+	dome.radial_segments = 16
+	dome.rings = 8
+	var dome_collar := TorusMesh.new()
+	dome_collar.inner_radius = 6.0
+	dome_collar.outer_radius = 7.0
+	dome_collar.rings = 20
+	dome_collar.ring_segments = 8
+	var vane := BoxMesh.new()
+	vane.size = Vector3(20.0, 1.2, 12.0)
+	for ang_idx in range(4):
+		var a := float(ang_idx) * (PI * 0.5) + PI * 0.25
+		var dx := cos(a) * 32.0
+		var dy := sin(a) * 32.0
+		_add_hub_mesh(jovian_rig, dome, Vector3(dx, dy, -26.0), Vector3.ZERO, _berth_window_mat)
+		_add_hub_mesh(jovian_rig, dome_collar, Vector3(dx, dy, -26.0), Vector3(PI * 0.5, 0.0, a), steel_mat)
+		_add_hub_mesh(jovian_rig, vane, Vector3(dx * 1.32, dy * 1.32, -46.0), Vector3(0.0, 0.0, a), _berth_accent_mat)
+	_berth_hub_rigs["jovian_emerald"] = jovian_rig
+
+	# Articulated docking cargo cranes (1..4 driven by real docked traffic + commissioned projects)
+	_berth_cranes.clear()
+	var boom_mesh := BoxMesh.new()
+	boom_mesh.size = Vector3(1.6, 1.6, 20.0)
+	var crane_tip := BoxMesh.new()
+	crane_tip.size = Vector3(2.8, 2.8, 2.8)
+	var crane_anchors := [
+		Vector3(16.0, 9.0, -14.0),
+		Vector3(-16.0, 9.0, -14.0),
+		Vector3(16.0, -9.0, -34.0),
+		Vector3(-16.0, -9.0, -34.0),
+	]
+	for ci in range(crane_anchors.size()):
+		var pivot := Node3D.new()
+		pivot.name = "BerthCargoCrane_%d" % ci
+		pivot.position = crane_anchors[ci]
+		pivot.visible = (ci == 0)
+		_add_hub_mesh(pivot, boom_mesh, Vector3(0.0, 0.0, 9.5), Vector3.ZERO, steel_mat, 10000.0)
+		_add_hub_mesh(pivot, crane_tip, Vector3(0.0, 0.0, 19.5), Vector3.ZERO, _berth_accent_mat, 10000.0)
+		_berth.add_child(pivot)
+		_berth_cranes.append(pivot)
+
+	# Commissioned infrastructure bay (visibly activates when station_projects are COMMISSIONED!)
+	_berth_commissioned_rig = Node3D.new()
+	_berth_commissioned_rig.name = "BerthCommissionedModule"
+	_berth_commissioned_rig.visible = false
+	var mod_frame := BoxMesh.new()
+	mod_frame.size = Vector3(36.0, 6.0, 18.0)
+	var mod_glow := BoxMesh.new()
+	mod_glow.size = Vector3(32.0, 2.2, 14.0)
+	_add_hub_mesh(_berth_commissioned_rig, mod_frame, Vector3(0.0, -23.0, -26.0), Vector3.ZERO, steel_mat, 16000.0)
+	_add_hub_mesh(_berth_commissioned_rig, mod_glow, Vector3(0.0, -19.2, -26.0), Vector3.ZERO, _berth_window_mat, 16000.0)
+	_berth.add_child(_berth_commissioned_rig)
+
+
+func _apply_station_hub_visuals(snapshot: Dictionary) -> void:
+	var hv_v: Variant = snapshot.get("pu_reference_hub_visual")
+	var hv: Dictionary = hv_v if hv_v is Dictionary else {}
+	if hv.is_empty():
+		return
+	var theme := str(hv.get("hub_theme", "sol_standard"))
+	var shortage := bool(hv.get("shortage_alert", false))
+	var cranes := clampi(int(hv.get("active_cranes", 1)), 1, _berth_cranes.size())
+	var comm_mods: Array = Array(hv.get("commissioned_modules", []))
+	var accent_hex := str(hv.get("accent_hex", "#8de4dd"))
+	var win_hex := str(hv.get("window_hex", "#cfeff0"))
+	var bcn_hex := str(hv.get("beacon_hex", "#8de4dd"))
+	var bcn_p := float(hv.get("beacon_period_s", 1.6))
+	var sig := "%s|%s|%d|%d|%s|%s|%s" % [theme, str(shortage), cranes, comm_mods.size(), accent_hex, win_hex, bcn_hex]
+	if sig == _berth_hub_sig:
+		return
+	_berth_hub_sig = sig
+	_berth_hub_theme = theme
+	_berth_hub_shortage = shortage
+	_berth_hub_active_cranes = cranes
+	_berth_hub_commissioned_count = comm_mods.size()
+	_berth_hub_beacon_period = bcn_p
+	for k in _berth_hub_rigs.keys():
+		var rig: Node3D = _berth_hub_rigs[k]
+		if rig != null:
+			rig.visible = (str(k) == theme)
+	for ci in range(_berth_cranes.size()):
+		if _berth_cranes[ci] != null:
+			_berth_cranes[ci].visible = (ci < cranes)
+	if _berth_commissioned_rig != null:
+		_berth_commissioned_rig.visible = (comm_mods.size() > 0)
+	if _berth_accent_mat != null:
+		var ac := Color(accent_hex)
+		_berth_accent_mat.albedo_color = ac.darkened(0.28)
+		_berth_accent_mat.emission = ac
+		_berth_accent_mat.emission_energy_multiplier = 0.22
+	if _berth_window_mat != null:
+		var wc := Color(win_hex)
+		_berth_window_mat.albedo_color = wc.darkened(0.35)
+		_berth_window_mat.emission = wc
+		_berth_window_mat.emission_energy_multiplier = 0.35 if shortage else 0.58
+	if _berth_beacon_mat != null:
+		var bc := Color(bcn_hex)
+		_berth_beacon_mat.albedo_color = bc
+		_berth_beacon_mat.emission = bc
+
+
+func get_berth_hub_visual_state() -> Dictionary:
+	return {
+		"hub_theme": _berth_hub_theme,
+		"shortage_alert": _berth_hub_shortage,
+		"active_cranes": _berth_hub_active_cranes,
+		"commissioned_count": _berth_hub_commissioned_count,
+		"commissioned_visible": _berth_commissioned_rig != null and _berth_commissioned_rig.visible,
+		"beacon_period_s": _berth_hub_beacon_period,
+		"visible_rig": _berth_hub_theme if _berth_hub_rigs.has(_berth_hub_theme) and (_berth_hub_rigs[_berth_hub_theme] as Node3D).visible else "default",
+	}
 
 
 func _make_beacon() -> void:

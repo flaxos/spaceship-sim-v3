@@ -295,6 +295,8 @@ var _stop_xfer_btn: Button
 var _market_detail_lbl: Label
 var _station_projects_lbl: Label
 var _mobile_trade_projects_lbl: Label
+var _hub_bulletin_lbl: Label
+var _mobile_hub_bulletin_lbl: Label
 var _standing_opt: OptionButton
 var _standing_ids: Array[String] = []
 var _standing_sig := ""
@@ -2121,6 +2123,13 @@ func _ready() -> void:
 	_station_projects_lbl.hide()
 	_market_group.add_child(_station_projects_lbl)
 
+	_hub_bulletin_lbl = Label.new()
+	_hub_bulletin_lbl.name = "PuHubBulletinLabel"
+	_hub_bulletin_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_hub_bulletin_lbl.add_theme_color_override("font_color", Color("dcefff"))
+	_hub_bulletin_lbl.hide()
+	_market_group.add_child(_hub_bulletin_lbl)
+
 	var svc_row := HFlowContainer.new()
 	svc_row.add_theme_constant_override("h_separation", 6)
 	svc_row.add_theme_constant_override("v_separation", 6)
@@ -3610,8 +3619,13 @@ func enable_mobile_decks() -> void:
 	_mobile_trade_projects_lbl = Label.new()
 	_mobile_trade_projects_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_mobile_trade_projects_lbl.hide()
+	_mobile_hub_bulletin_lbl = Label.new()
+	_mobile_hub_bulletin_lbl.name = "PuMobileHubBulletinLabel"
+	_mobile_hub_bulletin_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_mobile_hub_bulletin_lbl.add_theme_color_override("font_color", Color("dcefff"))
+	_mobile_hub_bulletin_lbl.hide()
 	_add_mobile_deck(pages, "TRADE", [
-		_mobile_trade_projects_lbl, _mission_card_panel, _cargo_lbl, _pax_lbl, _pax_ops_row, _cargo_progress_wrap, _ctr_scope_local_btn.get_parent(),
+		_mobile_trade_projects_lbl, _mobile_hub_bulletin_lbl, _mission_card_panel, _cargo_lbl, _pax_lbl, _passenger_watch, _pax_ops_row, _cargo_progress_wrap, _ctr_scope_local_btn.get_parent(),
 		_contract_opt, _accept_ctr_btn.get_parent(), _contract_card_panel, _standing_opt.get_parent(),
 		_spot_toggle_btn, _spot_trade_box, _sol_arbitrage_lbl,
 	])
@@ -5018,6 +5032,32 @@ func _refresh_service_label() -> void:
 		if label != null:
 			label.text = notice
 			label.visible = not notice.is_empty()
+	var focus_svc: Dictionary = service_map.get(dock_st, {}) if (not dock_st.is_empty() and service_map.get(dock_st, {}) is Dictionary) else insp_svc
+	var hub_v: Variant = focus_svc.get("hub_bulletin")
+	var hub_text := ""
+	if hub_v is Dictionary and bool((hub_v as Dictionary).get("ok", false)):
+		var hub: Dictionary = hub_v
+		var tr_h: Dictionary = hub.get("traffic", {}) if hub.get("traffic") is Dictionary else {}
+		var h_lines: PackedStringArray = [
+			"PORT HUB · %s (%s) · Traffic: %s (%d docked, %d inbound)" % [
+				str(hub.get("station_name", "")),
+				str(hub.get("hub_name", "")),
+				str(tr_h.get("traffic_level", "QUIET")),
+				int(tr_h.get("docked_count", 0)),
+				int(tr_h.get("inbound_count", 0)),
+			],
+			str(hub.get("character_greeting", "")),
+		]
+		var news_arr: Array = Array(hub.get("news_items", []))
+		for ni_i in range(mini(2, news_arr.size())):
+			var ni: Variant = news_arr[ni_i]
+			if ni is Dictionary:
+				h_lines.append("[%s] %s" % [str((ni as Dictionary).get("kind", "NEWS")), str((ni as Dictionary).get("headline", ""))])
+		hub_text = "\n".join(h_lines)
+	for hlabel: Label in [_hub_bulletin_lbl, _mobile_hub_bulletin_lbl]:
+		if hlabel != null:
+			hlabel.text = hub_text
+			hlabel.visible = not hub_text.is_empty()
 	if not dock_st.is_empty():
 		var msg := ""
 		var dock_svc: Dictionary = service_map.get(dock_st, {}) if service_map.get(dock_st, {}) is Dictionary else {}

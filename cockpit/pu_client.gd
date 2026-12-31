@@ -1746,6 +1746,7 @@ func build_flight_snapshot() -> Dictionary:
 		"pu_primary_body_name": str(pbody.get("name", "Ceres")),
 		"pu_reference_station_id": ref_st_id,
 		"pu_reference_station_name": str(ref_st.get("name", "")),
+		"pu_reference_hub_visual": ref_st.get("hub_visual", {}) if ref_st.get("hub_visual") is Dictionary else {},
 		"pu_ws_connected": is_ws_subscribed(),
 		"pilot_summary": latest_raw_state.get("pilot_summary", {}) if latest_raw_state.get("pilot_summary") is Dictionary else {},
 		"nearby_ships_range_m": float(bv.get("nearby_ships_range_m", 100_000.0)),

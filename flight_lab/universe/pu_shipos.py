@@ -23,7 +23,7 @@ from .bridge_view import build_bridge_view
 
 PU_SHIPOS_HELP_LINES: tuple[str, ...] = (
     "PU SHIPOS COMMANDS (identical seat RBAC & physics rules as 3D Bridge):",
-    "  READ-ONLY: help | status | alerts | targets | comms | blackbox | crew | crewops | maint | belt | hangar | career | charter | industry | projects | pins | c2 | tether | drydock | standing | watchbrief",
+    "  READ-ONLY: help | status | alerts | targets | comms | blackbox | crew | crewops | maint | belt | hangar | career | charter | industry | projects | pins | c2 | tether | drydock | standing | watchbrief | portnews [station_id]",
     "  WATCH:     watchbrief | watchbrief open | watchbrief quiet <on|off> | watchbrief book <refuel_main|resupply_provisions|dockyard_inspection> | watchbrief fulfill <booking_id> | watchbrief cancel <booking_id> | watchbrief meal <serve|keep> | watchbrief practice <conservative|balanced> | watchbrief rest | watchbrief dismiss",
     "  CREW/MAINT: crewops | maint | practice <conservative|balanced|overdrive> | inspect | overhaul <drive|reactor|rcs|life_support|hull_overhaul> | cancelmaint <order_id> | provisions | rest <crew_id>",
     "  COMPANY:    company | company create <name> [capital_cr] | company assign [ship_id] | company route <src> <dst> <commodity> [kg] [runs]",
@@ -675,6 +675,8 @@ def _translate_to_pu_commands(raw_line: str) -> tuple[str, list[dict[str, Any]],
             runs_v = int(args[5]) if len(args) >= 6 else 4
             return "company_act", [{"action": "create_route", "source_station_id": args[1], "dest_station_id": args[2], "commodity_id": args[3], "amount_kg": kg_v, "target_runs": runs_v}], None
         return "error", [], "usage: company | company create <name> [capital_cr] | company assign [ship_id] | company route <src> <dst> <commodity> [kg] [runs]"
+    if cmd in ("portnews", "hub", "port_news"):
+        return "read", [{"read_kind": "port_news", "station_id": args[0] if args else ""}], None
     if cmd in ("watchbrief", "watch_brief", "voyage"):
         if not args:
             return "read", [{"read_kind": "watch_brief"}], None
@@ -1364,6 +1366,29 @@ def execute_pu_shipos_line(
                 )
             if not act_l:
                 out_l.append("  No active Sol sector crises (use 'crisis trigger [shortage|blockade|rush|rescue]').")
+            return {"ok": True, "http_status": 200, "mode": "read", "lines": out_l}
+        if rk == "port_news":
+            from .sol_hubs import build_hub_bulletin
+            node = world.scheduler.nodes.get(ship_id)
+            req_st = str(cmds[0].get("station_id") or "").strip()
+            if not req_st and node is not None:
+                req_st = str(node.docked_station_id or "")
+            if not req_st:
+                ap = world.autonomy.active_plan_for_ship(ship_id)
+                if ap is not None:
+                    req_st = str(ap.candidate.dest_station_id or "")
+            if not req_st:
+                req_st = next(iter(sorted(world.catalogue.stations.keys())), "")
+            hub = build_hub_bulletin(world.trade, req_st, world=world)
+            if not hub.get("ok"):
+                return {"ok": False, "http_status": 404, "reason": "unknown_station", "lines": [f"ERR: unknown station {req_st}"]}
+            tr = hub["traffic"]
+            out_l = [
+                f"PORT BULLETIN · {hub['station_name']} ({hub['hub_name']}) · Traffic {tr['traffic_level']} ({tr['docked_count']} docked, {tr['inbound_count']} inbound)",
+                f"  {hub['character_greeting']}",
+            ]
+            for ni in hub["news_items"][:4]:
+                out_l.append(f"  [{ni['kind']}] {ni['headline']} — {ni['detail']}")
             return {"ok": True, "http_status": 200, "mode": "read", "lines": out_l}
         if rk == "watch_brief":
             pv = world.get_ship_passengers(ship_id)
