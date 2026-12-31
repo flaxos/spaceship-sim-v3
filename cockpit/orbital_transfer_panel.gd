@@ -6427,7 +6427,7 @@ func _refresh_passenger_watch(px: Dictionary) -> void:
 	_watch_manifest = str(record.get("manifest_id", ""))
 	var lines: PackedStringArray = ["WATCH OFFICER BRIEF · %s" % str(record.get("title", ""))]
 	if brief.is_empty():
-		lines.append("Follow the changes aboard during this rotation.")
+		lines.append("Follow the changes aboard during this voyage.")
 	else:
 		for entry: Dictionary in brief.get("entries", []):
 			lines.append(str(entry.get("text", "")))

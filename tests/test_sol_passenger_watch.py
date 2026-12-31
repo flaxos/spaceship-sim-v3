@@ -83,6 +83,8 @@ async def _host(pipe, db, recover, source):
                 "crew": [(m.name, m.status, m.fatigue, m.health) for m in world.crew_ops.rosters.get(SHIP, ())],
                 "plan": plan.progress.phase if plan else None,
                 "ledger_ok": world.trade.reconcile_ledger()["ok"],
+                "freight_payouts": [row["amount_minor"] for row in world.trade.money_ledger
+                                    if row["settlement_ref"].startswith("contract_payout:")],
                 "payouts": [row["amount_minor"] for row in world.trade.money_ledger
                             if row["settlement_ref"].startswith("pax_payout:")],
             })
@@ -199,7 +201,7 @@ class PassengerWatchTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await api(base, PAX))["watch_brief"], pending)
             if decision == "serve":
                 if client_checks:
-                    await self.phone(base, token, db.parent, route, decision)
+                    await self.phone(base, token, db.parent, route.title, decision)
                 else:
                     await api(base, PAX + "/action", action="watch_serve_meal", manifest_id=mid,
                               command_id="serve-rotation")
@@ -215,7 +217,7 @@ class PassengerWatchTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(await host(), served)
             elif decision == "keep":
                 if client_checks:
-                    await self.phone(base, token, db.parent, route, decision)
+                    await self.phone(base, token, db.parent, route.title, decision)
                 else:
                     await api(base, PAX + "/action", action="watch_keep_stores", manifest_id=mid)
                 self.assertFalse((await api(base, PAX))["watch_brief"]["meal_pending"])
@@ -304,6 +306,117 @@ class PassengerWatchTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(kept_reference["state"], expired_reference["state"])
             self.assertIn("meal request is closed", expired_restarted["brief"]["entries"][-2]["text"])
 
+    async def test_freight_watch_restart_and_unattended_arrival(self):
+        contract_id = "ctr_saturn_enceladus_filters_return_02"
+        watch_id = f"freight:{contract_id}"
+        client_checks = os.environ.get("SOL_A4_CLIENTS") == "1"
+
+        async def voyage(folder, *, serve):
+            db = folder / ("freight-serve.sqlite" if serve else "freight-ignore.sqlite")
+            token = ""
+
+            async def api(base, path=PAX, *, expected=200, use_token=None, **body):
+                status, result = await asyncio.to_thread(
+                    _http_json, base, path, method="POST" if body else "GET",
+                    token=use_token or token, body=body or None,
+                )
+                self.assertEqual(status, expected, result)
+                return result
+
+            @asynccontextmanager
+            async def launch():
+                async with _server(db, kill=serve) as (base, tokens, host):
+                    nonlocal token
+                    token = tokens["captain"]
+                    action_path = PAX + "/action"
+                    await api(base, f"/api/v2/contracts/{contract_id}/accept", ship_id=SHIP)
+                    self.assertIsNone((await api(base))["watch_candidate"])
+                    await api(base, action_path, action="watch_open", manifest_id=watch_id, expected=409)
+                    await api(base, SHIP_PATH + "/trade", action="load_contract", contract_id=contract_id)
+                    await host("advance", 60)
+                    candidate = (await api(base))["watch_candidate"]
+                    self.assertEqual(candidate["manifest_id"], watch_id)
+                    if serve and client_checks:
+                        await self.native(base, token, folder, "watch_open", watch_id)
+                    else:
+                        await api(base, action_path, action="watch_open", manifest_id=watch_id)
+                    proposal = await api(base, SHIP_PATH + "/plans", dest_station_id=SATURN.destination)
+                    plan = next(p for p in proposal["candidates"] if p["profile_name"] == "BALANCED")
+                    await api(base, f"/api/v2/plans/{plan['plan_id']}/approve",
+                              candidate_hash=plan["candidate_hash"], allow_offline_execution=True)
+                    for _ in range(9):
+                        pending_state = await host("advance", 3600)
+                    crew_view = await api(base, use_token=tokens["crew"])
+                    pending = crew_view["watch_brief"]
+                    self.assertTrue(pending["meal_pending"])
+                    self.assertTrue(pending["can_serve_meal"])
+                    self.assertEqual(pending_state["freight_payouts"], [])
+                    self.assertFalse(crew_view["can_manage_watch"])
+                    await api(base, action_path, action="watch_serve_meal", manifest_id=watch_id,
+                              use_token=tokens["crew"], expected=403)
+                    if serve:
+                        pending_state = await host("checkpoint")
+                    yield base, host, pending, pending_state
+
+            async def finish(base, host, pending, pending_state):
+                self.assertEqual(await host(), pending_state)
+                self.assertEqual((await api(base))["watch_brief"], pending)
+                action_path = PAX + "/action"
+                if serve:
+                    if client_checks:
+                        await self.phone(base, token, folder, pending["title"], "serve", freight=True)
+                    else:
+                        await api(base, action_path, action="watch_serve_meal", manifest_id=watch_id)
+                    after = await host()
+                    self.assertEqual(after["time"], pending_state["time"])
+                    self.assertAlmostEqual(pending_state["water"] - after["water"], 0.75)
+                    self.assertAlmostEqual(pending_state["food"] - after["food"], 0.35)
+                    self.assertTrue(any(new[2] < old[2] for old, new in zip(pending_state["crew"], after["crew"])))
+                    await api(base, action_path, action="watch_serve_meal", manifest_id=watch_id, expected=409)
+                    self.assertEqual(await host(), after)
+                for _ in range(SATURN.latest_hour - 9):
+                    docked = await host("advance", 3600)
+                    if docked["berth"]:
+                        break
+                self.assertEqual(docked["berth"], SATURN.berth, docked)
+                self.assertEqual(docked["freight_payouts"], [])
+                arrival = (await api(base))["watch_brief"]
+                self.assertFalse(arrival["meal_pending"])
+                self.assertIn("Deliver the contract cargo", arrival["next_step"])
+                await api(base, action_path, action="watch_serve_meal", manifest_id=watch_id, expected=409)
+                if not serve:
+                    self.assertEqual(arrival["decision"], "")
+                    self.assertIn("meal request is closed", arrival["entries"][-1]["text"])
+                await api(base, SHIP_PATH + "/trade", action="deliver_contract", contract_id=contract_id)
+                settled = await host("advance", 60)
+                self.assertEqual(settled["freight_payouts"], [240_000])
+                self.assertTrue(settled["ledger_ok"])
+                brief = (await api(base))["watch_brief"]
+                self.assertEqual(brief["status"], "closed")
+                self.assertIn("Freight delivery settled 2,400.00 Cr", brief["entries"][-1]["text"])
+                epochs = [int(entry["epoch_ns"]) for entry in brief["entries"]]
+                self.assertEqual(epochs, sorted(epochs))
+                rejected = await api(base, SHIP_PATH + "/trade", action="deliver_contract",
+                                     contract_id=contract_id, expected=400)
+                self.assertEqual(rejected["reason"], "contract_status_blocks_trade:COMPLETED")
+                after_retry = await host("advance", 60)
+                self.assertEqual(after_retry["freight_payouts"], [240_000])
+                self.assertEqual((await api(base))["watch_brief"]["entries"], brief["entries"])
+                return pending, pending_state
+
+            async with launch() as args:
+                if not serve:
+                    return await finish(*args)
+                _, _, pending, state = args
+            async with _server(db, recover=True) as (base, _, host):
+                return await finish(base, host, pending, state)
+
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            ignored = await voyage(folder, serve=False)
+            served = await voyage(folder, serve=True)
+            self.assertEqual(ignored, served)
+
     async def native(self, base, token, folder, action, mid):
         executable = shutil.which("godot") or shutil.which("godot4")
         self.assertIsNotNone(executable)
@@ -324,7 +437,7 @@ class PassengerWatchTests(unittest.IsolatedAsyncioTestCase):
                 process.kill()
                 await process.wait()
 
-    async def phone(self, base, token, folder, route, decision):
+    async def phone(self, base, token, folder, voyage_title, decision, *, freight=False):
         executable = shutil.which("google-chrome") or shutil.which("chromium")
         self.assertIsNotNone(executable)
         async with chrome(executable, folder, "passenger-watch-phone") as browser:
@@ -333,7 +446,7 @@ class PassengerWatchTests(unittest.IsolatedAsyncioTestCase):
             url = f"{base}/universe#token={token}&ship={SHIP}"
             await browser.navigate(url)
             await browser.text("#puStreamPill", "WS v4 LIVE")
-            title = f"Watch officer brief · {route.title}"
+            title = f"Watch officer brief · {voyage_title}"
             await browser.button(title, "#puPassengerWatchTitle")
             await browser.text("#puPassengerWatchReadout", "Peak crew fatigue")
             await browser.button(title, "#puPassengerWatchTitle")
@@ -343,9 +456,10 @@ class PassengerWatchTests(unittest.IsolatedAsyncioTestCase):
             await browser.call("Emulation.setTouchEmulationEnabled", enabled=True)
             browser.touch = True
             await browser.button(title, "#puPassengerWatchTitle")
-            await browser.text("#puPassengerWatchLog", "asked to share a meal")
+            await browser.text("#puPassengerWatchLog", "proposed a meal break" if freight else "asked to share a meal")
             label, button_id, receipt = {
-                "serve": ("Serve the meal", "puWatchServe", "Served the rotation a meal"),
+                "serve": ("Serve the meal", "puWatchServe",
+                          "Served the off-watch crew a meal" if freight else "Served the rotation a meal"),
                 "keep": ("Keep stores", "puWatchKeep", "Captain kept the water and rations in reserve"),
             }[decision]
             self.assertTrue(await browser.evaluate("""((buttonId) => {

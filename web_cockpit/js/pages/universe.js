@@ -7976,7 +7976,7 @@ function renderPassengerWatch(px) {
   if (logText.join("\n") !== Array.from(log.children, (row) => row.textContent).join("\n")) {
     log.replaceChildren(...logText.map((textContent) => mkEl("li", { textContent })));
   }
-  const lines = brief ? [...brief.lines, brief.next_step] : ["Follow the changes aboard during this rotation."];
+  const lines = brief ? [...brief.lines, brief.next_step] : ["Follow the changes aboard during this voyage."];
   const readout = $("puPassengerWatchReadout");
   if (lines.join("\n") !== Array.from(readout.children, (row) => row.textContent).join("\n")) {
     readout.replaceChildren(...lines.map((textContent) => mkEl("p", { textContent })));
