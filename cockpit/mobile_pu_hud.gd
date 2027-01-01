@@ -1,12 +1,13 @@
 extends CanvasLayer
 class_name MobilePuHud
-## Landscape-first Android 3D PU Companion HUD (Track H · G-03, ADR-162).
-## Provides user://pu_mobile.cfg persistence, notch safe-area insets, touch orbit/pinch/double-tap
-## gestures, scaled >= 44×44 px thumb clusters and a safe-area civilian workspace.
+## Landscape Android cockpit with separate camera gestures and momentary touch Helm.
+## Keeps the civilian workspace and Connect flow inside the safe area.
 
 const DEFAULT_CFG_PATH := "user://pu_mobile.cfg"
 const ReadoutLabels = preload("res://readout_labels.gd")
 const ExpanseTheme = preload("res://theme/expanse_theme.gd")
+const FlightPad = preload("res://mobile_flight_pad.gd")
+const Pilot = preload("res://pilot_input.gd")
 const OrbitalTransferPanel = preload("res://orbital_transfer_panel.gd")
 
 signal connect_requested(server_url: String, token: String, ship_id: String)
@@ -34,6 +35,24 @@ var _voyage_lbl: Label
 var _helm_btn: Button
 var _left_cluster: GridContainer
 var _right_cluster: GridContainer
+var _page_picker: ScrollContainer
+var _pages_btn: Button
+var _nav_fingers: Dictionary = {}
+var _nav_mouse_captured := false
+var _page_grid: GridContainer
+var _flight_btn: Button
+var _release_btn: Button
+var _dock_btn: Button
+var _undock_btn: Button
+var _touch_ready := false
+var _flight_mode := false
+var _aux_axes: CheckButton
+var _sensitivity: OptionButton
+var _deadzone: OptionButton
+var _flight_tools: HBoxContainer
+var _flight_info: Label
+var _pads: Array[FlightPad] = []
+var _keyboard_height := 0
 var _drawer_panel: PanelContainer
 var _workspace: OrbitalTransferPanel
 var _page_status: Label
@@ -105,6 +124,8 @@ func bind(pu_client: Node, flight_view: Node3D, workspace: OrbitalTransferPanel 
 func set_active(enabled: bool, show_connect_if_empty: bool = true) -> void:
 	_active = enabled
 	visible = enabled
+	if not enabled:
+		clear_flight_touch()
 	if enabled:
 		var cfg := load_mobile_config()
 		if _url_edit != null and not str(cfg.get("server_url", "")).is_empty():
@@ -162,11 +183,26 @@ func close_page() -> bool:
 
 
 func _select_page(deck: String) -> void:
+	if deck != "PAGES" and not _drawer_btns.has(deck):
+		return
+	clear_flight_touch()
+	var focus := get_viewport().gui_get_focus_owner()
+	if focus is LineEdit or focus is TextEdit:
+		focus.release_focus()
 	_open_drawer = deck
+	_page_picker.visible = deck == "PAGES"
+	if _page_picker.visible:
+		_page_picker.scroll_vertical = 0
+	_pages_btn.text = "Pages"
+	if deck == "PAGES":
+		_pages_btn.text = "Close pages"
+	elif deck not in ["", "ORBITAL"]:
+		_pages_btn.text = "Pages · " + _drawer_btns[deck].text
+	_pages_btn.set_pressed_no_signal(deck not in ["", "ORBITAL"])
 	_connect_modal.visible = deck == "CONNECT"
-	_drawer_panel.visible = deck not in ["", "CONNECT"]
+	_drawer_panel.visible = deck not in ["", "CONNECT", "PAGES"]
 	_mining_page.visible = deck == "MINING"
-	_page_status.visible = deck not in ["", "CONNECT"]
+	_page_status.visible = deck not in ["", "CONNECT", "PAGES"]
 	if _workspace != null:
 		_workspace.visible = _drawer_panel.visible and deck != "MINING"
 		if _workspace.visible:
@@ -211,6 +247,17 @@ func _update_voyage_status(connected: bool) -> void:
 	var occupied := owners.get("helm") != null and not str(owners.get("helm", "")).is_empty()
 	var holds_helm: bool = controls_ready and _pu_client.is_helm_holder()
 	var armed: bool = holds_helm and _pu_client.is_armed()
+	_touch_ready = armed
+	if not armed or _is_docked():
+		clear_flight_touch()
+	_flight_btn.disabled = not armed or _is_docked()
+	_release_btn.disabled = not holds_helm
+	_undock_btn.disabled = not armed or not _is_docked()
+	var dock: Dictionary = _last_snapshot.get("dock_metrics", {})
+	_dock_btn.disabled = not armed or not bool(dock.get("corridor_ok", false))
+	_flight_info.text = _flight_readout(dock)
+	if _workspace != null:
+		_workspace.set_mobile_link_status(link)
 	_helm_btn.text = "ARMED" if armed else ("ARM" if holds_helm else "CLAIM HELM")
 	_helm_btn.disabled = not controls_ready or armed or (occupied and not holds_helm)
 	var next := "Waiting for ship telemetry" if active else "Open Connect to return to your ship"
@@ -310,6 +357,8 @@ func _compute_safe_insets(vp_sz: Vector2) -> Vector4:
 	if _safe_margin_override.x >= 0.0:
 		return _safe_margin_override
 	var sa := DisplayServer.get_display_safe_area()
+	if OS.has_feature("mobile"):
+		sa.position -= DisplayServer.window_get_position()
 	var win_sz := DisplayServer.window_get_size()
 	if sa.size.x <= 0 or sa.size.y <= 0 or win_sz.x <= 0 or win_sz.y <= 0:
 		return Vector4(6.0, 4.0, 6.0, 4.0)
@@ -318,7 +367,7 @@ func _compute_safe_insets(vp_sz: Vector2) -> Vector4:
 	var left_i := maxf(0.0, float(sa.position.x) * sx)
 	var top_i := maxf(0.0, float(sa.position.y) * sy)
 	var right_i := maxf(0.0, float(win_sz.x - sa.end.x) * sx)
-	var bot_i := maxf(0.0, float(win_sz.y - sa.end.y) * sy)
+	var bot_i := maxf(0.0, maxf(float(win_sz.y - sa.end.y), float(_keyboard_height)) * sy)
 	return Vector4(maxf(4.0, left_i), maxf(4.0, top_i), maxf(4.0, right_i), maxf(4.0, bot_i))
 
 
@@ -330,7 +379,7 @@ func _build_ui() -> void:
 	_root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	add_child(_root)
 
-	# Civilian workspace tabs stay visible while switching pages.
+	# Keep both flight views within reach when the other pages need to scroll.
 	_top_bar = HBoxContainer.new()
 	_top_bar.name = "MobileTopBar"
 	_top_bar.add_theme_constant_override("separation", 4)
@@ -361,6 +410,20 @@ func _build_ui() -> void:
 	_voyage_lbl.add_theme_font_size_override("font_size", 13)
 	_root.add_child(_voyage_lbl)
 
+	_page_picker = ScrollContainer.new()
+	_page_picker.name = "MobilePagePicker"
+	_page_picker.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	var picker_style := StyleBoxFlat.new()
+	picker_style.bg_color = Color("0c1829")
+	picker_style.set_content_margin_all(8)
+	_page_picker.add_theme_stylebox_override("panel", picker_style)
+	_page_picker.hide()
+	_root.add_child(_page_picker)
+	_page_grid = GridContainer.new()
+	_page_grid.columns = 2
+	_page_grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_page_picker.add_child(_page_grid)
+
 	for pair in [
 		["Cockpit", ""],
 		["Orbital", "ORBITAL"],
@@ -379,13 +442,28 @@ func _build_ui() -> void:
 		var deck: String = pair[1]
 		btn.set_pressed_no_signal(deck.is_empty())
 		btn.pressed.connect(func() -> void: _select_page(deck))
-		_top_bar.add_child(btn)
+		btn.name = "MobilePage_" + ("COCKPIT" if deck.is_empty() else deck)
+		if deck in ["", "ORBITAL"]:
+			_top_bar.add_child(btn)
+		else:
+			_page_grid.add_child(btn)
 		_drawer_btns[deck] = btn
+
+	_pages_btn = _mk_touch_btn("Pages", Color("8de4dd"), Vector2(100, 44))
+	_pages_btn.name = "MobilePagesButton"
+	_pages_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_pages_btn.add_theme_font_size_override("font_size", 14)
+	_pages_btn.toggle_mode = true
+	_pages_btn.pressed.connect(func() -> void: _select_page("" if _open_drawer == "PAGES" else "PAGES"))
+	_top_bar.add_child(_pages_btn)
 
 	var menu_btn := _mk_touch_btn("MENU", Color("cbd5e1"), Vector2(56, 44))
 	menu_btn.add_theme_font_size_override("font_size", 14)
-	menu_btn.pressed.connect(func() -> void: open_menu_requested.emit())
-	_top_bar.add_child(menu_btn)
+	menu_btn.pressed.connect(func() -> void:
+		_select_page("")
+		open_menu_requested.emit()
+	)
+	_page_grid.add_child(menu_btn)
 
 	# Left flight thumb cluster (2×4 grid, >= 44×44 px)
 	_left_cluster = GridContainer.new()
@@ -409,8 +487,10 @@ func _build_ui() -> void:
 		b.name = "Thumb_%s" % str(spec[1])
 		var aid := str(spec[1])
 		b.pressed.connect(func() -> void: _dispatch_thumb(aid))
-		if aid == "arm":
-			_helm_btn = b
+		match aid:
+			"arm": _helm_btn = b
+			"undock": _undock_btn = b
+			"dock_latch": _dock_btn = b
 		_left_cluster.add_child(b)
 		_thumb_buttons.push_back(b)
 
@@ -428,17 +508,22 @@ func _build_ui() -> void:
 		["TORP", "torp", Color("ff8066")],
 		["PDC", "pdc_cycle", Color("8de4dd")],
 		["SALVAGE", "salvage", Color("62f5a8")],
-		["THR 0%", "thr_0", Color("cbd5e1")],
-		["THR 25%", "thr_25", Color("ffb275")],
-		["THR 100%", "thr_100", Color("62f5a8")],
+		["ZERO", "touch_zero", Color("cbd5e1")],
+		["RELEASE", "touch_release", Color("ffb275")],
+		["FLY", "touch_mode", Color("62f5a8")],
 	]:
 		var b2 := _mk_touch_btn(str(spec[0]), spec[2] as Color, Vector2(64, 46))
 		b2.name = "Thumb_%s" % str(spec[1])
 		var aid2 := str(spec[1])
+		if aid2 == "touch_mode":
+			_flight_btn = b2
+		elif aid2 == "touch_release":
+			_release_btn = b2
 		b2.pressed.connect(func() -> void: _dispatch_thumb(aid2))
 		_right_cluster.add_child(b2)
 		_thumb_buttons.push_back(b2)
 
+	_build_touch_flight()
 	_drawer_panel = PanelContainer.new()
 	_drawer_panel.name = "MobileWorkspace"
 	_drawer_panel.mouse_filter = Control.MOUSE_FILTER_STOP
@@ -548,6 +633,8 @@ func _build_ui() -> void:
 
 	var cscroll := ScrollContainer.new()
 	cscroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	cscroll.follow_focus = true
+	cscroll.scroll_deadzone = 8
 	_connect_modal.add_child(cscroll)
 
 	var cv := VBoxContainer.new()
@@ -556,7 +643,7 @@ func _build_ui() -> void:
 	cscroll.add_child(cv)
 
 	var ctitle := Label.new()
-	ctitle.text = "PERSISTENT UNIVERSE · MOBILE CONNECT"
+	ctitle.text = "PERSISTENT UNIVERSE · CONNECT · " + _build_lbl.text
 	ctitle.add_theme_font_override("font", ExpanseTheme.mono_bold())
 	ctitle.add_theme_font_size_override("font_size", 13)
 	ctitle.add_theme_color_override("font_color", Color("62f5a8"))
@@ -653,13 +740,13 @@ func _relayout() -> void:
 		return
 	var vp := get_viewport()
 	var vp_sz := _viewport_size_override if _viewport_size_override.x > 0.0 else (vp.get_visible_rect().size if vp != null else Vector2(844, 390))
-	if vp_sz.x < 320.0 or vp_sz.y < 240.0:
+	if vp_sz.x < 100.0 or vp_sz.y < 100.0:
 		vp_sz = Vector2(844, 390)
 	# Android's stretched game canvas can be larger than the phone's window.
 	# Size this layer against a 390-unit reference height.
 	var hud_scale := 1.0
 	if OS.has_feature("mobile") and _viewport_size_override == Vector2.ZERO:
-		hud_scale = maxf(1.0, minf(vp_sz.y / 390.0, vp_sz.x / 748.0))
+		hud_scale = maxf(1.0, minf(vp_sz.y / 390.0, vp_sz.x / 700.0))
 	scale = Vector2.ONE * hud_scale
 	var ins := _compute_safe_insets(vp_sz) / hud_scale
 	vp_sz /= hud_scale
@@ -667,13 +754,16 @@ func _relayout() -> void:
 	var t := ins.y
 	var r := ins.z
 	var b := ins.w
-	var inner_w := maxf(300.0, vp_sz.x - l - r)
-	var inner_h := maxf(200.0, vp_sz.y - t - b)
+	var inner_w := maxf(0.0, vp_sz.x - l - r)
+	var inner_h := maxf(0.0, vp_sz.y - t - b)
 
 	# Top bar pinned inside safe top
 	if _top_bar != null:
 		_top_bar.position = Vector2(l, t)
-		_top_bar.size = Vector2(inner_w, 46.0)
+		_top_bar.size = Vector2(inner_w, 44.0)
+	_page_grid.columns = 2 if inner_w >= 400.0 else 1
+	_page_picker.position = Vector2(l, t + 48.0)
+	_page_picker.size = Vector2(inner_w, maxf(0.0, inner_h - 52.0))
 	_voyage_lbl.position = Vector2(l + 4.0, t + 71.0)
 	_voyage_lbl.size.x = inner_w * 0.54 - 8.0
 	_conn_lbl.position = Vector2(l + 4.0, t + 46.0) if _open_drawer.is_empty() else Vector2(l + 4.0, vp_sz.y - b - 22.0)
@@ -701,14 +791,15 @@ func _relayout() -> void:
 		_right_cluster.position = Vector2(vp_sz.x - r - cluster_w, vp_sz.y - b - cluster_h)
 		_right_cluster.size = Vector2(cluster_w, cluster_h)
 		_right_cluster.visible = _open_drawer.is_empty()
+	_layout_touch_flight(Vector2(l, t), Vector2(inner_w, inner_h), cluster_h)
 
 	if _drawer_panel != null:
 		_drawer_panel.position = Vector2(l, t + 48.0)
-		_drawer_panel.size = Vector2(inner_w, inner_h - 72.0)
+		_drawer_panel.size = Vector2(inner_w, maxf(0.0, inner_h - 72.0))
 
 	if _connect_modal != null:
 		_connect_modal.position = Vector2(l, t + 48.0)
-		_connect_modal.size = Vector2(inner_w, inner_h - 72.0)
+		_connect_modal.size = Vector2(inner_w, maxf(0.0, inner_h - 72.0))
 
 
 func _dispatch_thumb(action_id: String) -> void:
@@ -726,18 +817,26 @@ func _dispatch_thumb(action_id: String) -> void:
 	if _pu_client != null:
 		match action_id:
 			"undock":
-				_pu_client.undock_ship()
+				if _touch_ready and _is_docked():
+					_pu_client.undock_ship()
 			"kill_vel":
+				clear_flight_touch()
 				action_requested.emit("assist", {"mode": "KILL_VELOCITY"})
 			"hard_flip":
+				clear_flight_touch()
 				action_requested.emit("assist", {"mode": "HARD_FLIP_BURN"})
 			"align_target":
+				clear_flight_touch()
 				action_requested.emit("assist", {"mode": "ALIGN_TARGET"})
 			"dock_align":
+				clear_flight_touch()
 				action_requested.emit("assist", {"mode": "DOCK_ALIGN"})
 			"dock_latch":
-				_pu_client.dock_ship()
+				clear_flight_touch()
+				if not _dock_btn.disabled:
+					_pu_client.dock_ship()
 			"hard_cut":
+				clear_flight_touch()
 				action_requested.emit("hard_cut", {})
 			"fire":
 				_pu_client.fire_railgun()
@@ -745,12 +844,20 @@ func _dispatch_thumb(action_id: String) -> void:
 				_pu_client.launch_torpedo()
 			"salvage":
 				_pu_client.salvage_wreck()
-			"thr_0":
-				action_requested.emit("set_throttle", {"throttle": 0.0})
-			"thr_25":
-				action_requested.emit("set_throttle", {"throttle": 0.25})
-			"thr_100":
-				action_requested.emit("set_throttle", {"throttle": 1.0})
+			"touch_mode":
+				if _flight_mode:
+					clear_flight_touch()
+				elif _touch_ready and not _is_docked():
+					_active_touches.clear()
+					_last_tap_ms = 0
+					_flight_mode = true
+					_sync_touch_flight_visibility()
+			"touch_zero":
+				_reset_pads()
+			"touch_release":
+				clear_flight_touch()
+				if _pu_client.is_helm_holder():
+					_pu_client.release_helm()
 	action_requested.emit(action_id, {})
 
 
@@ -871,8 +978,16 @@ func _update_mining() -> void:
 
 func handle_touch_event(event: InputEvent) -> bool:
 	## Process 1-finger orbit drag, 2-finger pinch zoom, and double-tap target lock on the 3D viewport.
-	if not _active or _flight_view == null or not _open_drawer.is_empty():
+	if not _active:
 		return false
+	if _handle_primary_nav_touch(event):
+		return true
+	if _open_drawer == "ORBITAL" and _workspace != null:
+		return _workspace.handle_mobile_map_touch(event)
+	if _flight_view == null or not _open_drawer.is_empty():
+		return false
+	if _flight_mode and _handle_flight_touch(event):
+		return true
 	if event is InputEventMagnifyGesture:
 		var mg := event as InputEventMagnifyGesture
 		if _flight_view.has_method("adjust_orbit_zoom"):
@@ -928,9 +1043,201 @@ func handle_touch_event(event: InputEvent) -> bool:
 
 
 func is_point_over_mobile_ui(pt: Vector2) -> bool:
-	for ctrl in [_top_bar, _left_cluster, _right_cluster, _drawer_panel, _connect_modal]:
+	for ctrl in [_top_bar, _page_picker, _left_cluster, _right_cluster, _drawer_panel, _connect_modal, _flight_tools]:
 		if ctrl != null and ctrl.visible:
 			var local: Vector2 = ctrl.get_global_transform_with_canvas().affine_inverse() * pt
 			if Rect2(Vector2.ZERO, ctrl.size).has_point(local):
 				return true
+	return false
+
+
+func _process(_delta: float) -> void:
+	if _active and OS.has_feature("mobile"):
+		var height := DisplayServer.virtual_keyboard_get_height()
+		if height != _keyboard_height:
+			_keyboard_height = height
+			_relayout()
+
+
+func _build_touch_flight() -> void:
+	_flight_info = Label.new()
+	_flight_info.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_flight_info.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	_flight_info.add_theme_font_size_override("font_size", 14)
+	_root.add_child(_flight_info)
+	for title in ["Yaw / pitch", "Strafe / RCS", "Hold ↑ thrust"]:
+		var pad := FlightPad.new()
+		pad.name = "MobilePad" + str(_pads.size())
+		pad.caption = title
+		_root.add_child(pad)
+		_pads.append(pad)
+	_pads[2].vertical_only = true
+	_flight_tools = HBoxContainer.new()
+	_root.add_child(_flight_tools)
+	_aux_axes = CheckButton.new()
+	_aux_axes.text = "Roll / lift"
+	_aux_axes.custom_minimum_size.y = 44
+	_aux_axes.toggled.connect(func(alternate: bool) -> void:
+		_reset_pads()
+		_pads[0].caption = "Roll / pitch" if alternate else "Yaw / pitch"
+		_pads[1].caption = "Strafe / lift" if alternate else "Strafe / RCS"
+	)
+	_flight_tools.add_child(_aux_axes)
+	_sensitivity = OptionButton.new()
+	_sensitivity.custom_minimum_size = Vector2(44, 44)
+	for label in ["Low gain", "Normal gain", "High gain"]:
+		_sensitivity.add_item(label)
+	_sensitivity.select(1)
+	_sensitivity.item_selected.connect(func(_index: int) -> void: _reset_pads())
+	_flight_tools.add_child(_sensitivity)
+	_deadzone = OptionButton.new()
+	_deadzone.custom_minimum_size = Vector2(44, 44)
+	for label in ["8% zone", "16% zone", "24% zone"]:
+		_deadzone.add_item(label)
+	_deadzone.item_selected.connect(func(_index: int) -> void: _reset_pads())
+	_flight_tools.add_child(_deadzone)
+	_sync_touch_flight_visibility()
+
+
+func _layout_touch_flight(origin: Vector2, safe_size: Vector2, cluster_h: float) -> void:
+	_flight_info.position = origin + Vector2(4.0, 116.0)
+	_flight_info.size.x = maxf(0.0, safe_size.x - 8.0)
+	var pad_h := clampf(safe_size.y - cluster_h - 191.0, 44.0, 112.0)
+	var pad_w := clampf(safe_size.x * 0.21, 70.0, 154.0)
+	var pad_top := safe_size.y - cluster_h - pad_h - 4.0
+	_flight_tools.position = origin + Vector2(0.0, pad_top - 46.0)
+	_pads[0].position = origin + Vector2(0.0, pad_top)
+	_pads[1].position = origin + Vector2(safe_size.x - pad_w, pad_top)
+	_pads[2].position = origin + Vector2(safe_size.x - pad_w * 2.0 - 4.0, pad_top)
+	for pad in _pads:
+		pad.size = Vector2(pad_w, pad_h)
+	_sync_touch_flight_visibility()
+
+
+func _is_docked() -> bool:
+	return str(_last_snapshot.get("dock_state", "")) == "HARD_LATCH"
+
+
+func _flight_readout(dock: Dictionary) -> String:
+	if _last_snapshot.is_empty() or (_pu_client == null or not _pu_client.is_online_fresh()):
+		return "Waiting for live flight telemetry"
+	var assist := str(_last_snapshot.get("assist_mode", "MANUAL")).replace("_", " ").capitalize()
+	var text := "%s · %s · %.0f%% input / %.0f%% drive" % [
+		"Touch flight" if _flight_mode else "Camera view", assist,
+		100.0 * float(touch_demand().throttle),
+		100.0 * float(_last_snapshot.get("delivered", 0.0))]
+	if not dock.is_empty() and not _is_docked():
+		return text + " · Berth %.0f m · %.1f m/s relative · %.0f° off axis · %s" % [
+			float(dock.get("range_m", 0.0)), float(dock.get("rel_speed_mps", 0.0)),
+			float(dock.get("angle_deg", 0.0)), "Latch ready" if dock.get("corridor_ok", false) else "Outside latch limits"]
+	return text + (" · Docked" if _is_docked() else " · Range %.0f m · %.1f m/s closing" % [
+		float(_last_snapshot.get("range_m", 0.0)), float(_last_snapshot.get("closing_mps", 0.0))])
+
+
+func _sync_touch_flight_visibility() -> void:
+	_flight_btn.text = "CAM VIEW" if _flight_mode else "FLY"
+	_flight_info.visible = _open_drawer.is_empty()
+	_flight_tools.visible = _flight_mode and _open_drawer.is_empty()
+	for pad in _pads:
+		pad.visible = _flight_tools.visible
+
+
+func _reset_pads() -> void:
+	for pad in _pads:
+		if pad.finger >= 0:
+			pad.reset()
+
+
+func cancel_interaction() -> void:
+	_nav_fingers.clear()
+	_active_touches.clear()
+	_last_tap_ms = 0
+	_prev_pinch_dist = -1.0
+	if _workspace != null:
+		_workspace.cancel_mobile_map_touch()
+	clear_flight_touch()
+
+
+func clear_flight_touch() -> void:
+	if not _flight_mode:
+		return
+	_flight_mode = false
+	_reset_pads()
+	_sync_touch_flight_visibility()
+
+
+func touch_demand() -> Dictionary:
+	if not _flight_mode or not _touch_ready:
+		return Pilot.NEUTRAL
+	var o: Vector2 = _pads[0].value
+	var t: Vector2 = _pads[1].value
+	var alternate := _aux_axes.button_pressed
+	var rate := Vector3(-o.x, o.y, 0.0) if alternate else Vector3(0.0, o.y, -o.x)
+	var translation := Vector3(0.0, -t.x, -t.y) if alternate else Vector3(-t.y, -t.x, 0.0)
+	return Pilot._demand(-_pads[2].value.y, translation, rate)
+
+
+func _handle_flight_touch(event: InputEvent) -> bool:
+	if event is InputEventScreenTouch:
+		if event.canceled:
+			clear_flight_touch()
+			return true
+		for pad in _pads:
+			if not event.pressed and pad.finger == event.index:
+				pad.reset()
+				return true
+			var point: Vector2 = pad.get_global_transform_with_canvas().affine_inverse() * event.position
+			if event.pressed and Rect2(Vector2.ZERO, pad.size).has_point(point):
+				if pad.finger < 0 and _touch_ready:
+					pad.begin(event.index, point)
+				return true
+	elif event is InputEventScreenDrag:
+		for pad in _pads:
+			if pad.finger == event.index:
+				var point: Vector2 = pad.get_global_transform_with_canvas().affine_inverse() * event.position
+				pad.move(point, [0.08, 0.16, 0.24][_deadzone.selected], [0.65, 1.0, 1.45][_sensitivity.selected])
+				return true
+	return false
+
+
+func _primary_nav_at(point: Vector2) -> Button:
+	for button: Button in _top_bar.get_children():
+		var local := button.get_global_transform_with_canvas().affine_inverse() * point
+		if Rect2(Vector2.ZERO, button.size).has_point(local):
+			return button
+	return null
+
+
+func _handle_primary_nav_touch(event: InputEvent) -> bool:
+	# Mouse emulation serves ordinary widgets and scrolling. Primary navigation
+	# also accepts a second finger while a flight pad or the map owns the first.
+	if event is InputEventMouseButton and event.device == InputEvent.DEVICE_ID_EMULATION:
+		if event.pressed:
+			_nav_mouse_captured = _primary_nav_at(event.position) != null
+			return _nav_mouse_captured
+		var captured := _nav_mouse_captured
+		_nav_mouse_captured = false
+		return captured
+	if event is InputEventScreenDrag:
+		if _nav_fingers.has(event.index):
+			if _primary_nav_at(event.position) != _nav_fingers[event.index]:
+				_nav_fingers[event.index] = null
+			return true
+	elif event is InputEventScreenTouch:
+		var button := _primary_nav_at(event.position)
+		if event.pressed and not event.canceled:
+			if button == null:
+				return false
+			_nav_fingers[event.index] = button
+		elif _nav_fingers.has(event.index):
+			var origin: Button = _nav_fingers[event.index]
+			_nav_fingers.erase(event.index)
+			if not event.canceled and button != null and button == origin:
+				if button == _pages_btn:
+					_select_page("" if _open_drawer == "PAGES" else "PAGES")
+				else:
+					_select_page("ORBITAL" if button == _drawer_btns["ORBITAL"] else "")
+		else:
+			return false
+		return true
 	return false

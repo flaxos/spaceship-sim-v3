@@ -11,7 +11,22 @@ func _fail(message: String) -> void:
 	quit(1)
 
 
+func _tap(button: Button) -> void:
+	var position := root.get_final_transform() * (button.get_global_transform_with_canvas() * (button.size * 0.5))
+	for pressed in [true, false]:
+		var event := InputEventScreenTouch.new()
+		event.position = position
+		event.pressed = pressed
+		Input.parse_input_event(event)
+		Input.flush_buffered_events()
+		await process_frame
+	await process_frame
+
+
 func _run() -> void:
+	root.size = Vector2i(844, 390)
+	root.content_scale_size = Vector2i(844, 390)
+	root.content_scale_mode = Window.CONTENT_SCALE_MODE_CANVAS_ITEMS
 	var version := str(ProjectSettings.get_setting("application/config/version", ""))
 	var entry := str(ProjectSettings.get_setting("application/run/main_scene", ""))
 	if entry != "res://helm.tscn" or change_scene_to_file(entry) != OK:
@@ -36,18 +51,23 @@ func _run() -> void:
 	if bar != null:
 		for button in bar.get_children():
 			labels.append(button.text)
-	if labels != ["Cockpit", "Orbital", "Voyage", "Trade", "Mining", "Service", "Career", "Events", "Connect", "MENU"]:
+	if labels != ["Cockpit", "Orbital", "Pages · Connect"]:
 		_fail("unexpected navigation: %s" % [labels])
 		return
 
-	bar.get_child(0).pressed.emit()
+	await process_frame
+	await process_frame
+	if not hud.find_child("MobileConnectPanel", true, false).is_visible_in_tree():
+		_fail("normal entry did not show Connect")
+		return
+	await _tap(bar.get_child(0))
 	var marker := hud.find_child("MobileBuildVersion", true, false) as Label
 	var expected := "Android " + OS.get_environment("SSV3_EXPECTED_ANDROID_VERSION")
 	if marker == null or marker.text != expected or marker.text != "Android " + version or not marker.is_visible_in_tree():
 		_fail("visible cockpit version does not match the Android manifest")
 		return
 
-	bar.get_child(1).pressed.emit()
+	await _tap(bar.get_child(1))
 	await process_frame
 	await process_frame
 	var workspace: Node = hud.get("_workspace")

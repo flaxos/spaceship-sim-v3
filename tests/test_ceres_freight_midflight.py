@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import asynccontextmanager
+import json
 import os
 from pathlib import Path
 import re
@@ -47,6 +48,39 @@ async def serve(db, *, rate, extra=()):
         except TimeoutError:
             proc.kill()
             await proc.wait()
+
+
+async def tap_mission_button(browser, selector, label):
+    # On a narrow reload, asynchronous mission sections can move the button.
+    # Let Chrome paint the scroll and require its hit point to hold across frames.
+    result = await browser.call("Runtime.evaluate", awaitPromise=True, returnByValue=True, expression=f"""
+        (async () => {{
+          const button = document.querySelector({json.dumps(selector)});
+          const frame = () => new Promise(requestAnimationFrame);
+          const hitPoint = () => {{
+            if (!button?.matches(':enabled') || button.textContent.trim() !== {json.dumps(label)}) return null;
+            const rect = button.getBoundingClientRect();
+            const x = rect.left + rect.width / 2;
+            const y = rect.top + rect.height / 2;
+            return button.contains(document.elementFromPoint(x, y)) ? {{x, y}} : null;
+          }};
+          const deadline = performance.now() + 8000;
+          while (performance.now() < deadline) {{
+            button?.scrollIntoView({{block: 'center', behavior: 'instant'}});
+            await frame();
+            const before = hitPoint();
+            await frame();
+            const after = hitPoint();
+            if (before && after && before.x === after.x && before.y === after.y) return after;
+          }}
+          return null;
+        }})()
+    """)
+    point = result.get("result", {}).get("value")
+    if point is None:
+        raise AssertionError(f"Expected a stable touch target for {label!r} ({selector}). Browser result {result}")
+    await browser.call("Input.dispatchTouchEvent", type="touchStart", touchPoints=[point])
+    await browser.call("Input.dispatchTouchEvent", type="touchEnd", touchPoints=[])
 
 
 @unittest.skipUnless(GODOT and CHROME, "Chrome/Chromium and Godot required")
@@ -267,7 +301,6 @@ class TestCeresFreightMidflight(unittest.IsolatedAsyncioTestCase):
                 await browser.call("Emulation.setDeviceMetricsOverride", width=390, height=844,
                                    deviceScaleFactor=2, mobile=True)
                 await browser.call("Emulation.setTouchEmulationEnabled", enabled=True)
-                browser.touch = True
                 await browser.call("Page.reload")
                 await browser.wait(
                     """(() => {
@@ -278,11 +311,11 @@ class TestCeresFreightMidflight(unittest.IsolatedAsyncioTestCase):
                     })()""",
                     "return offer fits the mobile mission card with a 44 px touch target",
                 )
-                await browser.button("ACCEPT RETURN LOAD", "#puMissionReturnBtn")
+                await tap_mission_button(browser, "#puMissionReturnBtn", "ACCEPT RETURN LOAD")
                 await browser.text("#puMissionTitle", "250 kg")
-                await browser.button("LOAD 250 KG CARGO", "#puMissionPrimaryBtn")
+                await tap_mission_button(browser, "#puMissionPrimaryBtn", "LOAD 250 KG CARGO")
                 await wait_for(state, lambda s: s["cargo_summary"]["cargo_mass_kg"] == 250, seconds=35)
-                await browser.button("PLOT COURSE TO DROPOFF", "#puMissionPrimaryBtn")
+                await tap_mission_button(browser, "#puMissionPrimaryBtn", "PLOT COURSE TO DROPOFF")
                 await click(browser, "#puPlanBtn")
                 await click(browser, "#puApproveBtn")
                 await set_rate(64)
@@ -291,7 +324,7 @@ class TestCeresFreightMidflight(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(returned["orbital_state"]["fidelity"], "DOCKED")
                 self.assertEqual(returned["cargo_summary"]["cargo_mass_kg"], 250)
                 await browser.text("#puPayoffTitle", "Ceres Low Depot")
-                await browser.button("DELIVER CARGO (+1400 Cr)", "#puMissionPrimaryBtn")
+                await tap_mission_button(browser, "#puMissionPrimaryBtn", "DELIVER CARGO (+1400 Cr)")
                 settled = await wait_for(
                     state, lambda s: s["cargo_summary"]["cargo_mass_kg"] == 0, seconds=35,
                 )

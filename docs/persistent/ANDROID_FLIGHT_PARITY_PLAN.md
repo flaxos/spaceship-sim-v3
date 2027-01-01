@@ -1,6 +1,6 @@
 # Android flight-client parity — A6M
 
-**Status:** Planned following 1 January 2027 handset UAT. Baseline: `351ee05` (PR #170); no implementation or physical verification implied by this plan.
+**Status:** M0 and M1 candidate based on `ecae1a5` (PR #171). The [A6M evidence ledger](../../TEST_EVIDENCE.md#android-touch-flight-a6m) tracks implementation and verification. Full civilian page and action parity and physical handset acceptance are open.
 
 ## Player promise
 

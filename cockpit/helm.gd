@@ -791,6 +791,7 @@ func _ready() -> void:
 	_mobile_mode = OS.has_feature("mobile") or (mob_opt in ["1", "true", "yes", "on"]) or ("--mobile-ui" in all_cli and mob_opt not in ["0", "false", "no", "off"])
 	if _mobile_mode:
 		_pu_client.use_mobile_sessions = true
+		Input.emulate_mouse_from_touch = true
 		if _view != null:
 			_view.set_mobile_performance_mode(true)
 			_view.camera_mode = "ORBIT_EXTERIOR"
@@ -824,13 +825,6 @@ func _ready() -> void:
 					_key_id += 1
 					_suspend("Mobile Hard Cut", _key_id)
 					_notify("PU HARD CUT LATCHED", 1_600_000)
-				"set_throttle":
-					if not _can_send_motion() or not _pu_client.is_helm_holder() or not _pu_client.is_armed():
-						return
-					_pilot.throttle = clampf(float(payload.get("throttle", 0.0)), 0.0, 1.0)
-					_pu_last_input_us = 0
-					_last_demand = {}
-					_refresh(Time.get_ticks_usec())
 				"cycle_cam":
 					_cycle_camera_view()
 				"double_tap_lock":
@@ -1165,9 +1159,8 @@ func _process(_delta: float) -> void:
 		_link.poll(now)
 		_apply_sortie_presentation()
 	else:
-		if _mobile_mode and not _stale and not _pu_client.is_online_fresh():
-			_pilot.clear_demand()
-			_last_demand = {}
+		if _mobile_hud != null and (not _can_send_motion() or not _pu_client.is_helm_holder() or not _pu_client.is_armed()):
+			_mobile_hud.clear_flight_touch()
 		_stale = not _pu_client.is_online_fresh()
 	_refresh(now)
 	var active_tgt := _active_target("")
@@ -1936,7 +1929,7 @@ func _refresh(now: int, key_id: int = 0) -> void:
 	if _in_persistent_mode():
 		if not _is_pilot() or not _can_send_motion() or not _pu_client.is_armed():
 			return
-		var pu_demand: Dictionary = _pilot.demand()
+		var pu_demand: Dictionary = _mobile_hud.touch_demand() if _mobile_hud != null else _pilot.demand()
 		if now - _pu_last_input_us < PU_INPUT_HEARTBEAT_US and pu_demand == _last_demand:
 			return
 		if _pu_client.send_manual_input(pu_demand):
@@ -1998,6 +1991,8 @@ func _send_tactical(action: String, serial: int) -> void:
 
 
 func _suspend(reason: String, key_id: int = 0) -> void:
+	if _mobile_hud != null:
+		_mobile_hud.cancel_interaction()
 	_pilot.clear_demand()
 	_last_demand = {}
 	if _in_persistent_mode():
@@ -3211,6 +3206,8 @@ func _on_pu_command_ack(cmd_type: String, res: Dictionary) -> void:
 
 
 func _enter_persistent_universe(cfg: Dictionary) -> void:
+	if _mobile_hud != null:
+		_mobile_hud.clear_flight_touch()
 	_stop_embedded_server()  # Stops only temporary scenario host; NEVER touches detached persistent server!
 	if _link.online:
 		_link.disconnect_link()
@@ -3261,14 +3258,27 @@ func _enter_persistent_universe(cfg: Dictionary) -> void:
 
 
 func _notification(what: int) -> void:
-	if what == NOTIFICATION_WM_GO_BACK_REQUEST and _mobile_hud != null:
-		if _pause_menu.visible:
+	if _mobile_hud == null:
+		return
+	if what == NOTIFICATION_APPLICATION_PAUSED:
+		_set_focus(false)
+	elif what == NOTIFICATION_APPLICATION_RESUMED:
+		_set_focus(get_window().has_focus())
+	elif what == NOTIFICATION_WM_GO_BACK_REQUEST:
+		_mobile_hud.cancel_interaction()
+		var focus := get_viewport().gui_get_focus_owner()
+		if focus is LineEdit or focus is TextEdit:
+			focus.release_focus()
+		elif _pause_menu.visible:
 			_pause_menu.hide()
 		elif not _mobile_hud.close_page():
 			_pause_menu.show()
 
 
 func _exit_persistent_to_menu() -> void:
+	if _mobile_hud != null:
+		_mobile_hud.clear_flight_touch()
+		_mobile_hud.show_connect_screen(true)
 	if _pause_menu != null:
 		_pause_menu.visible = false
 	_pilot.clear_demand()
