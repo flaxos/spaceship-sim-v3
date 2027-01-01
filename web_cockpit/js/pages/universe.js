@@ -2210,6 +2210,19 @@ function renderContractCard(selCtr) {
   const remTxt = remS >= 172800 ? `${(remS / 86400).toFixed(1)}d` : fmtTime(remS);
   const dueDays = Number(dw.deadline_sim_days ?? (Number(selCtr.deadline_ns || 0) / (86400 * 1e9)));
   const winStatus = String(dw.window_status || "ON_TIME").replace("_", " ");
+  const pace = dw.route_pace ? `${dw.route_pace} · ` : "";
+  const { paused, effRate } = effectiveClockRate();
+  const realWindow = paused ? "shared clock paused" : `~${fmtTime(remS / effRate)} real at current shared rate`;
+  const coachMode = $("puFreightCoaching")?.value || "conservative";
+  const estimate = Number(dw.estimated_job_s || 0);
+  let coaching = "";
+  if (estimate > 0 && coachMode !== "off" && remS > 0) {
+    const buffer = coachMode === "conservative" ? Number(dw.conservative_buffer_s || 0) : 0;
+    const advice = remS >= estimate + buffer
+      ? "Compare your plotted ETA before accepting."
+      : "The estimate exceeds your planning window. Look for a different job or verify a faster plotted route.";
+    coaching = ` Loaded leg and queues ~${fmtTime(estimate)} sim${buffer ? ` + ${fmtTime(buffer)} reserve` : ""}. ${advice}`;
+  }
 
   const grossCr = Number(fin.gross_reward_cr ?? selCtr.reward_cr ?? 0);
   const estCostCr = Number(fin.estimated_total_cost_cr ?? 0);
@@ -2249,14 +2262,14 @@ function renderContractCard(selCtr) {
     ),
     mkRow("2. Job Reason", card.job_reason || selCtr.title || "Scheduled station resupply"),
     mkRow("3. Route & Berth", `${srcName} (${srcBerth}) → ${dstName} (${dstBerth})`),
-    mkRow("4. Window", `Due T+${dueDays.toFixed(1)}d · ${remTxt} remaining [${winStatus}]`),
+    mkRow("4. Window", `${pace}Due T+${dueDays.toFixed(2)}d · ${remTxt} sim remaining (${realWindow}) [${winStatus}]. ${dw.reason || ""}${coaching}`),
     mkRow(
       "5. Pay & Costs",
       `Gross ${grossCr.toFixed(2)} Cr `,
       mkEl("span", { className: "actual-tag", textContent: "ACTUAL" }),
-      ` · Est. fuel ~${estCostCr.toFixed(2)} Cr (~${estFuelKg.toFixed(1)} kg${loadDeltaKg > 0.01 ? `, +${loadDeltaKg.toFixed(2)} kg loaded` : ""}) · Net ~${estNetCr.toFixed(2)} Cr `,
+      ` · Est. operating cost ~${estCostCr.toFixed(2)} Cr (~${estFuelKg.toFixed(1)} kg${loadDeltaKg > 0.01 ? `, +${loadDeltaKg.toFixed(2)} kg loaded` : ""}) · Net ~${estNetCr.toFixed(2)} Cr `,
       mkEl("span", { className: "est-tag", textContent: "EST." }),
-      " · FREIGHT CONTRACT (ZERO OUTLAY) — cargo provided free, do not buy",
+      " · Cargo provided by the issuer. Estimate excludes wages and upkeep.",
       payDetails
     ),
     mkRow(
@@ -8320,7 +8333,7 @@ function renderPassengers() {
       const clsLbl = String(m.cabin_class_label || "2nd Class");
       const gLim = Number(m.comfort_g_limit || 1.1);
       row.appendChild(mkEl("span", {
-        textContent: `[${clsLbl} · <=${gLim.toFixed(2)}G] ${m.title} · ${m.pax_count} pax (${stationLabel(m.origin_station_id)} -> ${stationLabel(m.dest_station_id)}) · +${Number(m.fare_cr || 0).toFixed(0)} Cr`,
+        textContent: `[${clsLbl} · <=${gLim.toFixed(2)}G] ${m.title} · ${m.pax_count} pax (${stationLabel(m.origin_station_id)} -> ${stationLabel(m.dest_station_id)}) · ${Number(m.fare_cr || 0).toFixed(0)} Cr gross${m.route_pace ? ` · ${m.route_pace} · ${fmtTime(Number(m.window_remaining_s || 0))} sim to scheduled arrival. ${m.window_reason}` : ""}`,
       }));
       const berthOk = Number(px.free_berths || 0) >= Number(m.pax_count || 1);
       const clsOk = shipCabinRank >= reqRank;
@@ -8414,7 +8427,7 @@ function renderFleetOps() {
     const svs = Array.isArray(fo.surveys) ? fo.surveys : [];
     const labT = Number(fo.science_lab_tier || 0);
     if (!svs.length) {
-      sciEl.replaceChildren(mkEl("div", { textContent: "SCIENCE SURVEYS: None active." }));
+      sciEl.replaceChildren(mkEl("div", { textContent: "No surveys available. Public sponsors wait for a fresh observation window before reposting." }));
     } else {
       sciEl.replaceChildren(...svs.slice(0, 5).map((sv) => {
         const row = mkEl("div", { style: "display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:4px;" });
@@ -8467,8 +8480,10 @@ function renderFleetOps() {
       rows.push(rRow);
     }
     for (const c of circs.slice(0, 4)) {
+      const entry = Number(c.entry_fee_cr || 0);
+      const prizeNet = (payout) => `${(Number(payout || 0) - entry).toFixed(0)} Cr`;
       const row = mkEl("div", { style: "display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:4px;" });
-      row.appendChild(mkEl("span", { textContent: `[RACE · ${prettyToken(c.race_class)}] ${c.title} · Entry ${Number(c.entry_fee_cr || 0).toFixed(0)} Cr · Gold +${Number(c.gold_payout_cr || 0).toFixed(0)} Cr` }));
+      row.appendChild(mkEl("span", { textContent: `[RACE · ${prettyToken(c.race_class)}] ${c.title} · Entry ${entry.toFixed(0)} Cr · Prize less entry: gold ${prizeNet(c.gold_payout_cr)}, silver ${prizeNet(c.silver_payout_cr)}, bronze ${prizeNet(c.bronze_payout_cr)} before fuel and upkeep${c.purse_cooldown_s ? ` · ${fmtTime(c.purse_cooldown_s)} sim between paid finishes per captain or ship` : ""}` }));
       const eb = mkEl("button", { className: "btn teal", type: "button", disabled: Boolean(ar), textContent: "ENTER RACE" });
       eb.addEventListener("click", () => sendFleetOpsAction({ action: "enter_race", circuit_id: c.circuit_id }, "RACE ENTERED"));
       row.appendChild(eb);
@@ -8612,6 +8627,8 @@ async function submitTradeAction(action, extra = {}) {
   );
   await refreshAll({ forceState: true });
 }
+
+$("puFreightCoaching")?.addEventListener("change", renderTradeSummary);
 
 if ($("puContractScopeLocalBtn")) {
   $("puContractScopeLocalBtn").addEventListener("click", () => {

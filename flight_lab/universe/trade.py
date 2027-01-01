@@ -2638,6 +2638,21 @@ class PhysicalTradeEngine:
         best_ret_cr = float(return_loads[0]["reward_cr"]) if return_loads else 0.0
         round_trip_est_net_cr = round(est_net_cr + max(0.0, best_ret_cr - est_fuel_cost_cr), 2) if return_loads else est_net_cr
 
+        # Planning estimates cover the loaded leg and current queues, excluding repositioning.
+        transit_s = float(live_pricing["tof_est_s"])
+        berth_wait_s = float(live_pricing["source_wait_s"]) + float(live_pricing["dest_wait_s"])
+        estimated_job_s = transit_s + berth_wait_s
+        conservative_buffer_s = max(1800.0, 0.25 * estimated_job_s)
+        window_reason = (
+            "The issuer needs the cargo landed at the destination berth by this time. "
+            "The window includes loading, transfer and docking."
+        )
+        if str(ctr.contract_type).upper() == "SHORTAGE_RUN":
+            window_reason = (
+                "The destination posted an urgent replenishment window. "
+                "Land the shipment by the deadline to earn the contract pay."
+            )
+
         # 6. Ship & cargo limits
         if node is not None:
             hold_cap_kg = round(float(node.engineering.cargo_cap_kg), 1)
@@ -2710,6 +2725,10 @@ class PhysicalTradeEngine:
                 "remaining_s": round(rem_s, 1),
                 "deadline_sim_days": round(int(ctr.deadline_ns) / (86_400.0 * float(NS_PER_SECOND)), 2),
                 "window_status": win_status,
+                "route_pace": "Local job" if same_body else "Async voyage",
+                "reason": window_reason,
+                "estimated_job_s": round(estimated_job_s, 1),
+                "conservative_buffer_s": round(conservative_buffer_s, 1),
             },
             "financials": {
                 "gross_reward_cr": gross_cr,

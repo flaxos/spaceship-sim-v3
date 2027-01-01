@@ -89,6 +89,8 @@ TENDER_SERVICE_SURCHARGE = 0.15
 TENDER_CARGO_FEE_FRAC = 0.10
 
 SURVEY_CAP_COST_MJ = 0.8
+RACE_PURSE_COOLDOWN_S = 86_400
+PUBLIC_SURVEY_RESAMPLE_S = 1_800
 ESCORT_FORMATION_MAX_M = 15_000.0
 RACING_LIGHT_ROLES: frozenset[str] = frozenset({"racing", "recon", "scout", "courier"})
 
@@ -255,6 +257,7 @@ class RaceCircuit:
             "bronze_payout_cr": round(int(self.bronze_payout_minor) / float(CURRENCY_MINOR_PER_CR), 2),
             "gold_time_s": float(self.gold_time_s),
             "silver_time_s": float(self.silver_time_s),
+            "purse_cooldown_s": RACE_PURSE_COOLDOWN_S,
             "gate_count": len(self.gates),
             "gates": [g.to_dict() for g in self.gates],
         }
@@ -278,6 +281,7 @@ class RaceRun:
     payout_minor: int = 0
     medal: str = ""
     elapsed_s: float = 0.0
+    purse_wallet_id: str | None = None
 
     def to_dict(self, *, now_ns: int = 0) -> dict[str, Any]:
         cur_elapsed = (
@@ -303,6 +307,7 @@ class RaceRun:
             "payout_cr": round(int(self.payout_minor) / float(CURRENCY_MINOR_PER_CR), 2),
             "medal": self.medal,
             "elapsed_s": round(cur_elapsed, 2),
+            "purse_wallet_id": self.purse_wallet_id,
         }
 
     @classmethod
@@ -324,6 +329,7 @@ class RaceRun:
             payout_minor=int(d.get("payout_minor", 0)),
             medal=str(d.get("medal", "")),
             elapsed_s=float(d.get("elapsed_s", 0.0)),
+            purse_wallet_id=d.get("purse_wallet_id"),
         )
 
 
@@ -612,8 +618,13 @@ class PhaseBFleetOpsDirector:
         deposits = getattr(self.world.mining, "deposits", {}) if hasattr(self.world, "mining") else {}
 
         # 1. Seed Science Survey Contracts
-        active_survey_codes = {
-            s.code for s in self.surveys.values() if s.status in ("OFFERED", "ACTIVE", "SAMPLED")
+        resample_cutoff_ns = now_ns - PUBLIC_SURVEY_RESAMPLE_S * NS_PER_SECOND
+        unavailable_survey_codes = {
+            s.code for s in self.surveys.values()
+            if not s.private_offer and (
+                s.status in ("OFFERED", "ACTIVE", "SAMPLED")
+                or (s.completed_ns is not None and s.completed_ns > resample_cutoff_ns)
+            )
         }
         survey_templates: list[tuple[str, str, str, str | None, str, int, float, float, int, str]] = []
         if "ceres" in bods and "ceres_low_depot" in sts:
@@ -672,7 +683,7 @@ class PhaseBFleetOpsDirector:
             ))
 
         for code, title, body_id, dep_id, sponsor_st, req_tier, rng_m, mass_kg, bounty_m, fac in survey_templates:
-            if code in active_survey_codes:
+            if code in unavailable_survey_codes:
                 continue
             sid = f"sci_{code.lower()}_{self._next_seq()}"
             self.surveys[sid] = ScienceSurveyContract(
@@ -930,6 +941,23 @@ class PhaseBFleetOpsDirector:
 
         return {"ok": False, "reason": f"unsupported_tender_service:{service}", "http_status": 400}
 
+    def _close_abandoned_race(self, run: RaceRun, now_ns: int) -> bool:
+        if run.prize_escrow_minor > 0:
+            ok, _ = self.world.trade._transfer_money(
+                debit_wallet_id=self._ensure_escrow_wallet(),
+                credit_wallet_id=run.purse_wallet_id or self._funding_wallet_id(),
+                amount_minor=run.prize_escrow_minor,
+                settlement_ref=f"race_abandon:{self.world.trade.universe_id}:{run.run_id}",
+                reason=f"slingshot_race_abandoned:{run.circuit_id}",
+                epoch_ns=now_ns,
+            )
+            if not ok:
+                return False
+            run.prize_escrow_minor = 0
+        run.status = "ABANDONED"
+        run.finished_ns = now_ns
+        return True
+
     def advance_to(self, target_ns: int) -> list[dict[str, Any]]:
         """Step active 3D Slingshot Racing gate crossings and Convoy Escort proximity tracking."""
         t_ns = int(target_ns)
@@ -952,6 +980,7 @@ class PhaseBFleetOpsDirector:
             circ = circuits.get(run.circuit_id)
             node = self.world.scheduler.nodes.get(run.ship_id)
             if circ is None or node is None or node.fidelity == "DESTROYED" or node.engineering.destroyed:
+                self._close_abandoned_race(run, t_ns)
                 continue
             run.peak_g = max(float(run.peak_g), float(getattr(node.engineering, "last_accel_g", 0.0)))
             if node.primary_body_id != circ.body_id:
@@ -1009,7 +1038,7 @@ class PhaseBFleetOpsDirector:
                             rem = int(run.prize_escrow_minor)
                             ok_r, _ = self.world.trade._transfer_money(
                                 debit_wallet_id=esc_wid,
-                                credit_wallet_id=self._funding_wallet_id(),
+                                credit_wallet_id=run.purse_wallet_id or self._funding_wallet_id(),
                                 amount_minor=rem,
                                 settlement_ref=f"race_unused_escrow:{self.world.trade.universe_id}:{run.run_id}",
                                 reason=f"slingshot_race_unused_prize:{circ.circuit_id}",
@@ -1358,11 +1387,36 @@ class PhaseBFleetOpsDirector:
                 })
             if any(r.ship_id == sid and r.status == "ACTIVE" for r in self.race_runs.values()):
                 return self._store_idempotent(pid, cid_k, dig, {"ok": False, "reason": "ship_already_in_active_race", "http_status": 409})
+            if node.primary_body_id != circ.body_id:
+                return self._store_idempotent(pid, cid_k, dig, {
+                    "ok": False, "reason": "wrong_race_body", "http_status": 409,
+                })
+            for prior in self.race_runs.values():
+                if prior.circuit_id != circ_id or (prior.account_id != pid and prior.ship_id != sid):
+                    continue
+                if prior.status == "ACTIVE":
+                    return self._store_idempotent(pid, cid_k, dig, {
+                        "ok": False, "reason": "captain_already_in_active_circuit", "http_status": 409,
+                    })
+                if prior.status == "FINISHED" and prior.payout_minor > 0 and prior.finished_ns is not None:
+                    next_entry_ns = prior.finished_ns + RACE_PURSE_COOLDOWN_S * NS_PER_SECOND
+                    if now_ns < next_entry_ns:
+                        return self._store_idempotent(pid, cid_k, dig, {
+                            "ok": False, "reason": "circuit_purse_cooldown",
+                            "retry_in_sim_s": math.ceil((next_entry_ns - now_ns) / NS_PER_SECOND),
+                            "http_status": 409,
+                        })
             esc_wid = self._ensure_escrow_wallet()
-            payer_wid, is_co = self._resolve_payer_wallet(sid, pid)
+            payer_wid, _is_co = self._resolve_payer_wallet(sid, pid)
             self.world.trade.ensure_wallet(payer_wid, initial_minor=0)
             if int(self.world.trade.wallets[payer_wid]["balance_minor"]) < circ.entry_fee_minor:
                 return self._store_idempotent(pid, cid_k, dig, {"ok": False, "reason": "insufficient_funds", "required_minor": circ.entry_fee_minor, "http_status": 400})
+            supp_m = max(0, circ.gold_payout_minor - circ.entry_fee_minor)
+            funding_wid = self._funding_wallet_id()
+            if int(self.world.trade.wallets[funding_wid]["balance_minor"]) < supp_m:
+                return self._store_idempotent(pid, cid_k, dig, {
+                    "ok": False, "reason": "prize_pool_unavailable", "http_status": 409,
+                })
             run_id = f"race_{circ_id[:12]}_{self._next_seq()}"
             ok_fee, err_fee = self.world.trade._transfer_money(
                 debit_wallet_id=payer_wid,
@@ -1374,10 +1428,9 @@ class PhaseBFleetOpsDirector:
             )
             if not ok_fee:
                 return self._store_idempotent(pid, cid_k, dig, {"ok": False, "reason": err_fee or "entry_fee_failed", "http_status": 400})
-            supp_m = max(0, circ.gold_payout_minor - circ.entry_fee_minor)
             if supp_m > 0:
                 ok_s, err_s = self.world.trade._transfer_money(
-                    debit_wallet_id=self._funding_wallet_id(),
+                    debit_wallet_id=funding_wid,
                     credit_wallet_id=esc_wid,
                     amount_minor=supp_m,
                     settlement_ref=f"race_pool:{self.world.trade.universe_id}:{run_id}",
@@ -1395,6 +1448,7 @@ class PhaseBFleetOpsDirector:
                 started_ns=now_ns,
                 entry_fee_minor=circ.entry_fee_minor,
                 prize_escrow_minor=circ.entry_fee_minor + supp_m,
+                purse_wallet_id=funding_wid,
             )
             self.race_runs[run_id] = run
             if self.on_mutated:
@@ -1406,20 +1460,10 @@ class PhaseBFleetOpsDirector:
             run = self.race_runs.get(run_id) or next((r for r in self.race_runs.values() if r.ship_id == sid and r.status == "ACTIVE"), None)
             if run is None or run.status != "ACTIVE" or run.ship_id != sid:
                 return self._store_idempotent(pid, cid_k, dig, {"ok": False, "reason": "no_active_race_run", "http_status": 404})
-            if run.prize_escrow_minor > 0:
-                esc_wid = self._ensure_escrow_wallet()
-                ok_r, _ = self.world.trade._transfer_money(
-                    debit_wallet_id=esc_wid,
-                    credit_wallet_id=self._funding_wallet_id(),
-                    amount_minor=run.prize_escrow_minor,
-                    settlement_ref=f"race_abandon:{self.world.trade.universe_id}:{run.run_id}",
-                    reason=f"slingshot_race_abandoned:{run.circuit_id}",
-                    epoch_ns=now_ns,
-                )
-                if ok_r:
-                    run.prize_escrow_minor = 0
-            run.status = "ABANDONED"
-            run.finished_ns = now_ns
+            if not self._close_abandoned_race(run, now_ns):
+                return self._store_idempotent(pid, cid_k, dig, {
+                    "ok": False, "reason": "race_escrow_return_failed", "http_status": 500,
+                })
             if self.on_mutated:
                 self.on_mutated(sid)
             return self._store_idempotent(pid, cid_k, dig, {"ok": True, "action": action, "race_run": run.to_dict(now_ns=now_ns)})
@@ -1657,6 +1701,7 @@ class PhaseBFleetOpsDirector:
             "station_berths": station_berths[:12],
             "tender_ready_station": tender_target,
             "surveys": surveys_out,
+            "public_survey_resample_s": PUBLIC_SURVEY_RESAMPLE_S,
             "circuits": circuits,
             "active_race": active_race_dict,
             "race_leaderboard": list(self.race_leaderboard[:12]),

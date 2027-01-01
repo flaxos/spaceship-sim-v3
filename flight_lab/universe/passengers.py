@@ -1032,6 +1032,19 @@ class PassengerServiceDirector:
             "recent_arrivals": arrivals[-12:],
         }
 
+    def _manifest_route_view(self, manifest: PassengerManifest, now_ns: int) -> dict[str, Any]:
+        view = manifest.to_dict(now_ns=now_ns)
+        if manifest.scheduled_arrival_ns > 0:
+            view["window_remaining_s"] = round(max(0, manifest.scheduled_arrival_ns - now_ns) / NS_PER_SECOND, 1)
+        if self.world is not None:
+            stations = self.world.catalogue.stations
+            origin = stations.get(manifest.origin_station_id)
+            dest = stations.get(manifest.dest_station_id)
+            if origin is not None and dest is not None:
+                view["route_pace"] = "Local job" if origin.parent_body_id == dest.parent_body_id else "Async voyage"
+        view["window_reason"] = "Arrive by the published schedule to avoid a late fare deduction."
+        return view
+
     def build_ship_view(self, ship_id: str) -> dict[str, Any]:
         sid = str(ship_id)
         now_ns = int(self.world.runtime.clock.sim_time_ns) if self.world is not None else 0
@@ -1043,7 +1056,7 @@ class PassengerServiceDirector:
         node = self.world.scheduler.nodes.get(sid) if self.world is not None else None
         dock_st = str(node.docked_station_id or "") if (node is not None and node.fidelity == "DOCKED") else ""
         active = [
-            m.to_dict(now_ns=now_ns)
+            self._manifest_route_view(m, now_ns)
             for m in sorted(self.manifests.values(), key=lambda x: (x.created_ns, x.manifest_id))
             if m.assigned_ship_id == sid and m.status in ("ACCEPTED", "BOARDED")
         ]
@@ -1053,7 +1066,7 @@ class PassengerServiceDirector:
             if m.status == "DIVERTED" and (not dock_st or m.diverted_station_id == dock_st)
         ]
         offered_here = [
-            m.to_dict(now_ns=now_ns)
+            self._manifest_route_view(m, now_ns)
             for m in sorted(self.manifests.values(), key=lambda x: (x.created_ns, x.manifest_id))
             if m.status == "OFFERED" and (not dock_st or m.origin_station_id == dock_st)
         ]

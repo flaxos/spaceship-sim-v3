@@ -675,7 +675,8 @@ class LS02FreightEconomyAndCareerDepthTests(unittest.TestCase):
                         self.assertTrue(card_check["wasClosed"], "Why-this-pay disclosure should default closed")
                         self.assertIn("SHORTAGE RUN", card_check["badge"])
                         self.assertIn("PRECISION", card_check["cardText"])
-                        self.assertIn("FREIGHT CONTRACT (ZERO OUTLAY)", card_check["cardText"])
+                        self.assertIn("Cargo provided by the issuer", card_check["cardText"])
+                        self.assertIn("Estimate excludes wages and upkeep", card_check["cardText"])
                         self.assertIn("Handling", card_check["payDetail"])
                         self.assertIn("Loaded burn", card_check["payDetail"])
 
