@@ -55,6 +55,10 @@ signal mobile_feedback(msg: String, is_error: bool)
 var _mobile_decks: Dictionary = {}
 var _mobile_scroll: ScrollContainer
 var _mobile_map_info: Label
+var _mobile_station_select: OptionButton
+var _mobile_station_ids: Array[String] = []
+var _mobile_link_status := "OFFLINE"
+var _mobile_map_selection := ""
 var _mobile_vitals: Label
 signal pu_audio_toggled(enabled: bool)
 signal pu_audio_cue_requested(cue_kind: String)
@@ -713,6 +717,9 @@ class CeresOrbitCanvas extends Control:
 	var _drag_button := 0
 	var _drag_moved := false
 	var _drag_start := Vector2.ZERO
+	var _touches: Dictionary = {}
+	var _touch_start := Vector2.ZERO
+	var _touch_moved := false
 
 	func _ready() -> void:
 		clip_contents = true
@@ -721,6 +728,9 @@ class CeresOrbitCanvas extends Control:
 
 	func _gui_input(event: InputEvent) -> void:
 		if owner_panel == null:
+			return
+		if mobile and event is InputEventMouse and event.device == InputEvent.DEVICE_ID_EMULATION:
+			accept_event()
 			return
 		if event is InputEventMouseButton:
 			var mb := event as InputEventMouseButton
@@ -767,6 +777,52 @@ class CeresOrbitCanvas extends Control:
 				accept_event()
 			else:
 				owner_panel._update_map_hover(mm.position)
+
+	func handle_touch(event: InputEvent) -> bool:
+		if not event is InputEventScreenTouch and not event is InputEventScreenDrag:
+			return false
+		var local: Vector2 = get_global_transform_with_canvas().affine_inverse() * event.position
+		if event is InputEventScreenTouch:
+			if event.pressed and not event.canceled:
+				if not Rect2(Vector2.ZERO, size).has_point(local) or _touches.size() >= 2:
+					return false
+				if _touches.is_empty():
+					_touch_start = local
+					_touch_moved = false
+				else:
+					_touch_moved = true
+				_touches[event.index] = local
+				return true
+			if not _touches.has(event.index):
+				return false
+			_touches.erase(event.index)
+			if event.canceled:
+				_touch_moved = true
+			elif not _touch_moved and _touches.is_empty() and Rect2(Vector2.ZERO, size).has_point(local):
+				owner_panel.click_map_at(local)
+			return true
+		if not _touches.has(event.index):
+			return false
+		var previous: Vector2 = _touches[event.index]
+		_touches[event.index] = local
+		if _touches.size() == 2:
+			var other: Vector2 = _touches.values()[1 - _touches.keys().find(event.index)]
+			var old_span := previous.distance_to(other)
+			if old_span > 1.0:
+				owner_panel.pan_map((local - previous) * 0.5)
+				owner_panel.zoom_map(local.distance_to(other) / old_span, (local + other) * 0.5, size)
+		elif _touch_moved or local.distance_to(_touch_start) > 6.0:
+			owner_panel.pan_map(local - (previous if _touch_moved else _touch_start))
+			_touch_moved = true
+		return true
+
+	func _own_ship_hit(state: Dictionary, point: Vector2) -> Dictionary:
+		var ship_id := str(state.get("ship_id", ""))
+		return {
+			"kind": "ship", "id": "ship:" + ship_id, "ship_id": ship_id,
+			"pos": point, "radius": 22.0, "label": owner_panel._humanize_token(ship_id) + " · Your ship",
+		}
+
 
 	func _font_size(desktop_size: int) -> int:
 		return maxi(13, desktop_size) if mobile else desktop_size
@@ -897,8 +953,10 @@ class CeresOrbitCanvas extends Control:
 				draw_circle(spx, 5.0, Color(1.0, 1.0, 1.0))
 				draw_arc(spx, 8.5, 0.0, TAU, 20, Color(0.30, 0.88, 1.0, 0.95), 1.6, true)
 				draw_string(font, spx + Vector2(10, -6), owner_panel._humanize_token(str(st.get("ship_id", "hesper_01"))).to_upper(), HORIZONTAL_ALIGNMENT_LEFT, -1, _font_size(11), Color(0.95, 0.98, 1.0))
+				if mobile:
+					hit_list.push_back(_own_ship_hit(st, spx))
 			owner_panel._set_map_hit_targets(hit_list)
-			var sol_hint := "2D SOL · %.1fx · CLICK PLANET SELECT · DRAG PAN · WHEEL ZOOM · DBL-CLICK RECENTER" % zoom
+			var sol_hint := ("Sol · %.1fx · Tap to inspect · Drag to pan · Pinch to zoom" if mobile else "2D SOL · %.1fx · CLICK PLANET SELECT · DRAG PAN · WHEEL ZOOM · DBL-CLICK RECENTER") % zoom
 			var hov_lbl_s := str(owner_panel.get("_map_hover_label"))
 			if not hov_lbl_s.is_empty():
 				sol_hint = "CLICK TO SELECT: %s · %.1fx" % [hov_lbl_s, zoom]
@@ -1018,6 +1076,8 @@ class CeresOrbitCanvas extends Control:
 				var spx_s: Vector2 = owner_panel._sys_map_px(s_rel, center, rad_px, max_r_m)
 				draw_circle(spx_s, 5.0, Color(1.0, 1.0, 1.0))
 				draw_arc(spx_s, 8.5, 0.0, TAU, 20, Color(0.30, 0.88, 1.0, 0.95), 1.6, true)
+				if mobile:
+					hit_list.push_back(_own_ship_hit(st, spx_s))
 
 			owner_panel._set_drawn_moons(drawn_moons_arr)
 			owner_panel._set_map_hit_targets(hit_list)
@@ -1238,6 +1298,8 @@ class CeresOrbitCanvas extends Control:
 			draw_circle(sp_pos, 5.5, Color(1.0, 1.0, 1.0))
 			draw_arc(sp_pos, 9.0, 0.0, TAU, 24, Color(0.30, 0.88, 1.0, 0.95), 1.7, true)
 			draw_string(font, sp_pos + Vector2(12, -8), owner_panel._humanize_token(str(st.get("ship_id", "hesper_01"))).to_upper(), HORIZONTAL_ALIGNMENT_LEFT, -1, _font_size(12), Color(0.95, 0.98, 1.0))
+			if mobile:
+				hit_list.push_back(_own_ship_hit(st, sp_pos))
 
 		# Draw permitted contacts from authoritative bridge_view (strict A21 FoW preserved by server)
 		var drawn_contacts: Array[Dictionary] = []
@@ -3593,14 +3655,28 @@ func enable_mobile_decks() -> void:
 	var map_tools := _map_view_btn.get_parent()
 	map_tools.reparent(map_page, false)
 	var route_button := Button.new()
+	route_button.name = "MobilePlanRouteButton"
 	route_button.text = "Plan route"
 	route_button.pressed.connect(func() -> void: mobile_deck_requested.emit("VOYAGE"))
 	map_tools.add_child(route_button)
+	_mobile_station_select = OptionButton.new()
+	_mobile_station_select.name = "MobileOrbitalStationSelect"
+	_mobile_station_select.clip_text = true
+	_mobile_station_select.custom_minimum_size.x = 136.0
+	_mobile_station_select.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_mobile_station_select.item_selected.connect(func(index: int) -> void:
+		if index >= 0 and index < _mobile_station_ids.size():
+			_mobile_map_selection = ""
+			_select_station_and_berth(_mobile_station_ids[index], "")
+	)
+	map_tools.add_child(_mobile_station_select)
 	_mobile_map_info = Label.new()
 	_mobile_map_info.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	map_page.add_child(_mobile_map_info)
 	_map_canvas.reparent(map_page, false)
 	_map_canvas.mobile = true
+	_map_canvas.custom_minimum_size = Vector2(0.0, 120.0)
+	_map_canvas.visibility_changed.connect(func() -> void: _map_canvas._touches.clear())
 	_moon_info_lbl.reparent(map_page, false)
 	_moon_info_lbl.max_lines_visible = 2
 	_map_canvas.resized.connect(_map_canvas.queue_redraw)
@@ -3612,6 +3688,7 @@ func enable_mobile_decks() -> void:
 	_mobile_scroll.remove_child(desktop_layout)
 	_mobile_scroll.reparent(stack, false)
 	_mobile_scroll.add_child(pages)
+	_mobile_scroll.scroll_deadzone = 8
 
 	var time_controls := HFlowContainer.new()
 	time_controls.add_theme_constant_override("h_separation", 5)
@@ -3704,11 +3781,46 @@ func select_mobile_deck(deck: String) -> void:
 		_map_canvas.queue_redraw()
 
 
+func set_mobile_link_status(status: String) -> void:
+	if status != _mobile_link_status:
+		_mobile_link_status = status
+		_update_mobile_map_info()
+
+
+func cancel_mobile_map_touch() -> void:
+	_map_canvas._touches.clear()
+
+
+func handle_mobile_map_touch(event: InputEvent) -> bool:
+	return _map_canvas.is_visible_in_tree() and _map_canvas.handle_touch(event)
+
+
 func _update_mobile_map_info() -> void:
 	if _mobile_map_info == null:
 		return
-	var selected := _pretty_station(_dest_station_id) if not _dest_station_id.is_empty() else "Tap a station to select it"
-	_mobile_map_info.text = "%s   |   %s" % [_pretty_frame_plain(str(_state.get("frame_id", ""))), selected]
+	if _mobile_station_ids != _dest_ids:
+		_mobile_station_ids.assign(_dest_ids)
+		_mobile_station_select.clear()
+		for sid in _mobile_station_ids:
+			_mobile_station_select.add_item(_pretty_station(sid))
+	_mobile_station_select.disabled = _mobile_station_ids.is_empty() or _mobile_link_status != "LIVE"
+	var index := _mobile_station_ids.find(_dest_station_id)
+	if _mobile_station_select.selected != index:
+		_mobile_station_select.select(index)
+	var catalogue: Dictionary = _state.get("catalogue", {}) if _state.get("catalogue") is Dictionary else {}
+	if catalogue.is_empty():
+		var waiting := "Sign in again on Connect" if _mobile_link_status == "SIGN IN" else "Waiting for orbital data · " + _mobile_link_status
+		_mobile_map_info.text = waiting
+		return
+	var plan: Dictionary = _state.get("active_plan", {}) if _state.get("active_plan") is Dictionary else {}
+	var route := "No active route" if plan.is_empty() else "%s · %s" % [
+		_pretty_station(str(plan.get("dest_station_id", ""))), _humanize_token(str(plan.get("status", "")))]
+	var selection := _mobile_map_selection
+	if selection.is_empty():
+		selection = _pretty_station(_dest_station_id) if not _dest_station_id.is_empty() else "Choose a station"
+	_mobile_map_info.text = "%s · T+%s · %s · %s · %s" % [
+		_mobile_link_status, _fmt_duration(float(_state.get("sim_time_s", 0.0))),
+		_pretty_frame_plain(str(_state.get("frame_id", ""))), selection, route]
 
 
 static func _body_ancestors_has(bodies: Dictionary, bid: String, candidate_anc: String) -> bool:
@@ -4037,6 +4149,11 @@ func click_map_at(pos: Vector2) -> String:
 
 func select_map_target(hit: Dictionary) -> String:
 	var kind := str(hit.get("kind", ""))
+	if not _mobile_decks.is_empty():
+		_mobile_map_selection = str(hit.get("label", ""))
+		_update_mobile_map_info()
+		if kind == "ship":
+			return str(hit.get("ship_id", ""))
 	if kind == "station":
 		var sid := str(hit.get("station_id", ""))
 		if not sid.is_empty():
@@ -4890,6 +5007,7 @@ func selected_station_pose_m() -> Vector2:
 func _select_station_and_berth(station_id: String, berth_id: String = "") -> void:
 	var prev_sid := _dest_station_id
 	var prev_bid := _dest_berth_id
+	_mobile_map_selection = ""
 	_dest_station_id = station_id
 	if _dest_select != null:
 		var found_i := _dest_ids.find(station_id)
@@ -6342,7 +6460,7 @@ func set_orbital_snapshot(snapshot: Dictionary) -> void:
 			]
 	_approve_btn.disabled = _candidates.is_empty()
 	_refresh_candidate_highlights()
-	if _map_canvas != null:
+	if _map_canvas != null and (_mobile_decks.is_empty() or _map_canvas.is_visible_in_tree()):
 		_map_canvas.queue_redraw()
 	_update_mobile_map_info()
 	if _mobile_vitals != null:

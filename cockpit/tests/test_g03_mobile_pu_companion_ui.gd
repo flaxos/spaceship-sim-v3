@@ -115,8 +115,7 @@ func _run() -> void:
 					overlap_found = true
 		_check(not overlap_found, "%dx%d thumb buttons do not overlap pairwise" % [int(sz.x), int(sz.y)])
 
-		for key in hud._drawer_btns:
-			var tab: Button = hud._drawer_btns[key]
+		for tab: Button in hud._top_bar.get_children():
 			var rect := tab.get_global_rect()
 			_check(rect.size.x >= 44 and rect.size.y >= 44 and safe_rect.encloses(rect), "%s tab fits safe area at %s" % [tab.text, sz])
 		for dk in ["ORBITAL", "VOYAGE", "TRADE", "MINING", "SERVICE", "CAREER", "CRISES"]:
