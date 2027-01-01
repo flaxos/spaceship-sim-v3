@@ -1,7 +1,7 @@
 extends SceneTree
 ## LS-02 · Freight Economy & Career Depth (ADR-105) Native Godot UI Verification Suite:
 ## 1. Contract Type badge ([SHORTAGE RUN] / [RETURN LOAD]), Grade/Tier/Handling, WHY THIS PAY explanation,
-##    FREIGHT CONTRACT (ZERO OUTLAY) note, and 7. RETURN LOAD + Round-Trip Est. Net.
+##    cargo and operating cost note, and 7. RETURN LOAD + Round-Trip Est. Net.
 ## 2. 1-click SELECT RETURN LOAD switches active contract dropdown directly to the matching backhaul.
 ## 3. Recurring Standing Contract Series dropdown + ENROLL STANDING emits standing_enroll_requested.
 ## 4. Spot Market Grade/Tier/Handling, price_drivers, OPTIONAL DEFERRED flag & MERCHANT SPECULATION (YOUR CAPITAL) notice.
@@ -234,7 +234,7 @@ func _run() -> void:
 	var card_txt: String = op.contract_card_text()
 	_check("SHORTAGE RUN" in card_txt, "Contract card surfaces SHORTAGE RUN type badge")
 	_check("REFINED" in card_txt and "SURVIVAL" in card_txt, "Contract card surfaces commodity grade & demand tier")
-	_check("FREIGHT CONTRACT (ZERO OUTLAY)" in card_txt, "Contract card distinguishes zero-outlay freight contract")
+	_check("Cargo provided" in card_txt and "Estimate excludes wages and upkeep" in card_txt, "Contract card distinguishes supplied cargo and operating costs")
 	_check("WHY THIS PAY:" in card_txt and "Loaded burn" in card_txt, "Contract card shows itemized pay explanation")
 	_check("7. RETURN LOAD:" in card_txt and "Round-Trip Net ~4463.20 Cr" in card_txt, "Contract card shows matching return load & round-trip net")
 

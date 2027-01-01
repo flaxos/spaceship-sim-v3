@@ -337,6 +337,7 @@ var _ui_simple_btn: Button
 var _ui_advanced_btn: Button
 var _advanced_nodes: Array[Control] = []
 var _contract_scope: String = "local"
+var _freight_coaching: OptionButton
 var _ctr_scope_local_btn: Button
 var _ctr_scope_all_btn: Button
 var _ctr_scope_note_lbl: Label
@@ -3253,6 +3254,15 @@ func _ready() -> void:
 	_ctr_scope_all_btn.pressed.connect(func() -> void: set_contract_scope("all"))
 	scope_row.add_child(_ctr_scope_all_btn)
 
+	_freight_coaching = OptionButton.new()
+	_freight_coaching.name = "PuFreightCoaching"
+	_freight_coaching.add_item("Conservative coaching")
+	_freight_coaching.add_item("Demanding coaching")
+	_freight_coaching.add_item("Coaching off")
+	_freight_coaching.select(0)
+	_freight_coaching.item_selected.connect(func(_choice: int) -> void: _refresh_trade_controls())
+	scope_row.add_child(_freight_coaching)
+
 	_ctr_scope_note_lbl = Label.new()
 	_ctr_scope_note_lbl.text = "Showing local jobs"
 	_ctr_scope_note_lbl.add_theme_color_override("font_color", Color("9ab6d1"))
@@ -5808,9 +5818,24 @@ func _render_contract_card(sel_ctr: Dictionary, fallback_free_kg: float) -> void
 	_contract_card_rows[0].text = "1. CARGO & QTY [%s]: %s (%s · %s · %s) · %.0f %s [%s] · Loaded %.0f / Deliv %.0f kg" % [ctype_lbl, comm_name, comm_grade, comm_tier, comm_hand, qty_kg, unit_s, st_badge, l_kg, d_kg]
 	_contract_card_rows[1].text = "2. JOB REASON: %s" % str(card.get("job_reason", sel_ctr.get("title", "Scheduled station resupply")))
 	_contract_card_rows[2].text = "3. ROUTE & BERTH: %s (%s) -> %s (%s)" % [src_name, src_berth, dst_name, dst_berth]
-	_contract_card_rows[3].text = "4. DELIVERY WINDOW: Due T+%.1fd · %s remaining [%s]" % [due_days, _fmt_duration(rem_s), win_st]
+	var rate := float(_state.get("rate_num", 1)) / maxf(1.0, float(_state.get("rate_den", 1)))
+	var wall_window := "shared clock paused"
+	if rate > 0.0 and not bool(_state.get("paused", false)):
+		wall_window = "~%s real at current shared rate" % _fmt_duration(rem_s / rate)
+	var pace := str(dw.get("route_pace", ""))
+	_contract_card_rows[3].text = "4. DELIVERY WINDOW: %sDue T+%.2fd · %s sim remaining (%s) [%s]. %s" % [
+		pace + " · " if not pace.is_empty() else "", due_days, _fmt_duration(rem_s), wall_window, win_st, str(dw.get("reason", "")),
+	]
+	var estimate := float(dw.get("estimated_job_s", 0.0))
+	var coach_mode := _freight_coaching.selected if _freight_coaching != null else 0
+	if estimate > 0.0 and coach_mode != 2 and rem_s > 0.0:
+		var buffer := float(dw.get("conservative_buffer_s", 0.0)) if coach_mode == 0 else 0.0
+		_contract_card_rows[3].text += " Loaded leg and queues ~%s sim" % _fmt_duration(estimate)
+		if buffer > 0.0:
+			_contract_card_rows[3].text += " + %s reserve" % _fmt_duration(buffer)
+		_contract_card_rows[3].text += ". Compare your plotted ETA before accepting." if rem_s >= estimate + buffer else ". The estimate exceeds your planning window. Look for a different job or verify a faster plotted route."
 	var delta_txt := (" (+%.2f kg load)" % load_delta) if load_delta > 0.01 else ""
-	_contract_card_rows[4].text = "5. PAY & COSTS: Gross %.2f Cr [ACTUAL] · Cost ~%.2f Cr (~%.1f kg fuel%s) · Net ~%.2f Cr [EST.] · FREIGHT CONTRACT (ZERO OUTLAY)" % [gross_cr, est_cost, est_fuel, delta_txt, est_net]
+	_contract_card_rows[4].text = "5. PAY & COSTS: Gross %.2f Cr [ACTUAL] · Cost ~%.2f Cr (~%.1f kg fuel%s) · Net ~%.2f Cr [EST.] · Cargo provided · Estimate excludes wages and upkeep" % [gross_cr, est_cost, est_fuel, delta_txt, est_net]
 	var hold_prefix := "HOLD OK (%.0f kg free)" % free_kg if fits else "HOLD LIMIT EXCEEDED (%.0f kg free)" % free_kg
 	_contract_card_rows[5].text = "6. SHIP LIMITS: %s · %s · %s%s" % [hold_prefix, part_lbl, berth_req, warn_tail]
 	_contract_card_rows[5].add_theme_color_override("font_color", Color("62f5a8") if fits else Color("ff8066"))
@@ -6671,7 +6696,7 @@ func _refresh_passenger_controls() -> void:
 			items.push_back({
 				"manifest_id": mid,
 				"revision": int(m.get("revision", 1)),
-				"label": "[%s] %s (%d pax -> %s · +%.0f Cr)" % [cls_lbl, str(m.get("title", "")), cnt, _pretty_station(dst), float(m.get("fare_cr", 0.0))],
+				"label": "[%s · %s] %s (%d pax -> %s · %.0f Cr gross)" % [cls_lbl, str(m.get("route_pace", "Scheduled")), str(m.get("title", "")), cnt, _pretty_station(dst), float(m.get("fare_cr", 0.0))],
 				"primary_action": "accept" if fits else "",
 				"primary_label": act_lbl,
 				"can_divert": false,
@@ -6785,7 +6810,13 @@ func _refresh_fleet_ops_controls() -> void:
 			if cv is Dictionary:
 				var c: Dictionary = cv
 				var cid := str(c.get("circuit_id", ""))
-				items.push_back({"label": "[RACE] %s (Gold +%.0f Cr)" % [str(c.get("title", "")), float(c.get("gold_payout_cr", 0.0))], "btn": "ENTER RACE", "payload": {"action": "enter_race", "circuit_id": cid}, "nav_target_id": ""})
+				var fee := float(c.get("entry_fee_cr", 0.0))
+				var label := "[RACE] %s · %.0f Cr entry · Gold less fee %.0f Cr before expenses" % [
+					str(c.get("title", "")), fee, float(c.get("gold_payout_cr", 0.0)) - fee,
+				]
+				if int(c.get("purse_cooldown_s", 0)) > 0:
+					label += " · %s sim purse cooldown" % _fmt_duration(float(c.get("purse_cooldown_s", 0)))
+				items.push_back({"label": label, "btn": "ENTER RACE", "payload": {"action": "enter_race", "circuit_id": cid}, "nav_target_id": ""})
 				sig_p.push_back("RC:%s" % cid)
 	for evv in Array(fo.get("escorts", [])):
 		if evv is Dictionary:

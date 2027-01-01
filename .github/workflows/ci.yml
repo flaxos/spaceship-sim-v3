@@ -54,6 +54,7 @@ jobs:
             tests.test_sol_passenger_watch \
             tests.test_sol_a4_voyage_life_complete \
             tests.test_sol_a5_distinctive_sol \
+            tests.test_sol_a6_civilian_careers \
             tests.test_g01_remote_alerts_and_trim \
             tests.test_g02_unified_remote_stations \
             tests.test_g03_android_companion \
