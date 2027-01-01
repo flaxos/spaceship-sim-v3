@@ -14,6 +14,7 @@
 | [Repository working rules](../AGENTS.md) | Checkout, ownership, verification and handoff |
 | [Game design (GDD)](../GDD.md) | Product direction, player experience and the simulation premise |
 | [Living Sol A0–A9 sprint status](persistent/LIVING_SOL_ADVENTURES_ROADMAP.md#current-sprint-status) | Current gameplay sequence, dependencies and acceptance |
+| [Android flight-client parity plan](persistent/ANDROID_FLIGHT_PARITY_PLAN.md) | A6M handset UAT blocker, touch Helm, civilian web parity and packaged release |
 | [Repository delivery ledger](../ROADMAP.md) | Cross-track status, legacy sprint records and outstanding gates |
 | [Persistent Universe technical design (TDD)](persistent/PERSISTENT_UNIVERSE_TDD.md) | Approved product requirements and original architecture, proposals and test matrix |
 | [Architecture decisions](../DECISIONS.md) | Accepted decisions and later amendments to the design |
