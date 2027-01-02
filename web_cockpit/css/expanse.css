@@ -1,4 +1,6 @@
-/* Spaceship Sim V3 — Expanse Tactile Glass Web Design System (ADR-044 / ADR-048) */
+/* Spaceship Sim V3 — ShipOS Industrial Web Stylesheet (A10.2 / STE-300 Section 8) */
+@import url("./shipos_tokens.css");
+
 @font-face {
   font-family: "Quicksand";
   src: url("/fonts/Quicksand-Regular.ttf") format("truetype");
@@ -20,95 +22,6 @@
   font-style: normal;
   font-display: swap;
 }
-@font-face {
-  font-family: "Noto Sans Mono";
-  src: url("/fonts/NotoSansMono-Regular.ttf") format("truetype");
-  font-weight: 400;
-  font-style: normal;
-  font-display: swap;
-}
-@font-face {
-  font-family: "Noto Sans Mono";
-  src: url("/fonts/NotoSansMono-Bold.ttf") format("truetype");
-  font-weight: 700;
-  font-style: normal;
-  font-display: swap;
-}
-
-:root {
-  color-scheme: dark;
-  --ui-scale: 1;
-  --font-display: "Quicksand", system-ui, sans-serif;
-  --font-mono: "Noto Sans Mono", ui-monospace, monospace;
-  --bg-void: #04070e;
-  --bg-panel: #070c17;
-  --bg-glass: rgba(5, 11, 22, 0.93);
-  --bg-elevated: #0d172a;
-  --bg-button: #0e192d;
-  --bg-button-hover: #162744;
-  --bg-button-pressed: #1d3559;
-  --bg-button-disabled: #090f1b;
-  --border-muted: #293854;
-  --border-focus: #5fd4e8;
-  --ink: #f2ecdf;
-  --muted: #9aa8c0;
-  --accent-teal: #7ce8ff;
-  --accent-cyan: #5fd4e8;
-  --accent-amber: #ffb275;
-  --accent-lavender: #b3a1de;
-  --accent-green: #62f5a8;
-  --danger: #fd826b;
-  --alert-red: #ff3b30;
-  --gap-xs: 4px;
-  --gap-sm: 8px;
-  --gap-md: 12px;
-  --gap-lg: 18px;
-  --chamfer: 10px;
-}
-
-:root[data-palette="HIGH_CONTRAST"] {
-  --bg-void: #000000;
-  --bg-panel: #03060d;
-  --bg-glass: rgba(5, 10, 20, 0.94);
-  --bg-elevated: #0c1524;
-  --bg-button: #0b1424;
-  --bg-button-hover: #182b4a;
-  --bg-button-pressed: #23406e;
-  --bg-button-disabled: #070b12;
-  --border-muted: #4b628c;
-  --border-focus: #4ff7ff;
-  --ink: #ffffff;
-  --muted: #cbd5e8;
-  --accent-teal: #4ff7ff;
-  --accent-cyan: #36eeff;
-  --accent-amber: #ffe14d;
-  --accent-lavender: #f0b8ff;
-  --accent-green: #5eff9c;
-  --danger: #ff4c4c;
-  --alert-red: #ff2424;
-}
-
-:root[data-palette="TRITANOPIA"] {
-  --bg-void: #04060d;
-  --bg-panel: #080d18;
-  --bg-glass: rgba(10, 17, 32, 0.88);
-  --bg-elevated: #101a2e;
-  --bg-button: #101b30;
-  --bg-button-hover: #192a4a;
-  --bg-button-pressed: #233a63;
-  --bg-button-disabled: #0a0f1c;
-  --border-muted: #344666;
-  --border-focus: #4fe3c1;
-  --ink: #f6f8ff;
-  --muted: #aab8d0;
-  --accent-teal: #4fe3c1;
-  --accent-cyan: #3dd6b5;
-  --accent-amber: #ff9e64;
-  --accent-lavender: #ffb3d9;
-  --accent-green: #58e8b8;
-  --danger: #ff3d7f;
-  --alert-red: #ff266b;
-}
 
 *, *::before, *::after {
   box-sizing: border-box;
@@ -128,14 +41,10 @@ body {
   inline-size: 100%;
   min-block-size: 100dvh;
   background-color: var(--bg-void);
-  background-image:
-    radial-gradient(ellipse at 18% 0%, rgba(95, 212, 232, 0.08), transparent 48%),
-    radial-gradient(ellipse at 85% 100%, rgba(255, 178, 117, 0.06), transparent 44%),
-    repeating-linear-gradient(0deg, rgba(255, 255, 255, 0.015) 0px, rgba(255, 255, 255, 0.015) 1px, transparent 1px, transparent 4px);
   color: var(--ink);
   font-family: var(--font-display);
-  font-size: calc(0.95rem * var(--ui-scale, 1));
-  line-height: 1.45;
+  font-size: var(--text-body);
+  line-height: var(--line-prose);
   overflow-x: clip;
   -webkit-font-smoothing: antialiased;
 }

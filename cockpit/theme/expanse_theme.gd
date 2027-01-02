@@ -41,11 +41,15 @@ static func _load_msdf_font(res_path: String) -> FontFile:
 
 
 static func display_font() -> FontFile:
-	return _load_msdf_font("res://assets/fonts/Quicksand-Medium.ttf")
+	return _load_msdf_font("res://assets/fonts/IBMPlexSans-Medium.ttf")
 
 
 static func display_bold() -> FontFile:
-	return _load_msdf_font("res://assets/fonts/Quicksand-Bold.ttf")
+	return _load_msdf_font("res://assets/fonts/IBMPlexSans-Bold.ttf")
+
+
+static func display_regular() -> FontFile:
+	return _load_msdf_font("res://assets/fonts/IBMPlexSans-Regular.ttf")
 
 
 static func mono_font() -> FontFile:
@@ -128,8 +132,8 @@ static func make_glass_material(accent_col: Color, palette_mode: String = "DEFAU
 	mat.set_shader_parameter("border_color", Color(accent_col.r, accent_col.g, accent_col.b, 0.90))
 	mat.set_shader_parameter("chamfer_uv", 0.026)
 	mat.set_shader_parameter("border_uv", 0.004)
-	mat.set_shader_parameter("blur_lod", 2.0)
-	mat.set_shader_parameter("scanline_strength", 0.028)
+	mat.set_shader_parameter("blur_lod", 1.0)
+	mat.set_shader_parameter("scanline_strength", 0.0)
 	return mat
 
 
@@ -143,7 +147,7 @@ static func apply_glass_panel(panel: PanelContainer, accent_key: String = "borde
 
 static func build_theme(palette_mode: String = "DEFAULT", font_scale: float = 1.0) -> Theme:
 	var mode := Tokens.normalize_mode(palette_mode)
-	var sc := clampf(font_scale, 0.85, 1.45)
+	var sc := clampf(font_scale, 0.85, 2.0)
 	var key := "%s@%.2f" % [mode, sc]
 	if _theme_cache.has(key):
 		return _theme_cache[key] as Theme
@@ -152,8 +156,8 @@ static func build_theme(palette_mode: String = "DEFAULT", font_scale: float = 1.
 	var df := display_font()
 	var db := display_bold()
 	var mf := mono_font()
-	var base_sz := maxi(11, int(round(13.0 * sc)))
-	var btn_sz := maxi(10, int(round(12.0 * sc)))
+	var base_sz := maxi(14, int(round(15.0 * sc)))
+	var btn_sz := maxi(13, int(round(14.0 * sc)))
 	th.default_font = df
 	th.default_font_size = base_sz
 
@@ -161,37 +165,38 @@ static func build_theme(palette_mode: String = "DEFAULT", font_scale: float = 1.
 	var muted := Tokens.color(mode, "muted")
 	var brd_m := Tokens.color(mode, "border_muted")
 	var brd_f := Tokens.color(mode, "border_focus")
+	var hairline := Tokens.color(mode, "hairline")
 	var acc_a := Tokens.color(mode, "accent_amber")
 	var acc_g := Tokens.color(mode, "accent_green")
 
-	# PanelContainer (45-deg chamfered Expanse Glass surface)
-	th.set_stylebox("panel", "PanelContainer", make_panel_style("border_focus", mode, 1, 10))
+	# PanelContainer (opaque industrial ShipOS card surface)
+	th.set_stylebox("panel", "PanelContainer", make_panel_style("hairline", mode, 1, 10))
 
-	# Button (tactile chamfered aerospace switch plates)
+	# Button (tactile aerospace switch plates with 3 px focus ring)
 	th.set_font("font", "Button", db)
 	th.set_font_size("font_size", "Button", btn_sz)
 	th.set_color("font_color", "Button", ink)
 	th.set_color("font_hover_color", "Button", brd_f)
 	th.set_color("font_pressed_color", "Button", acc_g)
-	th.set_color("font_disabled_color", "Button", Color(muted.r, muted.g, muted.b, 0.45))
-	th.set_stylebox("normal", "Button", _make_box(Tokens.color(mode, "bg_button", 0.92), brd_m, 1, 5, 8, 5, 1))
-	th.set_stylebox("hover", "Button", _make_box(Tokens.color(mode, "bg_button_hover", 0.96), brd_f, 1, 5, 8, 5, 1))
-	th.set_stylebox("pressed", "Button", _make_box(Tokens.color(mode, "bg_button_pressed", 0.98), acc_g, 2, 5, 8, 5, 1))
-	th.set_stylebox("disabled", "Button", _make_box(Tokens.color(mode, "bg_button_disabled", 0.65), Color(brd_m.r, brd_m.g, brd_m.b, 0.4), 1, 5, 8, 5, 1))
-	th.set_stylebox("focus", "Button", _make_box(Tokens.color(mode, "bg_button_hover", 0.92), brd_f, 2, 5, 8, 5, 1))
+	th.set_color("font_disabled_color", "Button", Color(muted.r, muted.g, muted.b, 0.55))
+	th.set_stylebox("normal", "Button", _make_box(Tokens.color(mode, "bg_button", 0.96), brd_m, 1, 4, 10, 6, 1))
+	th.set_stylebox("hover", "Button", _make_box(Tokens.color(mode, "bg_button_hover", 0.98), brd_f, 2, 4, 10, 6, 1))
+	th.set_stylebox("pressed", "Button", _make_box(Tokens.color(mode, "bg_button_pressed", 0.99), acc_g, 2, 4, 10, 6, 1))
+	th.set_stylebox("disabled", "Button", _make_box(Tokens.color(mode, "bg_button_disabled", 0.85), Color(hairline.r, hairline.g, hairline.b, 0.85), 1, 4, 10, 6, 1))
+	th.set_stylebox("focus", "Button", _make_box(Tokens.color(mode, "bg_button_hover", 0.96), brd_f, Tokens.FOCUS_OUTLINE_PX, 4, 10, 6, 1))
 
-	# OptionButton (readable dropdowns with unmistakable keyboard focus ring)
+	# OptionButton (readable dropdowns with unmistakable 3 px keyboard focus ring)
 	th.set_font("font", "OptionButton", db)
 	th.set_font_size("font_size", "OptionButton", btn_sz)
 	th.set_color("font_color", "OptionButton", ink)
 	th.set_color("font_hover_color", "OptionButton", brd_f)
 	th.set_color("font_pressed_color", "OptionButton", acc_g)
-	th.set_color("font_disabled_color", "OptionButton", Color(muted.r, muted.g, muted.b, 0.45))
-	th.set_stylebox("normal", "OptionButton", _make_box(Tokens.color(mode, "bg_button", 0.92), brd_m, 1, 5, 8, 5, 1))
-	th.set_stylebox("hover", "OptionButton", _make_box(Tokens.color(mode, "bg_button_hover", 0.96), brd_f, 1, 5, 8, 5, 1))
-	th.set_stylebox("pressed", "OptionButton", _make_box(Tokens.color(mode, "bg_button_pressed", 0.98), acc_g, 2, 5, 8, 5, 1))
-	th.set_stylebox("disabled", "OptionButton", _make_box(Tokens.color(mode, "bg_button_disabled", 0.65), Color(brd_m.r, brd_m.g, brd_m.b, 0.4), 1, 5, 8, 5, 1))
-	th.set_stylebox("focus", "OptionButton", _make_box(Tokens.color(mode, "bg_button_hover", 0.96), brd_f, 2, 5, 8, 5, 1))
+	th.set_color("font_disabled_color", "OptionButton", Color(muted.r, muted.g, muted.b, 0.55))
+	th.set_stylebox("normal", "OptionButton", _make_box(Tokens.color(mode, "bg_button", 0.96), brd_m, 1, 4, 10, 6, 1))
+	th.set_stylebox("hover", "OptionButton", _make_box(Tokens.color(mode, "bg_button_hover", 0.98), brd_f, 2, 4, 10, 6, 1))
+	th.set_stylebox("pressed", "OptionButton", _make_box(Tokens.color(mode, "bg_button_pressed", 0.99), acc_g, 2, 4, 10, 6, 1))
+	th.set_stylebox("disabled", "OptionButton", _make_box(Tokens.color(mode, "bg_button_disabled", 0.85), Color(hairline.r, hairline.g, hairline.b, 0.85), 1, 4, 10, 6, 1))
+	th.set_stylebox("focus", "OptionButton", _make_box(Tokens.color(mode, "bg_button_hover", 0.98), brd_f, Tokens.FOCUS_OUTLINE_PX, 4, 10, 6, 1))
 
 	# Label
 	th.set_font("font", "Label", df)
