@@ -26,8 +26,13 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Run UAT-03 Lore & Copy Linter
+      - name: Run UAT-03 / A10.6 Lore & Copy Linter
         run: python3 -m tools.lint_lore_copy
+
+      - name: Run ShipOS-STE-300 Vocabulary & Surface Inventory Gates
+        run: |
+          python3 -m tools.ste300_check
+          python3 -m tools.audit_a10_inventory --verify
 
       - name: Run strict 50-scenario audit
         run: python3 -m tools.audit_scenarios --strict
@@ -97,4 +102,12 @@ jobs:
             tests.test_pu50_godot_story_and_combat_parity \
             tests.test_cb02_combat_fire_solution \
             tests.test_cs09_plain_english_creator \
+            tests.test_a10_inventory_audit \
+            tests.test_a10_ste300_vocabulary \
+            tests.test_a10_design_system \
+            tests.test_a10_web_ste300_retrofit \
+            tests.test_a10_web_stations_and_shipos \
+            tests.test_a10_godot_android_parity \
+            tests.test_a10_tutorial_copy_parity \
+            tests.test_a10_release_gates \
             -v

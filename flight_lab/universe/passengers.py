@@ -608,7 +608,7 @@ class PassengerServiceDirector:
             },
             {
                 "service_code": "TYCHO-YARD-SHIFT",
-                "title": "Tycho-Hygiea Slipway Specialist Transfer",
+                "title": "Wick-Hygiea Slipway Specialist Transfer",
                 "kind": "WORKER_ROTATION",
                 "origin": "hygiea_shipyard",
                 "dest": "ceres_low_depot",

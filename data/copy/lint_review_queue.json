@@ -1,0 +1,61 @@
+{
+  "schema_version": "1.0.0",
+  "standard": "ShipOS-STE-300 v1.0.0",
+  "description": "Context-aware copy lint review queue recording audited wire/save IDs, domain technical terms, and intentional character voice entries so automated checks never confuse immutable protocol identifiers or dialogue with operational copy defects.",
+  "entries": [
+    {
+      "id": "rq_001",
+      "file": "web_cockpit/universe.html",
+      "term": "epstein_torch",
+      "disposition": "immutable_wire_id",
+      "reason": "Persistent SQLite drive profile ID and REST/WS wire key; display copy renders 'Longburn drive'.",
+      "reviewer": "A10 Programme",
+      "reviewed_on": "2027-01-02"
+    },
+    {
+      "id": "rq_002",
+      "file": "web_cockpit/universe.html",
+      "term": "tycho_station",
+      "disposition": "immutable_wire_id",
+      "reason": "Persistent station/faction ID ('tycho_station', 'tycho_union') kept immutable for save compatibility; display copy renders 'Wick Yard' / 'Belt Yard Union'.",
+      "reviewer": "A10 Programme",
+      "reviewed_on": "2027-01-02"
+    },
+    {
+      "id": "rq_003",
+      "file": "web_cockpit/js/pages/engineering.js",
+      "term": "inject_juice",
+      "disposition": "immutable_wire_action",
+      "reason": "Authoritative wire command and ShipOS backup verb ('juice'); button label renders 'Use acceleration aid'.",
+      "reviewer": "A10 Programme",
+      "reviewed_on": "2027-01-02"
+    },
+    {
+      "id": "rq_004",
+      "file": "web_cockpit/creator.html",
+      "term": "mcrn_amber_glass",
+      "disposition": "immutable_preset_id",
+      "reason": "CS-08 saved theme preset identifier; preset button label renders 'Preset: Amber tactical'.",
+      "reviewer": "A10 Programme",
+      "reviewed_on": "2027-01-02"
+    },
+    {
+      "id": "rq_005",
+      "file": "web_cockpit/universe.html",
+      "term": "MOONS: ALL (+EST.)",
+      "disposition": "approved_exception_ex01",
+      "reason": "Pinned by UAT-03 test_uat03_lore_copy_lint and explicitly clarifies estimated moon telemetry.",
+      "reviewer": "A10 Programme",
+      "reviewed_on": "2027-01-02"
+    },
+    {
+      "id": "rq_006",
+      "file": "cockpit/menu/main_menu.gd",
+      "term": "campaign_m02",
+      "disposition": "pinned_legacy_campaign_test",
+      "reason": "Legacy Sprint 76 test_s76_menu_settings_drydock asserts campaign_m02 raw_label; queued for coordinated campaign refresh post-A10.",
+      "reviewer": "A10 Programme",
+      "reviewed_on": "2027-01-02"
+    }
+  ]
+}

@@ -78,7 +78,7 @@ DRYDOCK_FACTIONS: tuple[str, ...] = ("ceres_combine", "coalition_navy", "tycho_u
 DRYDOCK_FACTION_NAMES: dict[str, str] = {
     "ceres_combine": "Ceres Combine",
     "coalition_navy": "Coalition Navy",
-    "tycho_union": "Tycho Union",
+    "tycho_union": "Belt Yard Union",
 }
 # (base_cost_minor, parts_kg, repair_units, min_standing)
 DRYDOCK_LOADOUT_PRICING: dict[str, tuple[int, float, float, int]] = {
@@ -534,7 +534,7 @@ STATION_PROJECTS = (
     ),
     StationProject(
         project_id="tycho_lantern_cradle",
-        title="Tycho Lantern Handling Cradle",
+        title="Wick Yard Lantern Handling Cradle",
         source_station_id="ceres_low_depot",
         source_body_id="ceres",
         station_id="hygiea_shipyard",
@@ -553,7 +553,7 @@ STATION_PROJECTS = (
     ),
     StationProject(
         project_id="tycho_lantern_calibration",
-        title="Tycho Lantern Pump Calibration",
+        title="Wick Yard Lantern Pump Calibration",
         source_station_id="hygiea_shipyard",
         source_body_id="hygiea",
         station_id="hygiea_shipyard",
@@ -1043,7 +1043,7 @@ class PhysicalTradeEngine:
             ),
             (
                 "ctr_tycho_ceres_spares_01",
-                "Tycho-Hygiea → Ceres Precision Spares Express",
+                "Wick-Hygiea → Ceres Precision Spares Express",
                 "hygiea_shipyard", "ceres_low_depot", "machine_parts_kg", 180.0, 880_000, 30.0 * 86_400.0,
             ),
             (
@@ -1058,7 +1058,7 @@ class PhysicalTradeEngine:
             ),
             (
                 "ctr_belt_hygiea_bulk_ore_01",
-                "Tycho-Hygiea → Ceres Heavy Refined Ore Bulk Haul",
+                "Wick-Hygiea → Ceres Heavy Refined Ore Bulk Haul",
                 "hygiea_shipyard", "ceres_low_depot", "refined_ore_kg", 2_200.0, 1_450_000, 35.0 * 86_400.0,
             ),
         )
@@ -1636,7 +1636,7 @@ class PhysicalTradeEngine:
                     summary = f"Commissioning {comm_pct:.0f}% ({rem_h:.1f} h remaining). {note}"
             elif pstate.get("status") == "AWAITING_RELEASE":
                 status = "AWAITING_RELEASE"
-                summary = "Replacement kit installed. The Tycho Union is waiting for the release agreement."
+                summary = "Replacement kit installed. The Belt Yard Union is waiting for the release agreement."
             else:
                 stalled, _ = self.station_has_survival_deficit(sid)
                 status = "DEFERRED" if stalled else "SUPPLYING"

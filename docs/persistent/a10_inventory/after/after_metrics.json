@@ -1,0 +1,119 @@
+{
+  "label": "after",
+  "seed": 2026,
+  "ship": "hesper_01",
+  "captures": {
+    "desktop_1440_bridge": {
+      "viewport": {
+        "w": 1440,
+        "h": 900
+      },
+      "body_font_px": 16,
+      "body_font_family": "\"IBM Plex Sans\", system-ui, -apple-system, sans-serif",
+      "visible_button_count": 104,
+      "buttons_below_48px": 0,
+      "buttons_below_44px": 0,
+      "min_button_height_px": 48,
+      "min_button_font_px": 14,
+      "all_caps_button_count": 37,
+      "all_caps_sample": [
+        "ACCEPT",
+        "LOAD",
+        "DELIVER",
+        "SET ROUTE",
+        "CANCEL",
+        "LOCK TARGET",
+        "FLY TO",
+        "LOCK TARGET",
+        "FLY TO",
+        "LOCK TARGET",
+        "FLY TO",
+        "DRIVE INSTALLED",
+        "BUY BELTER-CLASS THIRD-CLASS SHIFT & COLONY LINER",
+        "BUY BELT SALVAGE TUG",
+        "BUY HORIZON-CLASS DEEP-SOL LONG-RANGE SCOUT"
+      ],
+      "raw_id_hits_in_first_2000_chars": [],
+      "horizontal_overflow_px": 0,
+      "top_bar_preview": "Sol \u00b7 Ceres\nRunning\nT+0m 0s \u00b7 1x\nLive\nHesper 01 \u00b7 Docked\nCaptain (Helm/Nav) \u00b7 Crew\nSimple\nAdvanced\nPin feedback\nSettings",
+      "mission_card_preview": "",
+      "file": "after_desktop_1440_bridge.png",
+      "bytes": 99622
+    },
+    "desktop_1280_route": {
+      "viewport": {
+        "w": 1280,
+        "h": 720
+      },
+      "body_font_px": 16,
+      "body_font_family": "\"IBM Plex Sans\", system-ui, -apple-system, sans-serif",
+      "visible_button_count": 108,
+      "buttons_below_48px": 0,
+      "buttons_below_44px": 0,
+      "min_button_height_px": 48,
+      "min_button_font_px": 14,
+      "all_caps_button_count": 37,
+      "all_caps_sample": [
+        "ACCEPT",
+        "LOAD",
+        "DELIVER",
+        "SET ROUTE",
+        "CANCEL",
+        "LOCK TARGET",
+        "FLY TO",
+        "LOCK TARGET",
+        "FLY TO",
+        "LOCK TARGET",
+        "FLY TO",
+        "DRIVE INSTALLED",
+        "BUY BELTER-CLASS THIRD-CLASS SHIFT & COLONY LINER",
+        "BUY BELT SALVAGE TUG",
+        "BUY HORIZON-CLASS DEEP-SOL LONG-RANGE SCOUT"
+      ],
+      "raw_id_hits_in_first_2000_chars": [],
+      "horizontal_overflow_px": 0,
+      "top_bar_preview": "Sol \u00b7 Ceres\nRunning\nT+0m 0s \u00b7 1x\nLive\nHesper 01 \u00b7 Docked\nCaptain (Helm/Nav) \u00b7 Crew\nSimple\nAdvanced\nPin feedback\nSettings",
+      "mission_card_preview": "",
+      "file": "after_desktop_1280_route.png",
+      "bytes": 72974
+    },
+    "phone_390_portrait": {
+      "viewport": {
+        "w": 390,
+        "h": 844
+      },
+      "body_font_px": 16,
+      "body_font_family": "\"IBM Plex Sans\", system-ui, -apple-system, sans-serif",
+      "visible_button_count": 108,
+      "buttons_below_48px": 0,
+      "buttons_below_44px": 0,
+      "min_button_height_px": 48,
+      "min_button_font_px": 14,
+      "all_caps_button_count": 37,
+      "all_caps_sample": [
+        "ACCEPT",
+        "LOAD",
+        "DELIVER",
+        "SET ROUTE",
+        "CANCEL",
+        "LOCK TARGET",
+        "FLY TO",
+        "LOCK TARGET",
+        "FLY TO",
+        "LOCK TARGET",
+        "FLY TO",
+        "DRIVE INSTALLED",
+        "BUY BELTER-CLASS THIRD-CLASS SHIFT & COLONY LINER",
+        "BUY BELT SALVAGE TUG",
+        "BUY HORIZON-CLASS DEEP-SOL LONG-RANGE SCOUT"
+      ],
+      "raw_id_hits_in_first_2000_chars": [],
+      "horizontal_overflow_px": 0,
+      "top_bar_preview": "Sol \u00b7 Ceres\nRunning\nT+0m 0s \u00b7 1x\nLive\nHesper 01 \u00b7 Docked\nCaptain (Helm/Nav) \u00b7 Crew\nSimple\nAdvanced\nPin feedback\nSettings",
+      "mission_card_preview": "",
+      "file": "after_phone_390_portrait.png",
+      "bytes": 38143
+    }
+  },
+  "console_errors": []
+}
