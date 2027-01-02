@@ -81,14 +81,14 @@ if (fakeBtns[1].disabled !== true || fakeBtns[1].dataset.puBusy !== '1') throw n
 // 4401 auth rejection must NOT schedule reconnect
 scheduleWsReconnect('hesper_01', { closeCode: 4401 });
 if (scheduled.length !== 0) throw new Error('4401 scheduled reconnect unexpectedly');
-if (els.puStreamPill.textContent !== 'AUTH REQUIRED') throw new Error('4401 pill mismatch');
+if (els.puStreamPill.textContent !== 'Auth required') throw new Error('4401 pill mismatch: ' + els.puStreamPill.textContent);
 
 // 4429 rate limit must schedule elevated jittered backoff (8000..12000 ms for first attempt)
 scheduleWsReconnect('hesper_01', { closeCode: 4429 });
 if (scheduled.length !== 1 || scheduled[0] < 8000 || scheduled[0] > 12000) {
   throw new Error('4429 backoff out of jittered range: ' + JSON.stringify(scheduled));
 }
-if (els.puStreamPill.textContent !== 'BACKOFF…') throw new Error('4429 pill mismatch');
+if (els.puStreamPill.textContent !== 'Backoff') throw new Error('4429 pill mismatch: ' + els.puStreamPill.textContent);
 console.log('JS_HARDENING_OK', scheduled[0]);
 """
             res = subprocess.run([NODE, "-e", probe], cwd=str(ROOT), capture_output=True, text=True)

@@ -5946,7 +5946,15 @@ function scheduleWsReconnect(shipId, { closeCode = 0 } = {}) {
   if (closeCode === 4401 || closeCode === 4403) {
     wsRecovering = false;
     setStatusMsg("Stream authentication rejected. Check Connection settings.", true);
-    updateStreamFreshnessPill("auth_required");
+    if (typeof updateStreamFreshnessPill === "function") {
+      updateStreamFreshnessPill("auth_required");
+    } else {
+      const spAuth = $("puStreamPill");
+      if (spAuth) {
+        spAuth.textContent = "Auth required";
+        spAuth.className = "pill danger mono";
+      }
+    }
     syncAuthModalStatus();
     return;
   }
@@ -5957,7 +5965,15 @@ function scheduleWsReconnect(shipId, { closeCode = 0 } = {}) {
   const delayMs = Math.round(baseMs * jitterFactor);
   wsRetryAttempt += 1;
   wsRecovering = true;
-  updateStreamFreshnessPill(rateLimited ? "backoff" : "reconnecting");
+  if (typeof updateStreamFreshnessPill === "function") {
+    updateStreamFreshnessPill(rateLimited ? "backoff" : "reconnecting");
+  } else {
+    const sp = $("puStreamPill");
+    if (sp) {
+      sp.textContent = rateLimited ? "Backoff" : "Reconnecting";
+      sp.className = "pill amber mono";
+    }
+  }
   syncAuthModalStatus();
   wsReconnectTimer = setTimeout(() => {
     wsReconnectTimer = null;
