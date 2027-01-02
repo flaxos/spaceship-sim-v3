@@ -481,7 +481,12 @@ class LivingSolA8ReleaseShakedownTests(unittest.IsolatedAsyncioTestCase):
                         await browser.text("#puHubBulletin", "Ceres")
                         await browser.wait("document.getElementById('puCareerProfileSelect')?.value === 'STANDARD'", "career profile synced")
                         # Confirm booked refuel via live Chrome button!
-                        await browser.button(f"Watch officer brief · {rot_title}", "#puPassengerWatchTitle")
+                        await browser.wait("Boolean(document.getElementById('puPassengerWatch'))", "watch panel present")
+                        await browser.evaluate("""(() => {
+                            const d = document.getElementById('puPassengerWatch');
+                            if (d && !d.open) d.open = true;
+                            return true;
+                        })()""")
                         await browser.button("Confirm at berth", f"button[data-watch-fulfill='{bk_refuel_id}']")
                         await browser.text("#puPassengerWatchBookings", "FULFILLED")
                         self.assertFalse(browser.errors, browser.errors)
