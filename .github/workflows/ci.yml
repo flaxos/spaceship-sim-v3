@@ -59,6 +59,7 @@ jobs:
             tests.test_g02_unified_remote_stations \
             tests.test_g03_android_companion \
             tests.test_a6m_touch_flight \
+            tests.test_a6m_m2_civilian_parity \
             tests.test_flight \
             tests.test_inertia \
             tests.test_systems \

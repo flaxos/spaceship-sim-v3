@@ -69,6 +69,8 @@ signal career_opener_action_requested(action: String)
 signal payoff_ack_requested(card_id: String)
 signal uat_feedback_requested()
 signal uat_checklist_requested()
+signal hail_reply_requested(hail_id: String, choice_id: String)
+signal black_box_decode_requested(box_id: String)
 
 var palette_mode := "DEFAULT"
 var ui_font_scale := 1.0
@@ -159,6 +161,7 @@ var _crew_inspect_btn: Button
 var _crew_prov_btn: Button
 var _crew_overhaul_btn: Button
 var _crew_order_act_btn: Button
+var _crew_order_cancel_btn: Button
 var _crew_roster_row: HFlowContainer
 var _crew_member_opt: OptionButton
 var _crew_member_act_btn: Button
@@ -168,10 +171,13 @@ var _active_maint_order_id := ""
 var _active_maint_order_status := ""
 var _company_ops_row: HFlowContainer
 var _co_name_edit: LineEdit
+var _co_cap_edit: LineEdit
 var _co_found_btn: Button
 var _co_assign_btn: Button
+var _co_route_src_opt: OptionButton
 var _co_route_dst_opt: OptionButton
 var _co_route_comm_opt: OptionButton
+var _co_route_kg_edit: LineEdit
 var _co_route_start_btn: Button
 var _co_route_toggle_btn: Button
 var _active_company_id := ""
@@ -233,9 +239,13 @@ var _fleet_ops_primary_btn: Button
 var _fleet_ops_nav_btn: Button
 var _refuel_he3_btn: Button
 var _tender_refuel_btn: Button
+var _tender_offload_btn: Button
+var _rad_decon_btn: Button
 var _fleet_ops_items: Array[Dictionary] = []
 var _fleet_ops_sig := ""
 var _charter_mode_opt: OptionButton
+var _charter_dest_opt: OptionButton
+var _charter_comm_opt: OptionButton
 var _charter_start_btn: Button
 var _charter_stop_btn: Button
 var _has_active_charter := false
@@ -245,9 +255,29 @@ var _ambient_cadence_opt: OptionButton
 var _ambient_enabled := true
 var _ambient_events_trigger_btn: Button
 var _sector_crisis_lbl: Label
+var _crisis_kind_opt: OptionButton
 var _rescue_fly_btn: Button
 var _rescue_target_id := ""
 var _sector_crisis_trigger_btn: Button
+var _comms_deck_box: PanelContainer
+var _comms_deck_title_lbl: Label
+var _comms_deck_hail_lbl: Label
+var _comms_choice_row: HFlowContainer
+var _comms_choice_btns: Array[Button] = []
+var _comms_active_hail_id := ""
+var _comms_active_choice_ids: Array[String] = []
+var _comms_decode_btn: Button
+var _comms_decode_box_id := ""
+var _comms_history_lbl: Label
+var _mobile_absence_lbl: Label
+var _mobile_journey_row: HFlowContainer
+var _mobile_journey_lbl: Label
+var _mobile_journey_btn: Button
+var _mobile_journey_action_kind := ""
+var _mobile_journey_action_id := ""
+var _max_temp_btn: Button
+var _max_temp_choices: Array[float] = [650.0, 750.0, 850.0, 950.0, 1050.0]
+var _spot_qty_edit: LineEdit
 var _sol_arbitrage_lbl: Label
 var _dock_lbl: Label
 var _clock_lbl: Label
@@ -2313,6 +2343,8 @@ func _ready() -> void:
 	_crew_sub_opt.set_item_metadata(2, "rcs")
 	_crew_sub_opt.add_item("Life Support", 3)
 	_crew_sub_opt.set_item_metadata(3, "life_support")
+	_crew_sub_opt.add_item("Hull Overhaul", 4)
+	_crew_sub_opt.set_item_metadata(4, "hull_overhaul")
 	_crew_sub_opt.select(0)
 	cm_row.add_child(_crew_sub_opt)
 	_crew_overhaul_btn = Button.new()
@@ -2334,6 +2366,17 @@ func _ready() -> void:
 		crew_ops_action_requested.emit({"action": act_m, "order_id": _active_maint_order_id})
 	)
 	cm_row.add_child(_crew_order_act_btn)
+	_crew_order_cancel_btn = Button.new()
+	_crew_order_cancel_btn.name = "CrewOrderCancelPausedBtn"
+	_crew_order_cancel_btn.text = "CANCEL PAUSED"
+	_crew_order_cancel_btn.visible = false
+	_crew_order_cancel_btn.add_theme_color_override("font_color", Color("ff8066"))
+	_crew_order_cancel_btn.pressed.connect(func() -> void:
+		if _active_maint_order_id.is_empty():
+			return
+		crew_ops_action_requested.emit({"action": "cancel_maintenance", "order_id": _active_maint_order_id})
+	)
+	cm_row.add_child(_crew_order_cancel_btn)
 	_market_group.add_child(cm_row)
 
 	_crew_roster_row = HFlowContainer.new()
@@ -2678,6 +2721,16 @@ func _ready() -> void:
 	_co_name_edit.placeholder_text = "Ceres Belt Lines"
 	_co_name_edit.custom_minimum_size = Vector2(170, 32)
 	_company_ops_row.add_child(_co_name_edit)
+	_co_cap_edit = LineEdit.new()
+	_co_cap_edit.name = "PuCompanyCapitalInput"
+	_co_cap_edit.text = "2500"
+	_co_cap_edit.placeholder_text = "Capital Cr"
+	_co_cap_edit.custom_minimum_size = Vector2(92, 32)
+	_co_cap_edit.text_changed.connect(func(_t: String) -> void:
+		if _co_found_btn != null:
+			_co_found_btn.text = "FOUND COMPANY (%.0f Cr)" % _selected_company_capital_cr()
+	)
+	_company_ops_row.add_child(_co_cap_edit)
 	_co_found_btn = Button.new()
 	_co_found_btn.name = "PuCompanyFoundBtn"
 	_co_found_btn.text = "FOUND COMPANY (2500 Cr)"
@@ -2688,7 +2741,7 @@ func _ready() -> void:
 			nm = "Ceres Belt Lines"
 		var cur_sid := str(_state.get("ship_id", ""))
 		var s_arr: Array = [cur_sid] if not cur_sid.is_empty() else []
-		company_action_requested.emit({"action": "create", "name": nm, "initial_capital_cr": 2500.0, "ship_ids": s_arr})
+		company_action_requested.emit({"action": "create", "name": nm, "initial_capital_cr": _selected_company_capital_cr(), "ship_ids": s_arr})
 	)
 	_company_ops_row.add_child(_co_found_btn)
 	_co_assign_btn = Button.new()
@@ -2701,6 +2754,20 @@ func _ready() -> void:
 			company_action_requested.emit({"company_id": _active_company_id, "action": "assign_ship", "ship_id": cur_sid})
 	)
 	_company_ops_row.add_child(_co_assign_btn)
+	_co_route_src_opt = OptionButton.new()
+	_co_route_src_opt.name = "PuCompanyRouteSrcSelect"
+	_co_route_src_opt.add_item("From: Docked / Auto", 0)
+	_co_route_src_opt.set_item_metadata(0, "")
+	_co_route_src_opt.add_item("From: Ceres Low Depot", 1)
+	_co_route_src_opt.set_item_metadata(1, "ceres_low_depot")
+	_co_route_src_opt.add_item("From: Ceres High Depot", 2)
+	_co_route_src_opt.set_item_metadata(2, "ceres_high_depot")
+	_co_route_src_opt.add_item("From: Tycho Station", 3)
+	_co_route_src_opt.set_item_metadata(3, "tycho_station")
+	_co_route_src_opt.add_item("From: Hygiea Shipyard", 4)
+	_co_route_src_opt.set_item_metadata(4, "hygiea_shipyard")
+	_co_route_src_opt.visible = false
+	_company_ops_row.add_child(_co_route_src_opt)
 	_co_route_dst_opt = OptionButton.new()
 	_co_route_dst_opt.name = "PuCompanyRouteDestSelect"
 	_co_route_dst_opt.add_item("To: Ceres High Depot", 0)
@@ -2725,6 +2792,13 @@ func _ready() -> void:
 	_co_route_comm_opt.set_item_metadata(3, "machine_parts_kg")
 	_co_route_comm_opt.visible = false
 	_company_ops_row.add_child(_co_route_comm_opt)
+	_co_route_kg_edit = LineEdit.new()
+	_co_route_kg_edit.name = "PuCompanyRouteKgInput"
+	_co_route_kg_edit.text = "150"
+	_co_route_kg_edit.placeholder_text = "kg"
+	_co_route_kg_edit.custom_minimum_size = Vector2(74, 32)
+	_co_route_kg_edit.visible = false
+	_company_ops_row.add_child(_co_route_kg_edit)
 	_co_route_start_btn = Button.new()
 	_co_route_start_btn.name = "PuCompanyRouteStartBtn"
 	_co_route_start_btn.text = "START ROUTE"
@@ -2735,8 +2809,11 @@ func _ready() -> void:
 			return
 		var dst_i := _co_route_dst_opt.selected if _co_route_dst_opt != null else 0
 		var dst_s := str(_co_route_dst_opt.get_item_metadata(dst_i)) if dst_i >= 0 else "ceres_high_depot"
+		var src_pick := ""
+		if _co_route_src_opt != null and _co_route_src_opt.selected >= 0:
+			src_pick = str(_co_route_src_opt.get_item_metadata(_co_route_src_opt.selected))
 		var dock_s := str(_state.get("docked_station_id", ""))
-		var src_s := dock_s if (not dock_s.is_empty() and dock_s != dst_s) else ("ceres_low_depot" if dst_s != "ceres_low_depot" else "ceres_high_depot")
+		var src_s := src_pick if (not src_pick.is_empty() and src_pick != dst_s) else (dock_s if (not dock_s.is_empty() and dock_s != dst_s) else ("ceres_low_depot" if dst_s != "ceres_low_depot" else "ceres_high_depot"))
 		var c_i := _co_route_comm_opt.selected if _co_route_comm_opt != null else 0
 		var c_id := str(_co_route_comm_opt.get_item_metadata(c_i)) if c_i >= 0 else "water_ice_kg"
 		var cos_arr: Array = Array(_state.get("companies", []))
@@ -2745,13 +2822,15 @@ func _ready() -> void:
 			sids = Array((cos_arr[0] as Dictionary).get("ship_ids", []))
 		if sids.is_empty() and not str(_state.get("ship_id", "")).is_empty():
 			sids = [str(_state.get("ship_id", ""))]
+		var kg_raw := _co_route_kg_edit.text.strip_edges() if _co_route_kg_edit != null else "150"
+		var route_kg := clampf(float(kg_raw) if (kg_raw.is_valid_float() or kg_raw.is_valid_int()) else 150.0, 20.0, 20000.0)
 		company_action_requested.emit({
 			"company_id": _active_company_id,
 			"action": "create_route",
 			"source_station_id": src_s,
 			"dest_station_id": dst_s,
 			"commodity_id": c_id,
-			"amount_kg": 150.0,
+			"amount_kg": route_kg,
 			"target_runs": 4,
 			"ship_ids": sids,
 		})
@@ -2923,18 +3002,61 @@ func _ready() -> void:
 	_story_arc_cards_grid.add_theme_constant_override("separation", 6)
 	_story_arcs_box.add_child(_story_arc_cards_grid)
 
-	var ch_row := HBoxContainer.new()
-	ch_row.add_theme_constant_override("separation", 6)
+	var ch_row := HFlowContainer.new()
+	ch_row.name = "PuCharterRow"
+	ch_row.add_theme_constant_override("h_separation", 6)
+	ch_row.add_theme_constant_override("v_separation", 4)
 	_market_group.add_child(ch_row)
 
 	_charter_mode_opt = OptionButton.new()
 	_charter_mode_opt.name = "CharterModeSelect"
-	_charter_mode_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_charter_mode_opt.custom_minimum_size = Vector2(210, 32)
 	_charter_mode_opt.clip_text = true
 	_charter_mode_opt.add_item("HANGAR SHUTTLE (Auto-Haul Locker)")
 	_charter_mode_opt.add_item("SPOT TRADE (Auto-Buy/Sell Route)")
 	_charter_mode_opt.add_item("BELT MINING (Auto-Mine -> Hangar)")
 	ch_row.add_child(_charter_mode_opt)
+
+	_charter_dest_opt = OptionButton.new()
+	_charter_dest_opt.name = "CharterDestSelect"
+	_charter_dest_opt.custom_minimum_size = Vector2(160, 32)
+	_charter_dest_opt.clip_text = true
+	_charter_dest_opt.add_item("Dest: Orbital Selection", 0)
+	_charter_dest_opt.set_item_metadata(0, "")
+	for st_pair in [
+		["Ceres High Depot", "ceres_high_depot"],
+		["Ceres Low Depot", "ceres_low_depot"],
+		["Tycho Station", "tycho_station"],
+		["Hygiea Shipyard", "hygiea_shipyard"],
+		["Titan Orbital", "titan_orbital"],
+		["Enceladus Plume", "enceladus_plume"],
+		["Ganymede Station", "ganymede_station"],
+	]:
+		var idx_cd := _charter_dest_opt.item_count
+		_charter_dest_opt.add_item(str(st_pair[0]), idx_cd)
+		_charter_dest_opt.set_item_metadata(idx_cd, str(st_pair[1]))
+	ch_row.add_child(_charter_dest_opt)
+
+	_charter_comm_opt = OptionButton.new()
+	_charter_comm_opt.name = "CharterCommSelect"
+	_charter_comm_opt.custom_minimum_size = Vector2(140, 32)
+	_charter_comm_opt.clip_text = true
+	for cm_pair in [
+		["Water Ice", "water_ice_kg"],
+		["Refined Ore", "refined_ore_kg"],
+		["Volatiles", "volatiles_kg"],
+		["Propellant", "main_fuel_kg"],
+		["RCS Fuel", "rcs_fuel_kg"],
+		["Oxygen", "o2_kg"],
+		["Potable Water", "potable_water_kg"],
+		["Repair Units", "repair_units"],
+		["Drive Spares", "machine_parts_kg"],
+		["Filtration Spares", "filtration_spares_kg"],
+	]:
+		var idx_cc := _charter_comm_opt.item_count
+		_charter_comm_opt.add_item(str(cm_pair[0]), idx_cc)
+		_charter_comm_opt.set_item_metadata(idx_cc, str(cm_pair[1]))
+	ch_row.add_child(_charter_comm_opt)
 
 	var charter_kg := SpinBox.new()
 	charter_kg.name = "CharterAmountKg"
@@ -2962,10 +3084,13 @@ func _ready() -> void:
 			m_str = "SPOT_TRADE"
 		elif _charter_mode_opt.selected == 2:
 			m_str = "BELT_MINING"
-		var hcids := ["water_ice_kg", "refined_ore_kg", "volatiles_kg", "main_fuel_kg", "rcs_fuel_kg", "o2_kg", "potable_water_kg", "repair_units", "machine_parts_kg", "filtration_spares_kg"]
-		var hi: int = _hangar_comm_opt.selected if _hangar_comm_opt != null else 0
-		var cid_use: String = str(hcids[hi]) if (hi >= 0 and hi < hcids.size()) else "water_ice_kg"
-		var dst_use := _dest_station_id if not _dest_station_id.is_empty() else "ceres_high_depot"
+		var cid_use := "water_ice_kg"
+		if _charter_comm_opt != null and _charter_comm_opt.selected >= 0:
+			cid_use = str(_charter_comm_opt.get_item_metadata(_charter_comm_opt.selected))
+		var dst_pick := ""
+		if _charter_dest_opt != null and _charter_dest_opt.selected >= 0:
+			dst_pick = str(_charter_dest_opt.get_item_metadata(_charter_dest_opt.selected))
+		var dst_use := dst_pick if not dst_pick.is_empty() else (_dest_station_id if not _dest_station_id.is_empty() else "ceres_high_depot")
 		var request := {
 			"action": "start",
 			"mode": m_str,
@@ -2988,6 +3113,74 @@ func _ready() -> void:
 		charter_action_requested.emit({"action": "cancel"})
 	)
 	ch_row.add_child(_charter_stop_btn)
+
+	_comms_deck_box = PanelContainer.new()
+	_comms_deck_box.name = "PuCommsDeckBox"
+	var cd_sb := StyleBoxFlat.new()
+	cd_sb.bg_color = Color(0.025, 0.06, 0.11, 0.95)
+	cd_sb.border_color = Color(0.45, 0.85, 0.88, 0.72)
+	cd_sb.set_border_width_all(1)
+	cd_sb.border_width_left = 4
+	cd_sb.set_content_margin_all(8)
+	_comms_deck_box.add_theme_stylebox_override("panel", cd_sb)
+	_market_group.add_child(_comms_deck_box)
+
+	var cd_v := VBoxContainer.new()
+	cd_v.add_theme_constant_override("separation", 5)
+	_comms_deck_box.add_child(cd_v)
+
+	_comms_deck_title_lbl = Label.new()
+	_comms_deck_title_lbl.name = "PuCommsDeckTitle"
+	_comms_deck_title_lbl.text = "COMMS & ENCOUNTERS · Guard channel open"
+	_comms_deck_title_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_comms_deck_title_lbl.add_theme_font_override("font", ExpanseTheme.mono_bold())
+	_comms_deck_title_lbl.add_theme_color_override("font_color", Color("8de4dd"))
+	cd_v.add_child(_comms_deck_title_lbl)
+
+	_comms_deck_hail_lbl = Label.new()
+	_comms_deck_hail_lbl.name = "PuCommsDeckHailLabel"
+	_comms_deck_hail_lbl.text = "No active hail or encounter pending."
+	_comms_deck_hail_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_comms_deck_hail_lbl.add_theme_color_override("font_color", Color("eef4ff"))
+	cd_v.add_child(_comms_deck_hail_lbl)
+
+	_comms_choice_row = HFlowContainer.new()
+	_comms_choice_row.name = "PuCommsChoicesRow"
+	_comms_choice_row.add_theme_constant_override("h_separation", 6)
+	_comms_choice_row.add_theme_constant_override("v_separation", 6)
+	cd_v.add_child(_comms_choice_row)
+	_comms_choice_btns.clear()
+	for ci in range(6):
+		var c_idx := ci
+		var cb := Button.new()
+		cb.name = "PuHailChoiceBtn_%d" % ci
+		cb.visible = false
+		cb.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		cb.add_theme_color_override("font_color", Color("62f5a8"))
+		cb.pressed.connect(func() -> void:
+			if not _comms_active_hail_id.is_empty() and c_idx >= 0 and c_idx < _comms_active_choice_ids.size():
+				hail_reply_requested.emit(_comms_active_hail_id, _comms_active_choice_ids[c_idx])
+		)
+		_comms_choice_row.add_child(cb)
+		_comms_choice_btns.push_back(cb)
+
+	_comms_decode_btn = Button.new()
+	_comms_decode_btn.name = "PuBlackBoxDecodeBtn"
+	_comms_decode_btn.text = "DECODE BLACK BOX"
+	_comms_decode_btn.visible = false
+	_comms_decode_btn.add_theme_color_override("font_color", Color("ffd166"))
+	_comms_decode_btn.pressed.connect(func() -> void:
+		if not _comms_decode_box_id.is_empty():
+			black_box_decode_requested.emit(_comms_decode_box_id)
+	)
+	cd_v.add_child(_comms_decode_btn)
+
+	_comms_history_lbl = Label.new()
+	_comms_history_lbl.name = "PuCommsHistoryLabel"
+	_comms_history_lbl.text = "Recent log: channel quiet."
+	_comms_history_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_comms_history_lbl.add_theme_color_override("font_color", Color("9ab6d1"))
+	cd_v.add_child(_comms_history_lbl)
 
 	var ev_box := VBoxContainer.new()
 	ev_box.add_theme_constant_override("separation", 4)
@@ -3016,9 +3209,11 @@ func _ready() -> void:
 
 	_ambient_cadence_opt = OptionButton.new()
 	_ambient_cadence_opt.name = "AmbientCadenceSelect"
-	_ambient_cadence_opt.add_item("Cadence: 6h", 21600)
-	_ambient_cadence_opt.add_item("Cadence: 12h", 43200)
-	_ambient_cadence_opt.add_item("Cadence: 24h", 86400)
+	_ambient_cadence_opt.add_item("Cadence: 5m", 300)
+	_ambient_cadence_opt.add_item("Cadence: 15m", 900)
+	_ambient_cadence_opt.add_item("Cadence: 30m", 1800)
+	_ambient_cadence_opt.add_item("Cadence: 60m", 3600)
+	_ambient_cadence_opt.add_item("Cadence: 2h", 7200)
 	_ambient_cadence_opt.select(1)
 	_ambient_cadence_opt.item_selected.connect(func(idx: int) -> void:
 		ambient_events_action_requested.emit({"cadence_s": float(_ambient_cadence_opt.get_item_id(idx))})
@@ -3059,12 +3254,29 @@ func _ready() -> void:
 	)
 	cr_row.add_child(_rescue_fly_btn)
 
+	_crisis_kind_opt = OptionButton.new()
+	_crisis_kind_opt.name = "CrisisKindSelect"
+	for ck_pair in [
+		["Crisis: Auto", ""],
+		["Station Shortage", "STATION_SHORTAGE_CRISIS"],
+		["Belt Mineral Rush", "BELT_MINERAL_RUSH"],
+		["Rescue Expedition", "SOL_RESCUE_EXPEDITION"],
+		["Pirate Blockade", "PIRATE_BLOCKADE"],
+	]:
+		var idx_ck := _crisis_kind_opt.item_count
+		_crisis_kind_opt.add_item(str(ck_pair[0]), idx_ck)
+		_crisis_kind_opt.set_item_metadata(idx_ck, str(ck_pair[1]))
+	cr_row.add_child(_crisis_kind_opt)
+
 	_sector_crisis_trigger_btn = Button.new()
 	_sector_crisis_trigger_btn.name = "TriggerCrisisBtn"
 	_sector_crisis_trigger_btn.text = "LAUNCH EVENT"
 	_sector_crisis_trigger_btn.add_theme_color_override("font_color", Color("ffd166"))
 	_sector_crisis_trigger_btn.pressed.connect(func() -> void:
-		crisis_trigger_requested.emit("")
+		var ck := ""
+		if _crisis_kind_opt != null and _crisis_kind_opt.selected >= 0:
+			ck = str(_crisis_kind_opt.get_item_metadata(_crisis_kind_opt.selected))
+		crisis_trigger_requested.emit(ck)
 	)
 	cr_row.add_child(_sector_crisis_trigger_btn)
 
@@ -3247,6 +3459,25 @@ func _ready() -> void:
 		fleet_ops_action_requested.emit({"action": "tender_service", "service": "refuel_main", "station_id": str(ts_d.get("station_id", "")), "amount_kg": 250.0})
 	)
 	_fleet_ops_row.add_child(_tender_refuel_btn)
+	_tender_offload_btn = Button.new()
+	_tender_offload_btn.name = "PuTenderOffloadBtn"
+	_tender_offload_btn.text = "TENDER OFFLOAD"
+	_tender_offload_btn.disabled = true
+	_tender_offload_btn.pressed.connect(func() -> void:
+		var fo_d: Dictionary = _state.get("fleet_ops", {}) if _state.get("fleet_ops") is Dictionary else {}
+		var ts_d: Dictionary = fo_d.get("tender_ready_station", {}) if fo_d.get("tender_ready_station") is Dictionary else {}
+		fleet_ops_action_requested.emit({"action": "tender_service", "service": "offload_cargo", "station_id": str(ts_d.get("station_id", ""))})
+	)
+	_fleet_ops_row.add_child(_tender_offload_btn)
+	_rad_decon_btn = Button.new()
+	_rad_decon_btn.name = "PuRadDeconBtn"
+	_rad_decon_btn.text = "RAD TREATMENT"
+	_rad_decon_btn.add_theme_color_override("font_color", Color("ffb84d"))
+	_rad_decon_btn.disabled = true
+	_rad_decon_btn.pressed.connect(func() -> void:
+		fleet_ops_action_requested.emit({"action": "decontaminate_crew"})
+	)
+	_fleet_ops_row.add_child(_rad_decon_btn)
 	_market_group.add_child(_fleet_ops_row)
 	_pax_cancel_btn = Button.new()
 	_pax_cancel_btn.name = "PuPassengerCancelBtn"
@@ -3532,17 +3763,31 @@ func _ready() -> void:
 	_comm_opt.item_selected.connect(func(_i: int) -> void: _refresh_trade_controls())
 	mkt_row.add_child(_comm_opt)
 
+	_spot_qty_edit = LineEdit.new()
+	_spot_qty_edit.name = "PuSpotQtyInput"
+	_spot_qty_edit.text = "50"
+	_spot_qty_edit.placeholder_text = "kg"
+	_spot_qty_edit.custom_minimum_size = Vector2(72, 32)
+	_spot_qty_edit.text_changed.connect(func(_t: String) -> void:
+		var kg_s := _selected_spot_qty_kg()
+		if _buy_spot_btn != null:
+			_buy_spot_btn.text = "BUY %.0f kg" % kg_s
+		if _sell_spot_btn != null:
+			_sell_spot_btn.text = "SELL %.0f kg" % kg_s
+	)
+	mkt_row.add_child(_spot_qty_edit)
+
 	_buy_spot_btn = Button.new()
 	_buy_spot_btn.text = "BUY 50 kg"
 	_buy_spot_btn.pressed.connect(func() -> void:
-		trade_action_requested.emit("buy", {"commodity_id": selected_commodity_id(), "amount_kg": 50.0})
+		trade_action_requested.emit("buy", {"commodity_id": selected_commodity_id(), "amount_kg": _selected_spot_qty_kg()})
 	)
 	mkt_row.add_child(_buy_spot_btn)
 
 	_sell_spot_btn = Button.new()
 	_sell_spot_btn.text = "SELL 50 kg"
 	_sell_spot_btn.pressed.connect(func() -> void:
-		trade_action_requested.emit("sell", {"commodity_id": selected_commodity_id(), "amount_kg": 50.0})
+		trade_action_requested.emit("sell", {"commodity_id": selected_commodity_id(), "amount_kg": _selected_spot_qty_kg()})
 	)
 	mkt_row.add_child(_sell_spot_btn)
 
@@ -3595,6 +3840,21 @@ func _ready() -> void:
 		standing_orders_changed.emit({"min_fuel_reserve_kg": next_val})
 	)
 	so_row.add_child(_reserve_btn)
+
+	_max_temp_btn = Button.new()
+	_max_temp_btn.name = "PuStandingMaxTempBtn"
+	_max_temp_btn.text = "MAX TEMP: 850 K"
+	_max_temp_btn.pressed.connect(func() -> void:
+		var cur_so: Dictionary = _state.get("standing_orders", {})
+		var cur_t := float(cur_so.get("max_temp_k", 850.0))
+		var next_t := _max_temp_choices[0]
+		for tv in _max_temp_choices:
+			if tv > cur_t + 1.0:
+				next_t = tv
+				break
+		standing_orders_changed.emit({"max_temp_k": next_t})
+	)
+	so_row.add_child(_max_temp_btn)
 
 	_helm_seat_btn = Button.new()
 	_helm_seat_btn.text = "CLAIM HELM"
@@ -3698,9 +3958,15 @@ func enable_mobile_decks() -> void:
 	_clock_lbl.reparent(time_controls, false)
 
 	# Keep each page ordered around the usual dock-to-dock workflow.
+	_mobile_absence_lbl = Label.new()
+	_mobile_absence_lbl.name = "PuMobileAbsenceLabel"
+	_mobile_absence_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_mobile_absence_lbl.add_theme_color_override("font_color", Color("9ff5c8"))
+	_mobile_absence_lbl.hide()
 	_add_mobile_deck(pages, "VOYAGE", [
 		_pilot_sit_lbl, _pilot_next_lbl, _phase_lbl.get_parent(), _burn_timeline_card,
-		_planner_group, time_controls, _cue_berth_lbl, _cue_deadline_lbl, _cue_burn_lbl,
+		_planner_group, _mobile_absence_lbl, _offline_auto_btn.get_parent(), _comms_lbl, _hail_btn.get_parent(),
+		time_controls, _cue_berth_lbl, _cue_deadline_lbl, _cue_burn_lbl,
 		_detail_toggle_btn, _secondary_detail_box,
 	])
 	_mobile_trade_projects_lbl = Label.new()
@@ -3711,10 +3977,32 @@ func enable_mobile_decks() -> void:
 	_mobile_hub_bulletin_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_mobile_hub_bulletin_lbl.add_theme_color_override("font_color", Color("dcefff"))
 	_mobile_hub_bulletin_lbl.hide()
+	_mobile_journey_row = HFlowContainer.new()
+	_mobile_journey_row.name = "PuMobileJourneyBanner"
+	_mobile_journey_row.add_theme_constant_override("h_separation", 6)
+	_mobile_journey_row.add_theme_constant_override("v_separation", 4)
+	_mobile_journey_row.hide()
+	_mobile_journey_lbl = Label.new()
+	_mobile_journey_lbl.name = "PuMobileJourneyLabel"
+	_mobile_journey_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_mobile_journey_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_mobile_journey_lbl.add_theme_color_override("font_color", Color("ffd166"))
+	_mobile_journey_row.add_child(_mobile_journey_lbl)
+	_mobile_journey_btn = Button.new()
+	_mobile_journey_btn.name = "PuMobileJourneyActionBtn"
+	_mobile_journey_btn.text = "OPEN DISPATCH"
+	_mobile_journey_btn.add_theme_color_override("font_color", Color("62f5a8"))
+	_mobile_journey_btn.pressed.connect(func() -> void:
+		if _mobile_journey_action_kind == "start_story" and not _mobile_journey_action_id.is_empty():
+			story_arc_start_requested.emit(_mobile_journey_action_id)
+		elif _mobile_journey_action_kind == "open_deck" and not _mobile_journey_action_id.is_empty():
+			mobile_deck_requested.emit(_mobile_journey_action_id)
+	)
+	_mobile_journey_row.add_child(_mobile_journey_btn)
 	_add_mobile_deck(pages, "TRADE", [
-		_mobile_trade_projects_lbl, _mobile_hub_bulletin_lbl, _mission_card_panel, _cargo_lbl, _pax_lbl, _passenger_watch, _pax_ops_row, _cargo_progress_wrap, _ctr_scope_local_btn.get_parent(),
+		_mobile_trade_projects_lbl, _mobile_hub_bulletin_lbl, _mission_card_panel, _mobile_journey_row, _cargo_lbl, _pax_lbl, _passenger_watch, _pax_ops_row, _cargo_progress_wrap, _ctr_scope_local_btn.get_parent(),
 		_contract_opt, _accept_ctr_btn.get_parent(), _contract_card_panel, _standing_opt.get_parent(),
-		_spot_toggle_btn, _spot_trade_box, _sol_arbitrage_lbl,
+		_spot_toggle_btn, _spot_trade_box, _sol_arbitrage_lbl, _bounty_opt.get_parent(),
 	])
 	_mobile_vitals = Label.new()
 	_mobile_vitals.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -3731,7 +4019,7 @@ func enable_mobile_decks() -> void:
 		_fleet_toggle_btn, _fleet_overview_box, _story_arc_lbl, _story_arcs_toggle_btn,
 		_story_arcs_box, _charter_mode_opt.get_parent(),
 	])
-	_add_mobile_deck(pages, "CRISES", [_radio_ticker_lbl, _ambient_events_lbl.get_parent(), _sector_crisis_lbl.get_parent()])
+	_add_mobile_deck(pages, "CRISES", [_comms_deck_box, _radio_ticker_lbl, _ambient_events_lbl.get_parent(), _sector_crisis_lbl.get_parent()])
 	# These controls still have live references in snapshot handlers.
 	stack.add_child(desktop_layout)
 	desktop_layout.hide()
@@ -3770,6 +4058,9 @@ func _make_mobile_targets(parent: Node) -> void:
 func _style_mobile_input(control: Control) -> void:
 	control.custom_minimum_size = control.custom_minimum_size.max(Vector2(44, 44))
 	control.add_theme_font_size_override("font_size", maxi(14, control.get_theme_font_size("font_size")))
+	if control is BaseButton:
+		control.mouse_filter = Control.MOUSE_FILTER_PASS
+		(control as BaseButton).action_mode = BaseButton.ACTION_MODE_BUTTON_RELEASE
 
 
 func select_mobile_deck(deck: String) -> void:
@@ -5177,10 +5468,13 @@ func _refresh_service_label() -> void:
 			str(hub.get("character_greeting", "")),
 		]
 		var news_arr: Array = Array(hub.get("news_items", []))
-		for ni_i in range(mini(2, news_arr.size())):
+		for ni_i in range(mini(3, news_arr.size())):
 			var ni: Variant = news_arr[ni_i]
 			if ni is Dictionary:
-				h_lines.append("[%s] %s" % [str((ni as Dictionary).get("kind", "NEWS")), str((ni as Dictionary).get("headline", ""))])
+				var ni_d: Dictionary = ni
+				var det := str(ni_d.get("detail", "")).strip_edges()
+				var suffix := (" — " + det) if not det.is_empty() else ""
+				h_lines.append("[%s] %s%s" % [str(ni_d.get("kind", "NEWS")), str(ni_d.get("headline", "")), suffix])
 		hub_text = "\n".join(h_lines)
 	for hlabel: Label in [_hub_bulletin_lbl, _mobile_hub_bulletin_lbl]:
 		if hlabel != null:
@@ -5647,7 +5941,7 @@ func _refresh_trade_controls() -> void:
 		var cos_v: Variant = _state.get("company_summary", {})
 		if cos_v is Dictionary and not (cos_v as Dictionary).is_empty():
 			var cosd: Dictionary = cos_v
-			_company_lbl.text = "COMPANY · %s (%s) · Capital %.0f Cr · Net %+.0f Cr · Fleet %d · Active Routes %d · Alerts %d" % [
+			var base_co := "COMPANY · %s (%s) · Capital %.0f Cr · Net %+.0f Cr · Fleet %d · Active Routes %d · Alerts %d" % [
 				str(cosd.get("name", "Transport Line")),
 				str(cosd.get("your_role", "MEMBER")),
 				float(cosd.get("working_capital_cr", 0.0)),
@@ -5656,6 +5950,20 @@ func _refresh_trade_controls() -> void:
 				int(cosd.get("active_routes", 0)),
 				int(cosd.get("alert_count", 0)),
 			]
+			var cos_list: Array = Array(_state.get("companies", []))
+			if not cos_list.is_empty() and cos_list[0] is Dictionary:
+				var alerts_arr: Array = Array((cos_list[0] as Dictionary).get("alerts", []))
+				if not alerts_arr.is_empty():
+					var a_parts: PackedStringArray = []
+					for ai in range(mini(2, alerts_arr.size())):
+						var av: Variant = alerts_arr[ai]
+						if av is Dictionary:
+							a_parts.push_back(str((av as Dictionary).get("message", (av as Dictionary).get("title", ""))))
+						else:
+							a_parts.push_back(str(av))
+					if not a_parts.is_empty():
+						base_co += "\nAlerts: " + " | ".join(a_parts)
+			_company_lbl.text = base_co
 		else:
 			_company_lbl.text = "COMPANY · Independent Captain (found a transport line to pool fleet capital & routes)"
 	_refresh_company_controls()
@@ -5688,8 +5996,12 @@ func _refresh_trade_controls() -> void:
 			var a_en := "ACTIVE" if _ambient_enabled else "PAUSED"
 			var a_tot := int(ad.get("total_triggered", 0))
 			var a_list: Array = Array(ad.get("events", []))
-			var latest_t := str((a_list[0] as Dictionary).get("title", "None")) if (a_list.size() > 0 and a_list[0] is Dictionary) else "Waiting"
-			_ambient_events_lbl.text = "SOL EVENTS · %s (%d) · Latest: %s" % [a_en, a_tot, latest_t]
+			var ev_titles: PackedStringArray = []
+			for ei in range(mini(3, a_list.size())):
+				if a_list[ei] is Dictionary:
+					ev_titles.push_back(str((a_list[ei] as Dictionary).get("title", "Event")))
+			var latest_t := " | ".join(ev_titles) if not ev_titles.is_empty() else "Waiting"
+			_ambient_events_lbl.text = "SOL EVENTS · %s (%d) · Recent: %s" % [a_en, a_tot, latest_t]
 			if _ambient_toggle_btn != null:
 				_ambient_toggle_btn.text = "PAUSE EVENTS" if _ambient_enabled else "RESUME EVENTS"
 		else:
@@ -6221,6 +6533,8 @@ func set_orbital_snapshot(snapshot: Dictionary) -> void:
 	for rv in _rate_btns:
 		var rb: Button = _rate_btns[rv]
 		rb.add_theme_color_override("font_color", Color("62f5a8") if int(rv) == cur_rate else Color("b8d7ee"))
+		if not _mobile_decks.is_empty():
+			rb.visible = is_admin
 
 	var abs_sum: Dictionary = _state.get("absence_summary", {})
 	var ap_dict: Dictionary = _state.get("active_plan", {}) if _state.get("active_plan") is Dictionary else {}
@@ -6254,6 +6568,12 @@ func set_orbital_snapshot(snapshot: Dictionary) -> void:
 	elif str(_state.get("principal_role", "")) == "ADMIN" and not bool(_state.get("ship_visible", true)):
 		_absence_title.text = "HOST ADMIN CONSOLE · PERSISTENT SECTOR"
 		_absence_body.text = "Fog-of-War hides crew ships from Admin accounts. Shared clock & outage recovery controls are live; switch to CAPTAIN or CREW in Main Menu to fly."
+	if _mobile_absence_lbl != null:
+		if not abs_sum.is_empty():
+			_mobile_absence_lbl.text = "%s\n%s" % [_absence_title.text, _absence_body.text]
+			_mobile_absence_lbl.visible = true
+		else:
+			_mobile_absence_lbl.visible = false
 
 	if _phase_lbl != null and _phase_bar != null:
 		var bt_v: Variant = ap_dict.get("brachistochrone_telemetry")
@@ -6364,6 +6684,8 @@ func set_orbital_snapshot(snapshot: Dictionary) -> void:
 		_offline_auto_btn.add_theme_color_override("font_color", Color("62f5a8") if dock_ok else Color("ffb84d"))
 	if _reserve_btn != null:
 		_reserve_btn.text = "FUEL RESERVE: %.0f kg" % float(so.get("min_fuel_reserve_kg", 30.0))
+	if _max_temp_btn != null:
+		_max_temp_btn.text = "MAX TEMP: %.0f K" % float(so.get("max_temp_k", 850.0))
 	if _helm_seat_btn != null:
 		var seats: Dictionary = _state.get("seat_owners", {})
 		var helm_o := str(seats.get("helm", "") if seats.get("helm") != null else "")
@@ -6495,6 +6817,133 @@ func set_orbital_snapshot(snapshot: Dictionary) -> void:
 			if _crew_overhaul_btn != null:
 				_crew_overhaul_btn.disabled = not docked_now
 	_refresh_crew_roster_controls()
+	_refresh_comms_deck_controls()
+	_apply_role_gates()
+
+
+func _selected_spot_qty_kg() -> float:
+	var raw := _spot_qty_edit.text.strip_edges() if _spot_qty_edit != null else "50"
+	var val := float(raw) if (raw.is_valid_float() or raw.is_valid_int()) else 50.0
+	return clampf(val, 1.0, 2000.0)
+
+
+func _selected_company_capital_cr() -> float:
+	var raw := _co_cap_edit.text.strip_edges() if _co_cap_edit != null else "2500"
+	var val := float(raw) if (raw.is_valid_float() or raw.is_valid_int()) else 2500.0
+	return clampf(val, 250.0, 500000.0)
+
+
+func _refresh_comms_deck_controls() -> void:
+	if _comms_deck_box == null:
+		return
+	var bv: Dictionary = _state.get("bridge_view", {}) if _state.get("bridge_view") is Dictionary else {}
+	var cd_v: Variant = _state.get("comms_deck", bv.get("comms_deck", _state.get("comms", {})))
+	var cd: Dictionary = cd_v if cd_v is Dictionary else {}
+	var brief := str(cd.get("narrative_briefing", "Guard channel open · Monitoring wideband"))
+	var ah_v: Variant = cd.get("active_hail", null)
+	if ah_v is Dictionary and not (ah_v as Dictionary).is_empty():
+		var ah: Dictionary = ah_v
+		_comms_active_hail_id = str(ah.get("id", ah.get("hail_id", "")))
+		var sender := str(ah.get("sender", "UNKNOWN"))
+		var tleft_v: Variant = ah.get("ticks_left", null)
+		var timer_txt := (" (%.0fs)" % (float(tleft_v) / 60.0)) if tleft_v != null else ""
+		_comms_deck_title_lbl.text = "INCOMING HAIL · %s%s" % [sender, timer_txt]
+		_comms_deck_title_lbl.add_theme_color_override("font_color", Color("ffb275"))
+		_comms_deck_hail_lbl.text = str(ah.get("text", ""))
+		_comms_active_choice_ids.clear()
+		var ch_list: Array = Array(ah.get("choices", [])) if ah.get("choices") is Array else []
+		for i in range(_comms_choice_btns.size()):
+			var b: Button = _comms_choice_btns[i]
+			if i < ch_list.size() and ch_list[i] is Dictionary:
+				var c_d: Dictionary = ch_list[i]
+				var cid := str(c_d.get("id", ""))
+				_comms_active_choice_ids.push_back(cid)
+				b.text = "[%d] %s" % [i + 1, str(c_d.get("label", cid))]
+				b.visible = true
+				if not _mobile_decks.is_empty():
+					_style_mobile_input(b)
+			else:
+				b.visible = false
+	else:
+		_comms_active_hail_id = ""
+		_comms_active_choice_ids.clear()
+		_comms_deck_title_lbl.text = "COMMS & ENCOUNTERS · " + brief
+		_comms_deck_title_lbl.add_theme_color_override("font_color", Color("8de4dd"))
+		_comms_deck_hail_lbl.text = "No active hail or encounter pending."
+		for b in _comms_choice_btns:
+			b.visible = false
+
+	_comms_decode_box_id = ""
+	var can_decode_docked := bool(cd.get("can_decode_docked", not str(_state.get("docked_station_id", "")).is_empty()))
+	var boxes_all: Array = Array(cd.get("black_boxes", [])) if cd.get("black_boxes") is Array else []
+	for bv0 in boxes_all:
+		if bv0 is Dictionary and not bool((bv0 as Dictionary).get("decoded", false)) and bool((bv0 as Dictionary).get("can_decode", true)):
+			var bid0 := str((bv0 as Dictionary).get("box_id", (bv0 as Dictionary).get("id", "")))
+			if not bid0.is_empty():
+				_comms_decode_box_id = bid0
+				break
+	if _comms_decode_btn != null:
+		_comms_decode_btn.visible = can_decode_docked and not _comms_decode_box_id.is_empty()
+		if _comms_decode_btn.visible:
+			_comms_decode_btn.text = "DECODE BLACK BOX %s (+2 STANDING)" % _comms_decode_box_id
+			if not _mobile_decks.is_empty():
+				_style_mobile_input(_comms_decode_btn)
+
+	if _comms_history_lbl != null:
+		var hist: Array = Array(cd.get("comms_history", [])) if cd.get("comms_history") is Array else []
+		if hist.is_empty():
+			_comms_history_lbl.text = "Recent log: channel quiet."
+		else:
+			var h_lines: PackedStringArray = []
+			var start_i := maxi(0, hist.size() - 3)
+			for hi in range(hist.size() - 1, start_i - 1, -1):
+				if hist[hi] is Dictionary:
+					var hd: Dictionary = hist[hi]
+					var out_n := str(hd.get("outcome_note", ""))
+					var ch_v: Variant = hd.get("choice", null)
+					var tail := (" — " + out_n) if not out_n.is_empty() else ((" -> " + str(ch_v)) if ch_v != null else " [OPEN]")
+					h_lines.push_back("%s: %s%s" % [str(hd.get("sender", "Comms")), str(hd.get("summary", hd.get("text", ""))), tail])
+			_comms_history_lbl.text = "Recent log:\n" + "\n".join(h_lines)
+
+
+func _apply_role_gates() -> void:
+	if not bool(_state.get("ship_visible", false)):
+		return
+	var can_cmd := bool(_state.get("can_command_ship", true))
+	var can_helm := bool(_state.get("can_helm_ship", can_cmd))
+	var can_trade := bool(_state.get("can_trade_ship", can_cmd))
+	if not can_cmd:
+		for ctrl in [
+			_plot_btn, _approve_btn, _hold_btn, _resume_btn, _take_helm_btn, _abort_btn,
+			_skip_flip_btn, _skip_approach_btn, _offline_auto_btn, _reserve_btn, _max_temp_btn,
+			_helm_seat_btn, _hail_btn, _accept_ctr_btn, _load_ctr_btn, _deliver_ctr_btn,
+			_cancel_ctr_btn, _enroll_standing_btn, _accept_bounty_btn, _cancel_bounty_btn,
+			_buy_spot_btn, _sell_spot_btn, _stop_xfer_btn, _refuel_btn, _refuel_full_btn,
+			_rcs_btn, _repair_btn, _rearm_btn, _commission_btn, _refit_drive_btn, _refit_loadout_btn,
+			_buy_ship_btn, _range_refit_btn, _hangar_deposit_btn, _hangar_withdraw_btn, _hangar_pump_btn,
+			_refinery_start_btn, _refinery_cancel_btn, _crew_practice_opt, _crew_inspect_btn, _crew_prov_btn,
+			_crew_overhaul_btn, _crew_order_act_btn, _crew_order_cancel_btn, _crew_member_act_btn,
+			_pax_primary_btn, _pax_divert_btn, _pax_cancel_btn, _fleet_ops_primary_btn, _fleet_ops_nav_btn,
+			_refuel_he3_btn, _tender_refuel_btn, _tender_offload_btn, _rad_decon_btn,
+			_charter_start_btn, _charter_stop_btn, _co_found_btn, _co_assign_btn,
+			_co_route_start_btn, _co_route_toggle_btn, _ambient_toggle_btn, _ambient_events_trigger_btn,
+			_sector_crisis_trigger_btn, _rescue_fly_btn, _comms_decode_btn,
+		]:
+			if ctrl != null:
+				ctrl.disabled = true
+		for cb in _comms_choice_btns:
+			cb.disabled = true
+	else:
+		for cb in _comms_choice_btns:
+			cb.disabled = false
+		if _crew_practice_opt != null:
+			_crew_practice_opt.disabled = false
+		if not can_helm and _helm_seat_btn != null:
+			_helm_seat_btn.disabled = true
+		if not can_trade:
+			for tc in [_accept_ctr_btn, _load_ctr_btn, _deliver_ctr_btn, _cancel_ctr_btn, _buy_spot_btn, _sell_spot_btn, _pax_primary_btn]:
+				if tc != null:
+					tc.disabled = true
 
 
 func _refresh_crew_roster_controls() -> void:
@@ -6517,6 +6966,9 @@ func _refresh_crew_roster_controls() -> void:
 		_crew_order_act_btn.visible = not _active_maint_order_id.is_empty()
 		_crew_order_act_btn.text = "RESUME WORK" if _active_maint_order_status == "PAUSED" else "CANCEL WORK"
 		_crew_order_act_btn.disabled = (_active_maint_order_status == "PAUSED" and not docked_now)
+	if _crew_order_cancel_btn != null:
+		_crew_order_cancel_btn.visible = (not _active_maint_order_id.is_empty() and _active_maint_order_status == "PAUSED")
+		_crew_order_cancel_btn.disabled = not _crew_order_cancel_btn.visible
 
 	if _crew_member_opt == null:
 		return
@@ -6587,14 +7039,20 @@ func _refresh_company_controls() -> void:
 		_active_company_route_status = ""
 		if _co_name_edit != null:
 			_co_name_edit.visible = true
+		if _co_cap_edit != null:
+			_co_cap_edit.visible = true
 		if _co_found_btn != null:
 			_co_found_btn.visible = true
 		if _co_assign_btn != null:
 			_co_assign_btn.visible = false
+		if _co_route_src_opt != null:
+			_co_route_src_opt.visible = false
 		if _co_route_dst_opt != null:
 			_co_route_dst_opt.visible = false
 		if _co_route_comm_opt != null:
 			_co_route_comm_opt.visible = false
+		if _co_route_kg_edit != null:
+			_co_route_kg_edit.visible = false
 		if _co_route_start_btn != null:
 			_co_route_start_btn.visible = false
 		if _co_route_toggle_btn != null:
@@ -6616,14 +7074,20 @@ func _refresh_company_controls() -> void:
 				break
 	if _co_name_edit != null:
 		_co_name_edit.visible = false
+	if _co_cap_edit != null:
+		_co_cap_edit.visible = false
 	if _co_found_btn != null:
 		_co_found_btn.visible = false
 	if _co_assign_btn != null:
 		_co_assign_btn.visible = (not cur_sid.is_empty() and not (cur_sid in sids))
+	if _co_route_src_opt != null:
+		_co_route_src_opt.visible = not sids.is_empty()
 	if _co_route_dst_opt != null:
 		_co_route_dst_opt.visible = not sids.is_empty()
 	if _co_route_comm_opt != null:
 		_co_route_comm_opt.visible = not sids.is_empty()
+	if _co_route_kg_edit != null:
+		_co_route_kg_edit.visible = not sids.is_empty()
 	if _co_route_start_btn != null:
 		_co_route_start_btn.visible = not sids.is_empty()
 	if _co_route_toggle_btn != null:
@@ -6873,7 +7337,16 @@ func _refresh_fleet_ops_controls() -> void:
 			var cr: Dictionary = fo.get("crew_readiness", {}) if fo.get("crew_readiness") is Dictionary else {}
 			var t_st: Variant = fo.get("tender_ready_station")
 			var t_txt := (" · Tender @ %s" % _pretty_station(str((t_st as Dictionary).get("station_id", "")))) if t_st is Dictionary else ""
-			_fleet_ops_lbl.text = "FLEET ROLES · Berth %s · Lab T%d · Crew %d/%d · He-3 %.1f kg · Rad %.0f mSv · Fatigue %.0f%%%s" % [
+			var lb_txt := ""
+			var lbs_v: Variant = fo.get("leaderboards", {})
+			if lbs_v is Dictionary:
+				for lb_k in (lbs_v as Dictionary).keys():
+					var rows_v: Variant = (lbs_v as Dictionary).get(lb_k)
+					if rows_v is Array and not (rows_v as Array).is_empty() and (rows_v as Array)[0] is Dictionary:
+						var top_r: Dictionary = (rows_v as Array)[0]
+						lb_txt = " · Best %s %.1fs (%s)" % [str(top_r.get("ship_id", "")), float(top_r.get("elapsed_s", 0.0)), str(top_r.get("medal", ""))]
+						break
+			_fleet_ops_lbl.text = "FLEET ROLES · Berth %s · Lab T%d · Crew %d/%d · He-3 %.1f kg · Rad %.0f mSv · Fatigue %.0f%%%s%s" % [
 				_humanize_token(str(fo.get("hull_berth_size", "MEDIUM"))),
 				int(fo.get("science_lab_tier", 0)),
 				int(cr.get("active_crew", 1)),
@@ -6882,6 +7355,7 @@ func _refresh_fleet_ops_controls() -> void:
 				float(env.get("radiation_dose_msv", 0.0)),
 				100.0 * float(env.get("structural_fatigue", 0.0)),
 				t_txt,
+				lb_txt,
 			]
 		elif not pb.is_empty():
 			_fleet_ops_lbl.text = "FLEET ROLES · Berth %s · Crew Shortfall %d · He-3 %.1f kg · Rad %.0f mSv" % [
@@ -6890,11 +7364,20 @@ func _refresh_fleet_ops_controls() -> void:
 				float(pb.get("fusion_pellets_kg", 12.0)),
 				float(pb.get("radiation_dose_msv", 0.0)),
 			]
+	var has_tender := fo.get("tender_ready_station") is Dictionary
 	if _tender_refuel_btn != null:
-		_tender_refuel_btn.disabled = not (fo.get("tender_ready_station") is Dictionary)
+		_tender_refuel_btn.disabled = not has_tender
+	if _tender_offload_btn != null:
+		_tender_offload_btn.disabled = (not has_tender) or float(_state.get("cargo_mass_kg", 0.0)) <= 0.1
+	if _rad_decon_btn != null:
+		var env_d: Dictionary = fo.get("environment", {}) if fo.get("environment") is Dictionary else {}
+		var rad_msv := float(env_d.get("radiation_dose_msv", pb.get("radiation_dose_msv", 0.0)))
+		var docked_rad := not str(_state.get("docked_station_id", "")).is_empty()
+		_rad_decon_btn.disabled = (not docked_rad) or rad_msv <= 0.05
 	if _fleet_ops_opt == null:
 		return
 	var cur_sid := str(_state.get("ship_id", ""))
+	var cur_acct := str(_state.get("account_id", ""))
 	var lab_t := int(fo.get("science_lab_tier", 0))
 	var items: Array[Dictionary] = []
 	var sig_p: PackedStringArray = []
@@ -6918,6 +7401,9 @@ func _refresh_fleet_ops_controls() -> void:
 				pay = {"action": "deliver_sample", "survey_id": sid_s}
 			items.push_back({"label": "[SCI/%s] %s (+%.0f Cr)" % [st, str(sv.get("title", "")), float(sv.get("bounty_cr", 0.0))], "btn": act_lbl, "payload": pay, "nav_target_id": str(sv.get("rendezvous_target_id", "")) if st == "ACTIVE" else ""})
 			sig_p.push_back("SV:%s:%s:%d" % [sid_s, st, lab_t])
+			if st == "SAMPLED" and str(sv.get("assigned_ship_id", "")) == cur_sid:
+				items.push_back({"label": "[SCI/TRANSMIT] %s (65%% · +%.0f Cr)" % [str(sv.get("title", "")), float(sv.get("bounty_cr", 0.0)) * 0.65], "btn": "TRANSMIT DATA (65%)", "payload": {"action": "transmit_data", "survey_id": sid_s}, "nav_target_id": ""})
+				sig_p.push_back("SVTX:%s" % sid_s)
 	var ar_v: Variant = fo.get("active_race")
 	if ar_v is Dictionary and not (ar_v as Dictionary).is_empty():
 		var ar: Dictionary = ar_v
@@ -6941,9 +7427,21 @@ func _refresh_fleet_ops_controls() -> void:
 			var e: Dictionary = evv
 			var eid := str(e.get("escort_id", ""))
 			var st_e := str(e.get("status", "OFFERED")).to_upper()
-			var pay_e: Dictionary = {"action": "accept_escort", "escort_id": eid} if (st_e == "OFFERED" and str(e.get("convoy_ship_id", "")) != cur_sid) else {}
-			items.push_back({"label": "[ESCORT/%s] %s (+%.0f Cr)" % [st_e, str(e.get("title", "")), float(e.get("reward_cr", 0.0))], "btn": "ACCEPT ESCORT" if not pay_e.is_empty() else st_e, "payload": pay_e, "nav_target_id": str(e.get("rendezvous_target_id", "")) if st_e == "ACTIVE" else ""})
-			sig_p.push_back("ES:%s:%s" % [eid, st_e])
+			var is_party := (not cur_acct.is_empty() and (str(e.get("issuer_account_id", "")) == cur_acct or str(e.get("escort_account_id", "")) == cur_acct)) or str(e.get("convoy_ship_id", "")) == cur_sid
+			var pay_e: Dictionary = {}
+			var btn_e := st_e
+			if st_e == "OFFERED" and str(e.get("convoy_ship_id", "")) != cur_sid:
+				pay_e = {"action": "accept_escort", "escort_id": eid}
+				btn_e = "ACCEPT ESCORT"
+			elif st_e in ["OFFERED", "ACTIVE"] and is_party:
+				pay_e = {"action": "cancel_escort", "escort_id": eid}
+				btn_e = "CANCEL ESCORT"
+			items.push_back({"label": "[ESCORT/%s] %s (+%.0f Cr)" % [st_e, str(e.get("title", "")), float(e.get("reward_cr", 0.0))], "btn": btn_e, "payload": pay_e, "nav_target_id": str(e.get("rendezvous_target_id", "")) if st_e == "ACTIVE" else ""})
+			sig_p.push_back("ES:%s:%s:%s" % [eid, st_e, btn_e])
+	var escort_dst := _dest_station_id if not _dest_station_id.is_empty() else "ceres_high_depot"
+	if not cur_sid.is_empty() and not escort_dst.is_empty():
+		items.push_back({"label": "[ESCORT/POST] Request Convoy Escort to %s (300 Cr)" % _pretty_station(escort_dst), "btn": "POST ESCORT (300 Cr)", "payload": {"action": "post_escort", "dest_station_id": escort_dst, "reward_cr": 300.0}, "nav_target_id": ""})
+		sig_p.push_back("ESPOST:" + escort_dst)
 	var new_sig := "|".join(sig_p)
 	if new_sig != _fleet_ops_sig:
 		var prev_i := _fleet_ops_opt.selected
@@ -7444,6 +7942,43 @@ func _refresh_story_arcs() -> void:
 	var journeys: Array = Array(sa.get("journeys", [])) if sa.get("journeys") is Array else []
 	if journeys.is_empty() and sa.get("journey") is Dictionary:
 		journeys.append(sa.get("journey"))
+	if _mobile_journey_row != null:
+		if not journeys.is_empty() and journeys[0] is Dictionary:
+			var j0: Dictionary = journeys[0]
+			var jid0 := str(j0.get("arc_id", ""))
+			var jtitle := str(j0.get("title", "Journey"))
+			var jtask := str(j0.get("task", ""))
+			var jfstat := str(j0.get("freight_status", ""))
+			var jtxt := "JOURNEY · %s — %s%s" % [jtitle, jtask, (" · " + jfstat) if not jfstat.is_empty() else ""]
+			_mobile_journey_lbl.text = jtxt
+			_mobile_journey_row.visible = true
+			if bool(j0.get("can_start", false)) or bool(j0.get("can_resume", false)):
+				_mobile_journey_action_kind = "start_story"
+				_mobile_journey_action_id = jid0
+				_mobile_journey_btn.text = "Resume journey" if bool(j0.get("can_resume", false)) else str(j0.get("start_label", "Open dispatch"))
+				_mobile_journey_btn.visible = true
+			else:
+				var jact := str(j0.get("action", "")).to_lower()
+				_mobile_journey_action_kind = "open_deck"
+				if jact in ["comms", "crises", "events", "salvage"]:
+					_mobile_journey_action_id = "CRISES"
+					_mobile_journey_btn.text = "Open Events & Comms"
+				elif jact in ["science", "service", "drydock"]:
+					_mobile_journey_action_id = "SERVICE"
+					_mobile_journey_btn.text = "Open Service"
+				elif jact in ["charter", "company", "career"]:
+					_mobile_journey_action_id = "CAREER"
+					_mobile_journey_btn.text = "Open Career"
+				elif jact == "mining":
+					_mobile_journey_action_id = "MINING"
+					_mobile_journey_btn.text = "Open Mining"
+				else:
+					_mobile_journey_action_id = "CAREER"
+					_mobile_journey_btn.text = "Open Journal"
+				_mobile_journey_btn.visible = true
+			_style_mobile_input(_mobile_journey_btn)
+		else:
+			_mobile_journey_row.visible = false
 	var journey_texts: Array[String] = []
 	for journey in journeys:
 		var lines := PackedStringArray()
@@ -7488,6 +8023,8 @@ func _refresh_story_arcs() -> void:
 			open_dispatch.text = "Resume journey" if bool(journey.get("can_resume", false)) else str(journey.get("start_label", "Open dispatch"))
 			open_dispatch.pressed.connect(func() -> void: story_arc_start_requested.emit(journey_id))
 			journal.add_child(open_dispatch)
+		if not _mobile_decks.is_empty():
+			_make_mobile_targets(journal)
 
 	for av in arcs:
 		if not (av is Dictionary):

@@ -666,6 +666,16 @@ func _ready() -> void:
 				if _uat_checklist != null:
 					_uat_checklist.toggle_open()
 			)
+		if op.has_signal("hail_reply_requested"):
+			op.hail_reply_requested.connect(func(hid: String, cid: String) -> void:
+				if _in_persistent_mode() and _pu_client != null:
+					_pu_client.reply_hail(hid, cid)
+			)
+		if op.has_signal("black_box_decode_requested"):
+			op.black_box_decode_requested.connect(func(bid: String) -> void:
+				if _in_persistent_mode() and _pu_client != null:
+					_pu_client.decode_black_box(bid)
+			)
 
 	_uat_feedback = UatFeedbackOverlay.new()
 	_uat_feedback.set_context_provider(func() -> Dictionary:
@@ -807,6 +817,11 @@ func _ready() -> void:
 			if _pause_menu != null:
 				_pause_menu.visible = not _pause_menu.visible
 		)
+		if _mobile_hud.has_signal("uat_feedback_requested"):
+			_mobile_hud.uat_feedback_requested.connect(func() -> void:
+				if _uat_feedback != null:
+					_uat_feedback.enter_pick_mode()
+			)
 		_mobile_hud.action_requested.connect(func(action_id: String, payload: Dictionary) -> void:
 			match action_id:
 				"arm":

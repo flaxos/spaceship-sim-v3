@@ -13,6 +13,7 @@ const OrbitalTransferPanel = preload("res://orbital_transfer_panel.gd")
 signal connect_requested(server_url: String, token: String, ship_id: String)
 signal disconnect_requested()
 signal open_menu_requested()
+signal uat_feedback_requested()
 signal action_requested(action_id: String, payload: Dictionary)
 
 var _cfg_path := DEFAULT_CFG_PATH
@@ -44,12 +45,13 @@ var _flight_btn: Button
 var _release_btn: Button
 var _dock_btn: Button
 var _undock_btn: Button
+var _thumb_by_id: Dictionary = {}
 var _touch_ready := false
 var _flight_mode := false
 var _aux_axes: CheckButton
 var _sensitivity: OptionButton
 var _deadzone: OptionButton
-var _flight_tools: HBoxContainer
+var _flight_tools: HFlowContainer
 var _flight_info: Label
 var _pads: Array[FlightPad] = []
 var _keyboard_height := 0
@@ -69,10 +71,14 @@ var _deposits: Array = []
 var _connect_modal: PanelContainer
 var _url_edit: LineEdit
 var _tok_edit: LineEdit
+var _tok_toggle_btn: Button
 var _ship_edit: LineEdit
 var _invite_edit: LineEdit
 var _callsign_edit: LineEdit
 var _redeem_invite_btn: Button
+var _reconnect_btn: Button
+var _principal_lbl: Label
+var _sound_toggle_btn: Button
 var _invite_http: HTTPRequest
 var _invite_pending_url := ""
 var _connect_status: Label
@@ -134,6 +140,10 @@ func set_active(enabled: bool, show_connect_if_empty: bool = true) -> void:
 			_tok_edit.text = str(cfg["account_token"])
 		if _ship_edit != null and not str(cfg.get("ship_id", "")).is_empty():
 			_ship_edit.text = str(cfg["ship_id"])
+		if _sensitivity != null:
+			_sensitivity.select(clampi(int(cfg.get("touch_gain_idx", 1)), 0, _sensitivity.item_count - 1))
+		if _deadzone != null:
+			_deadzone.select(clampi(int(cfg.get("touch_deadzone_idx", 0)), 0, _deadzone.item_count - 1))
 		if show_connect_if_empty and (_pu_client == null or not bool(_pu_client.get("active"))):
 			show_connect_screen(true)
 		_relayout()
@@ -148,22 +158,41 @@ func load_mobile_config() -> Dictionary:
 			"account_token": "",
 			"ship_id": "hesper_01",
 			"ui_scale": 1.0,
+			"touch_gain_idx": 1,
+			"touch_deadzone_idx": 0,
 		}
 	return {
 		"server_url": str(cf.get_value("connection", "server_url", "http://192.168.193.11:8770")),
 		"account_token": str(cf.get_value("connection", "account_token", "")),
 		"ship_id": str(cf.get_value("connection", "ship_id", "hesper_01")),
 		"ui_scale": float(cf.get_value("ui", "ui_scale", 1.0)),
+		"touch_gain_idx": clampi(int(cf.get_value("flight", "touch_gain_idx", 1)), 0, 2),
+		"touch_deadzone_idx": clampi(int(cf.get_value("flight", "touch_deadzone_idx", 0)), 0, 2),
 	}
 
 
 func save_mobile_config(server_url: String, token: String, ship_id: String, ui_scale: float = 1.0) -> int:
 	var cf := ConfigFile.new()
+	cf.load(_cfg_path)
 	cf.set_value("connection", "server_url", server_url.strip_edges().trim_suffix("/"))
 	cf.set_value("connection", "account_token", token.strip_edges())
 	cf.set_value("connection", "ship_id", ship_id.strip_edges() if not ship_id.strip_edges().is_empty() else "hesper_01")
 	cf.set_value("ui", "ui_scale", clampf(ui_scale, 0.85, 1.35))
+	if _sensitivity != null:
+		cf.set_value("flight", "touch_gain_idx", clampi(_sensitivity.selected, 0, 2))
+	if _deadzone != null:
+		cf.set_value("flight", "touch_deadzone_idx", clampi(_deadzone.selected, 0, 2))
 	return cf.save(_cfg_path)
+
+
+func _save_touch_tuning() -> void:
+	var cf := ConfigFile.new()
+	cf.load(_cfg_path)
+	if _sensitivity != null:
+		cf.set_value("flight", "touch_gain_idx", clampi(_sensitivity.selected, 0, 2))
+	if _deadzone != null:
+		cf.set_value("flight", "touch_deadzone_idx", clampi(_deadzone.selected, 0, 2))
+	cf.save(_cfg_path)
 
 
 func show_connect_screen(show: bool) -> void:
@@ -243,6 +272,8 @@ func _update_voyage_status(connected: bool) -> void:
 	var active := _pu_client != null and bool(_pu_client.active)
 	var link := "LIVE" if connected else ("RECONNECTING" if active else "OFFLINE")
 	var controls_ready: bool = connected and active and _pu_client.is_ws_subscribed()
+	var can_command := bool(_last_orbital.get("can_command_ship", true))
+	var can_helm := bool(_last_orbital.get("can_helm_ship", can_command))
 	var owners: Dictionary = _last_orbital.get("seat_owners", {})
 	var occupied := owners.get("helm") != null and not str(owners.get("helm", "")).is_empty()
 	var holds_helm: bool = controls_ready and _pu_client.is_helm_holder()
@@ -254,12 +285,38 @@ func _update_voyage_status(connected: bool) -> void:
 	_release_btn.disabled = not holds_helm
 	_undock_btn.disabled = not armed or not _is_docked()
 	var dock: Dictionary = _last_snapshot.get("dock_metrics", {})
-	_dock_btn.disabled = not armed or not bool(dock.get("corridor_ok", false))
+	_dock_btn.disabled = not armed or _is_docked() or not bool(dock.get("corridor_ok", false))
+	var can_assist := armed and not _is_docked()
+	for assist_id in ["kill_vel", "hard_flip", "align_target", "dock_align"]:
+		var ab: Button = _thumb_by_id.get(assist_id)
+		if ab != null:
+			ab.disabled = not can_assist
+	var cut_b: Button = _thumb_by_id.get("hard_cut")
+	if cut_b != null:
+		cut_b.disabled = active and (not controls_ready or not can_helm)
+	for cmd_id in ["fire", "torp", "salvage"]:
+		var cb: Button = _thumb_by_id.get(cmd_id)
+		if cb != null:
+			cb.disabled = active and (not controls_ready or not can_command)
+	var pdc_b: Button = _thumb_by_id.get("pdc_cycle")
+	if pdc_b != null:
+		pdc_b.disabled = active and (not controls_ready or not can_command)
 	_flight_info.text = _flight_readout(dock)
 	if _workspace != null:
 		_workspace.set_mobile_link_status(link)
-	_helm_btn.text = "ARMED" if armed else ("ARM" if holds_helm else "CLAIM HELM")
-	_helm_btn.disabled = not controls_ready or armed or (occupied and not holds_helm)
+	_helm_btn.text = "ARMED" if armed else ("ARM" if holds_helm else ("VIEW ONLY" if (controls_ready and not can_helm) else "CLAIM HELM"))
+	_helm_btn.disabled = not controls_ready or not can_helm or armed or (occupied and not holds_helm)
+	if _principal_lbl != null:
+		var pname := str(_last_orbital.get("principal_name", ""))
+		var prole := str(_last_orbital.get("principal_role", ""))
+		var sroles: Array = Array(_last_orbital.get("ship_roles", []))
+		if active and not pname.is_empty():
+			var rtxt := ", ".join(PackedStringArray(sroles)) if not sroles.is_empty() else prole
+			_principal_lbl.text = "Signed in: %s (%s)%s" % [pname, rtxt if not rtxt.is_empty() else "Crew", " · Read-only Observer" if not can_command else ""]
+		else:
+			_principal_lbl.text = "Not connected — enter server URL & token or redeem an invite."
+	if _reconnect_btn != null:
+		_reconnect_btn.disabled = _url_edit == null or _url_edit.text.strip_edges().is_empty()
 	var next := "Waiting for ship telemetry" if active else "Open Connect to return to your ship"
 	if active and not str(_last_orbital.get("auth_error", "")).is_empty():
 		link = "SIGN IN"
@@ -268,9 +325,8 @@ func _update_voyage_status(connected: bool) -> void:
 		var seconds := int(_last_orbital.get("sim_time_s", 0.0))
 		var rate := float(_last_orbital.get("rate_num", 1)) / maxf(1.0, float(_last_orbital.get("rate_den", 1)))
 		var clock := "Paused" if _last_orbital.get("paused", false) else String.num(rate, 2) + "×"
-		var helm := "Helm armed" if armed else ("Helm held" if holds_helm else ("Helm occupied" if occupied else "Helm open"))
-		next = "T+%02d:%02d:%02d · %s · %s
-%s" % [
+		var helm := "Observer (read-only)" if not can_command else ("Helm armed" if armed else ("Helm held" if holds_helm else ("Helm occupied" if occupied else "Helm open")))
+		next = "T+%02d:%02d:%02d · %s · %s\n%s" % [
 			int(seconds / 3600.0), int(seconds / 60.0) % 60, seconds % 60, clock, helm, _voyage_step(sid)]
 	var title := "%s · %s" % [link, sid.to_upper()]
 	if _conn_lbl.text != title:
@@ -281,6 +337,10 @@ func _update_voyage_status(connected: bool) -> void:
 
 
 func _voyage_step(sid: String) -> String:
+	var cd: Dictionary = _last_orbital.get("comms_deck", {}) if _last_orbital.get("comms_deck") is Dictionary else {}
+	var ah: Variant = cd.get("active_hail", _last_snapshot.get("active_hail", null))
+	if ah is Dictionary and not (ah as Dictionary).is_empty():
+		return "Incoming hail from %s — open Events to reply" % str((ah as Dictionary).get("sender", "Comms"))
 	var dock := str(_last_orbital.get("docked_station_id", ""))
 	var plan: Dictionary = _last_orbital.get("active_plan", {})
 	var plan_status := str(plan.get("status", ""))
@@ -465,6 +525,28 @@ func _build_ui() -> void:
 	)
 	_page_grid.add_child(menu_btn)
 
+	var uat_btn := _mk_touch_btn("Report Bug / UAT", Color("ffb275"), Vector2(100, 44))
+	uat_btn.name = "MobileUatFeedbackBtn"
+	uat_btn.add_theme_font_size_override("font_size", 14)
+	uat_btn.pressed.connect(func() -> void:
+		_select_page("")
+		uat_feedback_requested.emit()
+	)
+	_page_grid.add_child(uat_btn)
+
+	_sound_toggle_btn = _mk_touch_btn("Sound: On", Color("8de4dd"), Vector2(96, 44))
+	_sound_toggle_btn.name = "MobileSoundToggleBtn"
+	_sound_toggle_btn.add_theme_font_size_override("font_size", 14)
+	_sound_toggle_btn.toggle_mode = true
+	_sound_toggle_btn.button_pressed = true
+	_sound_toggle_btn.pressed.connect(func() -> void:
+		var en := _sound_toggle_btn.button_pressed
+		_sound_toggle_btn.text = "Sound: On" if en else "Sound: Off"
+		if _workspace != null and _workspace.has_method("set_pu_audio_enabled"):
+			_workspace.set_pu_audio_enabled(en)
+	)
+	_page_grid.add_child(_sound_toggle_btn)
+
 	# Left flight thumb cluster (2×4 grid, >= 44×44 px)
 	_left_cluster = GridContainer.new()
 	_left_cluster.name = "MobileLeftThumbCluster"
@@ -491,6 +573,7 @@ func _build_ui() -> void:
 			"arm": _helm_btn = b
 			"undock": _undock_btn = b
 			"dock_latch": _dock_btn = b
+		_thumb_by_id[aid] = b
 		_left_cluster.add_child(b)
 		_thumb_buttons.push_back(b)
 
@@ -520,6 +603,7 @@ func _build_ui() -> void:
 		elif aid2 == "touch_release":
 			_release_btn = b2
 		b2.pressed.connect(func() -> void: _dispatch_thumb(aid2))
+		_thumb_by_id[aid2] = b2
 		_right_cluster.add_child(b2)
 		_thumb_buttons.push_back(b2)
 
@@ -627,7 +711,7 @@ func _build_ui() -> void:
 	csb.bg_color = Color(0.02, 0.045, 0.09, 0.96)
 	csb.border_color = Color("62f5a8")
 	csb.set_border_width_all(1)
-	csb.set_content_margin_all(10)
+	csb.set_content_margin_all(8)
 	_connect_modal.add_theme_stylebox_override("panel", csb)
 	_root.add_child(_connect_modal)
 
@@ -639,7 +723,7 @@ func _build_ui() -> void:
 
 	var cv := VBoxContainer.new()
 	cv.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	cv.add_theme_constant_override("separation", 6)
+	cv.add_theme_constant_override("separation", 4)
 	cscroll.add_child(cv)
 
 	var ctitle := Label.new()
@@ -649,16 +733,35 @@ func _build_ui() -> void:
 	ctitle.add_theme_color_override("font_color", Color("62f5a8"))
 	cv.add_child(ctitle)
 
+	_principal_lbl = Label.new()
+	_principal_lbl.name = "MobilePrincipalLabel"
+	_principal_lbl.text = "Not connected — enter server URL & token or redeem an invite."
+	_principal_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	_principal_lbl.add_theme_font_size_override("font_size", 11)
+	_principal_lbl.add_theme_color_override("font_color", Color("8de4dd"))
+	cv.add_child(_principal_lbl)
+
 	_url_edit = LineEdit.new()
 	_url_edit.placeholder_text = "http://192.168.193.11:8770"
 	_url_edit.custom_minimum_size = Vector2(0, 44)
 	cv.add_child(_url_edit)
 
+	var tok_row := HBoxContainer.new()
+	tok_row.add_theme_constant_override("separation", 6)
+	cv.add_child(tok_row)
 	_tok_edit = LineEdit.new()
 	_tok_edit.placeholder_text = "Account Bearer Token"
 	_tok_edit.secret = true
+	_tok_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_tok_edit.custom_minimum_size = Vector2(0, 44)
-	cv.add_child(_tok_edit)
+	tok_row.add_child(_tok_edit)
+	_tok_toggle_btn = _mk_touch_btn("SHOW", Color("8de4dd"), Vector2(64, 44))
+	_tok_toggle_btn.name = "MobileToggleTokenBtn"
+	_tok_toggle_btn.pressed.connect(func() -> void:
+		_tok_edit.secret = not _tok_edit.secret
+		_tok_toggle_btn.text = "SHOW" if _tok_edit.secret else "HIDE"
+	)
+	tok_row.add_child(_tok_toggle_btn)
 
 	_ship_edit = LineEdit.new()
 	_ship_edit.placeholder_text = "Ship ID (hesper_01)"
@@ -714,6 +817,21 @@ func _build_ui() -> void:
 	_redeem_invite_btn.name = "RedeemInviteButton"
 	_redeem_invite_btn.pressed.connect(_on_redeem_invite_pressed)
 	crow.add_child(_redeem_invite_btn)
+	_reconnect_btn = _mk_touch_btn("RECONNECT", Color("8de4dd"), Vector2(102, 44))
+	_reconnect_btn.name = "ReconnectPuButton"
+	_reconnect_btn.pressed.connect(func() -> void:
+		if _pu_client != null and bool(_pu_client.active) and _pu_client.has_method("reconnect_stream"):
+			show_connect_screen(false)
+			_pu_client.reconnect_stream()
+		else:
+			var u := _url_edit.text.strip_edges().trim_suffix("/")
+			var t := _tok_edit.text.strip_edges()
+			var s := _ship_edit.text.strip_edges()
+			save_mobile_config(u, t, s)
+			show_connect_screen(false)
+			connect_requested.emit(u, t, s if not s.is_empty() else "hesper_01")
+	)
+	crow.add_child(_reconnect_btn)
 	var disc_btn := _mk_touch_btn("DISCONNECT", Color("ffb275"), Vector2(100, 44))
 	disc_btn.name = "DisconnectPuButton"
 	disc_btn.pressed.connect(func() -> void:
@@ -772,11 +890,11 @@ func _relayout() -> void:
 	_build_lbl.visible = _open_drawer.is_empty()
 	_voyage_lbl.visible = _open_drawer.is_empty()
 	_page_status.position = Vector2(l + 172.0, vp_sz.y - b - 22.0)
-	_page_status.size = Vector2(inner_w - 176.0, 22.0)
+	_page_status.size = Vector2(maxf(60.0, inner_w - 176.0), 22.0)
 
 	# Dynamically size 2×4 thumb clusters so left + right NEVER overlap inside narrow 844×390 w/ notches
-	var max_cluster_w := floorf((inner_w - 20.0) * 0.5)
-	var cell_w := clampf(floorf((max_cluster_w - 12.0) / 4.0), 48.0, 82.0)
+	var max_cluster_w := maxf(188.0, floorf((inner_w - 20.0) * 0.5))
+	var cell_w := clampf(floorf((max_cluster_w - 12.0) / 4.0), 44.0, 82.0)
 	var cell_h := clampf(floorf((inner_h - 80.0) * 0.22), 44.0, 56.0)
 	for btn in _thumb_buttons:
 		btn.custom_minimum_size = Vector2(cell_w, cell_h)
@@ -956,8 +1074,9 @@ func _update_mining() -> void:
 			_deposit_select.select(ids.find(selected))
 		selected = _selected_deposit()
 	var deposit: Dictionary = deposits[_deposit_select.selected] if not selected.is_empty() else {}
-	var linked: bool = _pu_client != null and _pu_client.active and not deposit.is_empty()
-	var ready: bool = _pu_client != null and _pu_client.is_ws_subscribed() and not deposit.is_empty()
+	var can_cmd := bool(_last_orbital.get("can_command_ship", true))
+	var linked: bool = _pu_client != null and _pu_client.active and not deposit.is_empty() and can_cmd
+	var ready: bool = _pu_client != null and _pu_client.is_ws_subscribed() and not deposit.is_empty() and can_cmd
 	_deposit_select.disabled = deposits.is_empty()
 	_prospect_btn.disabled = not ready or not bool(deposit.get("prospect_ready", false))
 	_extract_btn.disabled = not ready or not bool(deposit.get("extract_ready", false))
@@ -966,12 +1085,18 @@ func _update_mining() -> void:
 	if _skip_deposit_btn != null:
 		_skip_deposit_btn.disabled = not linked
 	_sync_extract_button_label()
-	_mining_detail.text = "No deposits in the current mining survey." if deposit.is_empty() else (
-		"%s  |  %.0f m  |  %.1f m/s relative\n%s" % [
+	var hold_txt := "Hold %.0f/%.0f kg · Temp %.0f K" % [
+		float(_last_orbital.get("cargo_mass_kg", 0.0)),
+		float(_last_orbital.get("cargo_cap_kg", 2000.0)),
+		float(_last_orbital.get("temp_k", 300.0)),
+	]
+	_mining_detail.text = ("No deposits in the current mining survey.\n" + hold_txt) if deposit.is_empty() else (
+		"%s  |  %.0f m  |  %.1f m/s relative\n%s  ·  %s" % [
 			str(deposit.get("name", selected)), float(deposit.get("range_m", 0.0)),
 			float(deposit.get("rel_speed_mps", 0.0)),
 			"%s, %.0f kg remaining" % [str(deposit.get("commodity_id", "")).replace("_", " "), float(deposit.get("remaining_kg", 0.0) if deposit.get("remaining_kg") != null else 0.0)]
 				if bool(deposit.get("surveyed", false)) else "Unsurveyed",
+			hold_txt,
 		]
 	)
 
@@ -1072,7 +1197,9 @@ func _build_touch_flight() -> void:
 		_root.add_child(pad)
 		_pads.append(pad)
 	_pads[2].vertical_only = true
-	_flight_tools = HBoxContainer.new()
+	_flight_tools = HFlowContainer.new()
+	_flight_tools.add_theme_constant_override("h_separation", 6)
+	_flight_tools.add_theme_constant_override("v_separation", 4)
 	_root.add_child(_flight_tools)
 	_aux_axes = CheckButton.new()
 	_aux_axes.text = "Roll / lift"
@@ -1084,17 +1211,25 @@ func _build_touch_flight() -> void:
 	)
 	_flight_tools.add_child(_aux_axes)
 	_sensitivity = OptionButton.new()
+	_sensitivity.name = "MobileTouchGainSelect"
 	_sensitivity.custom_minimum_size = Vector2(44, 44)
 	for label in ["Low gain", "Normal gain", "High gain"]:
 		_sensitivity.add_item(label)
 	_sensitivity.select(1)
-	_sensitivity.item_selected.connect(func(_index: int) -> void: _reset_pads())
+	_sensitivity.item_selected.connect(func(_index: int) -> void:
+		_reset_pads()
+		_save_touch_tuning()
+	)
 	_flight_tools.add_child(_sensitivity)
 	_deadzone = OptionButton.new()
+	_deadzone.name = "MobileTouchDeadzoneSelect"
 	_deadzone.custom_minimum_size = Vector2(44, 44)
 	for label in ["8% zone", "16% zone", "24% zone"]:
 		_deadzone.add_item(label)
-	_deadzone.item_selected.connect(func(_index: int) -> void: _reset_pads())
+	_deadzone.item_selected.connect(func(_index: int) -> void:
+		_reset_pads()
+		_save_touch_tuning()
+	)
 	_flight_tools.add_child(_deadzone)
 	_sync_touch_flight_visibility()
 
@@ -1104,8 +1239,9 @@ func _layout_touch_flight(origin: Vector2, safe_size: Vector2, cluster_h: float)
 	_flight_info.size.x = maxf(0.0, safe_size.x - 8.0)
 	var pad_h := clampf(safe_size.y - cluster_h - 191.0, 44.0, 112.0)
 	var pad_w := clampf(safe_size.x * 0.21, 70.0, 154.0)
-	var pad_top := safe_size.y - cluster_h - pad_h - 4.0
-	_flight_tools.position = origin + Vector2(0.0, pad_top - 46.0)
+	var pad_top := maxf(184.0, safe_size.y - cluster_h - pad_h - 4.0)
+	_flight_tools.position = origin + Vector2(0.0, maxf(138.0, pad_top - 46.0))
+	_flight_tools.size = Vector2(safe_size.x, 44.0)
 	_pads[0].position = origin + Vector2(0.0, pad_top)
 	_pads[1].position = origin + Vector2(safe_size.x - pad_w, pad_top)
 	_pads[2].position = origin + Vector2(safe_size.x - pad_w * 2.0 - 4.0, pad_top)
