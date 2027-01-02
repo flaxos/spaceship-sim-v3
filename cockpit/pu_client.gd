@@ -442,6 +442,22 @@ func connect_to_server(url: String, token: String, ship: String = "hesper_01", a
 	if _fleet_ops_http != null:
 		_fleet_ops_http.cancel_request()
 	_fleet_ops_in_flight = false
+	for req_node in [_poll_http, _comms_http, _squadron_http, _mining_http, _hangar_http, _career_http, _charter_http, _events_http, _crises_http, _sol_markets_http, _grants_http, _atmosphere_http, _market_http, _logistics_http]:
+		if req_node != null:
+			(req_node as HTTPRequest).cancel_request()
+	_comms_in_flight = false
+	_squadron_in_flight = false
+	_mining_in_flight = false
+	_hangar_in_flight = false
+	_career_in_flight = false
+	_charter_in_flight = false
+	_events_in_flight = false
+	_crises_in_flight = false
+	_sol_markets_in_flight = false
+	_grants_in_flight = false
+	_atmosphere_in_flight = false
+	_market_in_flight_sid = ""
+	_logistics_in_flight = false
 	status_message.emit("Connecting to %s (%s)..." % [server_url, ship_id], false)
 	_open_ws()
 	_start_poll_cycle()
@@ -509,6 +525,81 @@ func _on_ships_completed(result: int, response_code: int, _headers: PackedString
 		available_ships = rows as Array
 		ships_updated.emit(available_ships)
 		_emit_combined_snapshot()
+
+
+func _auth_hint_text() -> String:
+	if OS.has_feature("mobile") or use_mobile_sessions:
+		return "Open Connect to check or re-enter your token."
+	return "Click RE-SYNC LOCAL TOKENS."
+
+
+func reconnect_stream() -> void:
+	if not active:
+		return
+	_auth_blocked = false
+	auth_error_message = ""
+	_close_ws()
+	_poll_in_flight = false
+	if _poll_http != null:
+		_poll_http.cancel_request()
+	status_message.emit("Reconnecting stream to %s (%s)..." % [server_url, ship_id], false)
+	_open_ws()
+	_start_poll_cycle()
+	fetch_available_ships()
+
+
+func _current_ship_roles() -> Array[String]:
+	var roles: Array[String] = []
+	for sv in available_ships:
+		if sv is Dictionary and str((sv as Dictionary).get("ship_id", "")) == ship_id:
+			for rv in Array((sv as Dictionary).get("roles", [])):
+				roles.push_back(str(rv).to_upper())
+			break
+	if roles.is_empty():
+		var pr := str(principal_role).strip_edges().to_upper()
+		if not pr.is_empty():
+			roles.push_back(pr)
+	return roles
+
+
+func _current_ship_permissions() -> Dictionary:
+	var roles := _current_ship_roles()
+	var known := not roles.is_empty()
+	var can_cmd := true
+	var ship_entry_found := false
+	for sv in available_ships:
+		if sv is Dictionary and str((sv as Dictionary).get("ship_id", "")) == ship_id:
+			ship_entry_found = true
+			if (sv as Dictionary).has("controllable"):
+				can_cmd = bool((sv as Dictionary).get("controllable", true))
+			break
+	if not ship_entry_found and known:
+		can_cmd = false
+		for r in roles:
+			if r in ["CAPTAIN", "HELM", "NAVIGATION", "ENGINEERING", "OPS", "TACTICAL", "LOGISTICS"]:
+				can_cmd = true
+				break
+	if str(principal_role).strip_edges().to_upper() == "OBSERVER" and not ship_entry_found:
+		can_cmd = false
+	var can_helm := can_cmd
+	var can_trade := can_cmd
+	if known and can_cmd:
+		can_helm = false
+		can_trade = false
+		for r in roles:
+			if r in ["CAPTAIN", "HELM", "NAVIGATION"]:
+				can_helm = true
+			if r in ["CAPTAIN", "LOGISTICS", "OPS", "ENGINEERING"]:
+				can_trade = true
+		if "ADMIN" in roles and roles.size() == 1:
+			can_helm = true
+			can_trade = true
+	return {
+		"roles": roles,
+		"can_command_ship": can_cmd,
+		"can_helm_ship": can_helm,
+		"can_trade_ship": can_trade,
+	}
 
 
 func disconnect_from_server() -> void:
@@ -777,7 +868,7 @@ func _poll_ws(delta: float) -> void:
 			_ws_poll_timer = 0.0
 		elif mtype in ["auth_error", "session_revoked"]:
 			_close_ws()
-			_handle_auth_failed("WebSocket authentication failed (%s) — click RE-SYNC LOCAL TOKENS." % str(msg.get("reason", mtype)))
+			_handle_auth_failed("WebSocket authentication failed (%s) — %s" % [str(msg.get("reason", mtype)), _auth_hint_text()])
 			return
 		elif mtype in ["subscribe_error", "subscription_revoked"]:
 			_close_ws()
@@ -905,7 +996,7 @@ func _on_poll_completed(result: int, response_code: int, _headers: PackedStringA
 
 	if _poll_stage == 1:
 		if response_code == 401:
-			_handle_auth_failed("Authentication failed (401) — token does not match the running server database. Click RE-SYNC LOCAL TOKENS or check Main Menu.")
+			_handle_auth_failed("Authentication failed (401) — token does not match the running server database. %s" % _auth_hint_text())
 			return
 		if response_code == 200:
 			latest_universe = data
@@ -974,17 +1065,6 @@ func _on_poll_completed(result: int, response_code: int, _headers: PackedStringA
 				fetch_crises()
 			if latest_story_arcs.is_empty() or (_poll_cycle_count % 5) == 0:
 				fetch_story_arcs()
-			if not dock_st.is_empty():
-				_poll_stage = 3
-				var err := _poll_http.request(
-					"%s/api/v2/stations/%s/services" % [server_url, dock_st],
-					_auth_headers(false, false),
-					HTTPClient.METHOD_GET
-				)
-				if err == OK:
-					return
-			if not inspected_station_id.is_empty() and inspected_station_id != dock_st and (not station_services_by_id.has(inspected_station_id) or (_poll_cycle_count % 3) == 0):
-				fetch_station_services(inspected_station_id)
 			if latest_comms.is_empty() or (_poll_cycle_count % 3) == 0:
 				fetch_comms(inspected_station_id)
 			if available_ships.is_empty() or (_poll_cycle_count % 6) == 0:
@@ -1005,6 +1085,17 @@ func _on_poll_completed(result: int, response_code: int, _headers: PackedStringA
 				fetch_ship_grants()
 			if latest_atmosphere.is_empty() or (_poll_cycle_count % 4) == 0:
 				fetch_atmosphere()
+			if not dock_st.is_empty():
+				_poll_stage = 3
+				var err := _poll_http.request(
+					"%s/api/v2/stations/%s/services" % [server_url, dock_st],
+					_auth_headers(false, false),
+					HTTPClient.METHOD_GET
+				)
+				if err == OK:
+					return
+			if not inspected_station_id.is_empty() and inspected_station_id != dock_st and (not station_services_by_id.has(inspected_station_id) or (_poll_cycle_count % 3) == 0):
+				fetch_station_services(inspected_station_id)
 			if latest_standing_orders.is_empty() or (_poll_cycle_count % 4) == 0:
 				_poll_stage = 4
 				var err_so := _poll_http.request(
@@ -1018,7 +1109,7 @@ func _on_poll_completed(result: int, response_code: int, _headers: PackedStringA
 			_emit_combined_snapshot()
 			return
 		elif response_code == 401:
-			_handle_auth_failed("Authentication failed (401) — token rejected. Click RE-SYNC LOCAL TOKENS.")
+			_handle_auth_failed("Authentication failed (401) — token rejected. %s" % _auth_hint_text())
 			return
 		elif response_code == 404:
 			_poll_in_flight = false
@@ -1127,6 +1218,9 @@ func _emit_combined_snapshot() -> void:
 	var insp_st := inspected_station_id if not inspected_station_id.is_empty() else dock_st
 	var insp_svc: Dictionary = station_services_by_id.get(insp_st, {}) if not insp_st.is_empty() else {}
 	var cargo_sum: Dictionary = latest_raw_state.get("cargo_summary", {}) if latest_raw_state.get("cargo_summary") is Dictionary else {}
+	var perms: Dictionary = _current_ship_permissions()
+	var bv_raw: Dictionary = latest_raw_state.get("bridge_view", {}) if latest_raw_state.get("bridge_view") is Dictionary else {}
+	var comms_deck_live: Dictionary = _pick_comms_deck(bv_raw)
 
 	var snap := {
 		"connected": active and not _auth_blocked,
@@ -1135,6 +1229,11 @@ func _emit_combined_snapshot() -> void:
 		"principal_role": principal_role,
 		"principal_name": principal_name,
 		"principal_is_admin": str(principal_role).to_upper() == "ADMIN" or not admin_token.is_empty(),
+		"ship_roles": perms.get("roles", []),
+		"can_command_ship": bool(perms.get("can_command_ship", true)),
+		"can_helm_ship": bool(perms.get("can_helm_ship", true)),
+		"can_trade_ship": bool(perms.get("can_trade_ship", true)),
+		"comms_deck": comms_deck_live,
 		"pending_action": _pending_action_kind if _action_in_flight else "",
 		"universe_id": str(latest_universe.get("universe_id", "ceres_persistent_01")),
 		"server_url": server_url,
@@ -3249,7 +3348,7 @@ func _on_ctrl_completed(result: int, response_code: int, _headers: PackedStringA
 	if not active:
 		return
 	if response_code == 401:
-		_handle_auth_failed("401 Unauthorized on ship command — click RE-SYNC LOCAL TOKENS.")
+		_handle_auth_failed("401 Unauthorized on ship command — %s" % _auth_hint_text())
 		return
 	var raw_txt := body.get_string_from_utf8()
 	var parsed: Variant = JSON.parse_string(raw_txt) if not raw_txt.strip_edges().is_empty() else null
@@ -3654,7 +3753,7 @@ func _on_action_completed(result: int, response_code: int, _headers: PackedStrin
 	var ok := response_code >= 200 and response_code < 300
 
 	if response_code == 401:
-		_handle_auth_failed("401 Unauthorized — click RE-SYNC LOCAL TOKENS to refresh credentials.")
+		_handle_auth_failed("401 Unauthorized — %s" % _auth_hint_text())
 		return
 
 	if kind == "plans":

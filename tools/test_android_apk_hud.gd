@@ -75,5 +75,20 @@ func _run() -> void:
 	if map == null or not map.is_visible_in_tree() or hud.get_drawer_rect().size.x < 747 or map.size.y < 180:
 		_fail("Orbital did not open the full-width map")
 		return
-	print("APK_MOBILE_HUD_OK %s map=%s page=%s tabs=%s" % [version, map.size, hud.get_drawer_rect().size, labels])
+	var map_sz: Vector2 = map.size
+	var page_rect: Rect2 = hud.get_drawer_rect()
+	var page_sz: Vector2 = page_rect.size
+	await _tap(bar.get_child(2))
+	await process_frame
+	var events_btn := hud.find_child("MobilePage_CRISES", true, false) as Button
+	if events_btn == null or not events_btn.is_visible_in_tree():
+		_fail("Pages picker did not expose Events & Comms")
+		return
+	await _tap(events_btn)
+	await process_frame
+	var comms_box := workspace.find_child("PuCommsDeckBox", true, false) as Control
+	if comms_box == null or not comms_box.is_visible_in_tree():
+		_fail("Events deck did not render PuCommsDeckBox in packaged APK")
+		return
+	print("APK_MOBILE_HUD_OK %s map=%s page=%s tabs=%s comms=ok" % [version, map_sz, page_sz, labels])
 	quit()
