@@ -52,6 +52,71 @@
       color: var(--accent-amber);
       margin-top: 4px;
     }
+    .pu-hull-schematic {
+      margin-bottom: 10px;
+      border-top: 1px solid var(--hairline);
+      padding-top: 8px;
+    }
+    .pu-hull-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-bottom: 6px;
+    }
+    .pu-hull-svg-wrap {
+      background: var(--bg-void);
+      border: 1px solid var(--border-muted);
+      border-radius: 4px;
+      padding: 6px 8px;
+      margin-bottom: 8px;
+    }
+    .pu-subsys-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+      gap: 6px;
+      margin-bottom: 6px;
+    }
+    .pu-subsys-chip {
+      border: 1px solid var(--border-muted);
+      border-radius: 4px;
+      padding: 6px 8px;
+      background: var(--bg-panel);
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: var(--ink);
+    }
+    .pu-subsys-bar {
+      block-size: 5px;
+      border-radius: 2px;
+      background: rgba(141, 228, 221, 0.14);
+      overflow: hidden;
+      margin-top: 4px;
+    }
+    .pu-subsys-fill {
+      block-size: 100%;
+      background: var(--accent-green);
+    }
+    .pu-subsys-fill.warn { background: var(--accent-amber); }
+    .pu-subsys-fill.danger { background: var(--danger); }
+    .pu-deck-strip {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .pu-deck-badge {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      padding: 3px 7px;
+      border-radius: 3px;
+      border: 1px solid var(--border-muted);
+      background: var(--bg-void);
+      color: var(--muted);
+    }
+    .pu-deck-badge.ok { border-color: rgba(45, 212, 191, 0.45); color: var(--accent-green); }
+    .pu-deck-badge.warn { border-color: var(--accent-amber); color: var(--accent-amber); }
+    .pu-deck-badge.danger { border-color: var(--alert-red); color: var(--danger); }
     .pu-topbar {
       display: flex;
       flex-wrap: wrap;
@@ -1596,6 +1661,15 @@
                 <button id="puBridgeCutBtn" class="btn danger" data-variant="cut-thrust" type="button">Cut thrust</button>
               </div>
             </div>
+            <div id="puHullSchematicCard" class="pu-hull-schematic" data-pu-decks="flight combat fleet">
+              <div class="pu-hull-head">
+                <span style="font-size:13px;color:var(--accent-teal);font-weight:700;">Hull &amp; subsystem integrity</span>
+                <span id="puHullSchematicPill" class="pill ok mono">Hull 100% · [ACTUAL]</span>
+              </div>
+              <div id="puHullSchematicSvgWrap" class="pu-hull-svg-wrap" aria-hidden="true"></div>
+              <div id="puHullSubsysGrid" class="pu-subsys-grid" role="status" aria-live="polite"></div>
+              <div id="puHullDeckStrip" class="pu-deck-strip"></div>
+            </div>
             <div id="puCombatBox" data-pu-decks="combat" data-pu-tier="advanced" style="margin-bottom:10px;border-top:1px solid rgba(141,228,221,0.18);padding-top:8px;">
               <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:4px;">
                 <span style="font-size:11px;color:#8de4dd;letter-spacing:0.06em;font-weight:700;">WEAPONS, DEFENCE &amp; SALVAGE</span>
@@ -1742,7 +1816,7 @@
                     <button id="puClaimEngBtn" class="btn teal" type="button" aria-pressed="false">CLAIM ENG</button>
                     <button id="puClaimOpsBtn" class="btn teal" type="button" aria-pressed="false">CLAIM OPS</button>
                     <button id="puRadiatorToggleBtn" class="btn teal" type="button" aria-pressed="true">RADIATORS: EXT</button>
-                    <button id="puJuiceBtn" class="btn amber" type="button">INJECT G-JUICE (3)</button>
+                    <button id="puJuiceBtn" class="btn amber" type="button">Use acceleration aid (3)</button>
                     <button id="puJammerToggleBtn" class="btn amber" type="button" aria-pressed="false">EW JAMMER: OFF</button>
                   </div>
                   <div class="pu-input-row" style="flex-wrap:wrap;margin-bottom:6px;">
@@ -2157,13 +2231,13 @@
                         <option value="ceres_low_depot">Ceres Low Depot</option>
                         <option value="ceres_high_depot">Ceres High Depot</option>
                         <option value="hygiea_shipyard">Hygiea Shipyard</option>
-                        <option value="tycho_station">Tycho Station</option>
+                        <option value="tycho_station">Wick Yard</option>
                       </select>
                       <label for="puCoRouteDst" style="font-size:11px;color:#8de4dd;">TO:</label>
                       <select id="puCoRouteDst" name="dest_station_id" class="pu-input mono" style="min-width:0;flex:1 1 120px;max-width:100%;">
                         <option value="ceres_high_depot">Ceres High Depot</option>
                         <option value="ceres_low_depot">Ceres Low Depot</option>
-                        <option value="tycho_station">Tycho Station</option>
+                        <option value="tycho_station">Wick Yard</option>
                         <option value="hygiea_shipyard">Hygiea Shipyard</option>
                       </select>
                       <label for="puCoRouteComm" style="font-size:11px;color:#8de4dd;">CARGO:</label>
@@ -2327,7 +2401,7 @@
                 </select>
                 <label for="puWipeDriveSelect" class="visually-hidden">Starter drive after server wipe</label>
                 <select id="puWipeDriveSelect" class="pu-input" aria-label="Starter drive profile after server wipe">
-                  <option value="epstein_torch">Epstein Torch (Default)</option>
+                  <option value="epstein_torch">Longburn drive (Default)</option>
                   <option value="fusion_torch">D-He3 Torch</option>
                   <option value="ceres_courier_ntr">Dawn NTR</option>
                 </select>
@@ -2357,7 +2431,7 @@
                   </select>
                   <label for="puSpawnDriveSelect" class="visually-hidden">Drive profile to spawn with</label>
                   <select id="puSpawnDriveSelect" class="pu-input" aria-label="Spawn drive profile">
-                    <option value="epstein_torch">Epstein Torch</option>
+                    <option value="epstein_torch">Longburn drive</option>
                     <option value="fusion_torch">D-He3 Torch</option>
                     <option value="ceres_courier_ntr">Dawn NTR</option>
                   </select>

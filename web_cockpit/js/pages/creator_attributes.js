@@ -251,7 +251,7 @@ function renderBalancePane() {
     const pObj = currentPack.physiology_and_ew || {};
     const psObj = stockBaseline.physiology_and_ew || {};
     const pSpecs = [
-      ["g_juice_tolerance_mult", "G-Juice G-Tolerance Multiplier", 1.1, 2.5, 0.05, "×"],
+      ["g_juice_tolerance_mult", "Acceleration Aid G-Tolerance Multiplier", 1.1, 2.5, 0.05, "×"],
       ["jammer_power_mw", "Active EM/IR Jammer Bus Draw", 0.4, 4.0, 0.05, " MW"],
       ["lidar_ping_energy_mj", "Active LIDAR Ping Capacitor Draw", 0.25, 5.0, 0.05, " MJ"],
       ["heatsink_margin_warn_k", "Heatsink Saturation Caution Margin", 10, 120, 5, " K"],
@@ -330,7 +330,7 @@ function renderAiPane() {
       ["salvo_engage_range_m", "AGGRESSIVE Guided Salvo Range", 1500, 12000, 250, " m"],
       ["rocket_salvo_range_m", "AGGRESSIVE Unguided Rocket Range", 800, 5000, 100, " m"],
       ["helm_aggressive_close_m", "Helm AGGRESSIVE Boresight Close-In", 900, 6000, 100, " m"],
-      ["command_juice_stress_threshold", "Command Auto-Juice Crew Stress Gate", 0.45, 0.95, 0.02, ""],
+      ["command_juice_stress_threshold", "Command Auto-Acceleration-Aid Crew Stress Gate", 0.45, 0.95, 0.02, ""],
     ];
     woBox.replaceChildren();
     for (const [field, label, minV, maxV, stepV, unit] of specs) {

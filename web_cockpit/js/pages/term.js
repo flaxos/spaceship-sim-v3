@@ -83,7 +83,7 @@ const form = el("form", {
     hintLine.textContent = "";
     runCmd(val);
   },
-}, cmdInput, el("button", { type: "submit", className: "btn teal", textContent: "RUN" }));
+}, cmdInput, el("button", { type: "submit", className: "btn teal", textContent: "Run" }));
 
 cmdInput.addEventListener("keydown", (ev) => {
   if (ev.key === "ArrowUp") {
@@ -112,7 +112,7 @@ cmdInput.addEventListener("keydown", (ev) => {
 
 const quickChips = el("div", { className: "btn-row", style: "margin-bottom:8px;" },
   ...["status", "help", "alerts", "ack all", "ping", "lock", "salvo 2", "pdcburst", "juice", "pin waypoint 0,0,0 MARK", "plan cool drive and retract radiators"].map((q) =>
-    el("button", { type: "button", className: "btn", textContent: q.startsWith("plan") ? "PLAN EXAMPLE" : (q.startsWith("pin ") ? "PIN MARK" : q), onClick: () => runCmd(q) })
+    el("button", { type: "button", className: "btn", textContent: q.startsWith("plan") ? "Plan example" : (q.startsWith("pin ") ? "Pin mark" : q), onClick: () => runCmd(q) })
   )
 );
 

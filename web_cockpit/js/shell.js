@@ -4,15 +4,15 @@ import { bridgeClassLabel, contactLabel, formatMissionClock, outcomeLabel } from
 import { initTooltips } from "./tooltips.js";
 
 const STATIONS = [
-  { href: "/index.html", id: "hub", label: "HUB", icon: "drydock_hull" },
-  { href: "/universe", id: "universe", label: "PU", icon: "helm_nav" },
-  { href: "/term", id: "term", label: "TERM", icon: "bus_power" },
-  { href: "/engineering", id: "engineering", label: "ENG", icon: "reactor" },
-  { href: "/ops", id: "ops", label: "OPS", icon: "target_lock" },
-  { href: "/tactical", id: "tactical", label: "TACTICAL", icon: "pdc_arc" },
-  { href: "/helm", id: "helm", label: "HELM", icon: "helm_nav" },
-  { href: "/command", id: "command", label: "CMD", icon: "command_c2" },
-  { href: "/studio", id: "studio", label: "STUDIO", icon: "boresight" },
+  { href: "/index.html", id: "hub", label: "Hub", icon: "drydock_hull" },
+  { href: "/universe", id: "universe", label: "Universe", icon: "helm_nav" },
+  { href: "/term", id: "term", label: "Terminal", icon: "bus_power" },
+  { href: "/engineering", id: "engineering", label: "Engineering", icon: "reactor" },
+  { href: "/ops", id: "ops", label: "Ops", icon: "target_lock" },
+  { href: "/tactical", id: "tactical", label: "Tactical", icon: "pdc_arc" },
+  { href: "/helm", id: "helm", label: "Helm", icon: "helm_nav" },
+  { href: "/command", id: "command", label: "Command", icon: "command_c2" },
+  { href: "/studio", id: "studio", label: "Studio", icon: "boresight" },
 ];
 
 export function mountShell(client, activeStationId) {
@@ -48,9 +48,9 @@ export function mountShell(client, activeStationId) {
   shipSel.addEventListener("change", () => client.selectShip(shipSel.value));
 
   const palSel = el("select", { className: "field", "aria-label": "Color palette" },
-    el("option", { value: "DEFAULT", textContent: "DEFAULT" }),
-    el("option", { value: "HIGH_CONTRAST", textContent: "HI-CONTRAST" }),
-    el("option", { value: "TRITANOPIA", textContent: "TRITANOPIA" })
+    el("option", { value: "DEFAULT", textContent: "Default" }),
+    el("option", { value: "HIGH_CONTRAST", textContent: "High contrast" }),
+    el("option", { value: "TRITANOPIA", textContent: "Tritanopia" })
   );
   palSel.value = getPalette();
   palSel.addEventListener("change", () => setPalette(palSel.value));
@@ -59,15 +59,16 @@ export function mountShell(client, activeStationId) {
   });
 
   const scaleSel = el("select", { className: "field", "aria-label": "Text size" },
-    el("option", { value: "0.95", textContent: "TEXT 95%" }),
-    el("option", { value: "1", textContent: "TEXT 100%" }),
-    el("option", { value: "1.15", textContent: "TEXT 115%" }),
-    el("option", { value: "1.3", textContent: "TEXT 130%" }),
-    el("option", { value: "1.45", textContent: "TEXT 145%" })
+    el("option", { value: "0.95", textContent: "Text 95%" }),
+    el("option", { value: "1", textContent: "Text 100%" }),
+    el("option", { value: "1.15", textContent: "Text 115%" }),
+    el("option", { value: "1.3", textContent: "Text 130%" }),
+    el("option", { value: "1.45", textContent: "Text 145%" }),
+    el("option", { value: "2", textContent: "Text 200%" })
   );
   const initScale = getTextScale();
   if (!Array.from(scaleSel.options).some((o) => o.value === initScale)) {
-    scaleSel.appendChild(el("option", { value: initScale, textContent: `TEXT ${Math.round(Number(initScale) * 100)}%` }));
+    scaleSel.appendChild(el("option", { value: initScale, textContent: `Text ${Math.round(Number(initScale) * 100)}%` }));
   }
   scaleSel.value = initScale;
   scaleSel.addEventListener("change", () => setTextScale(scaleSel.value));
@@ -75,22 +76,22 @@ export function mountShell(client, activeStationId) {
     if (ev.detail) scaleSel.value = ev.detail;
   });
 
-  const bridgePill = el("span", { className: "pill muted", textContent: "BRIDGE: —" });
-  const condPill = el("span", { className: "pill ok", textContent: "COND GREEN" });
-  const linkPill = el("span", { className: "pill warn", textContent: "LINKING..." });
-  const crewBtn = el("button", { type: "button", className: "btn", textContent: "CREW / HANDOFF" });
-  const pairBtn = el("button", { type: "button", className: "btn teal", textContent: "CREW PAIRING" });
+  const bridgePill = el("span", { className: "pill muted", textContent: "Bridge: —" });
+  const condPill = el("span", { className: "pill ok", textContent: "Condition Green" });
+  const linkPill = el("span", { className: "pill warn", textContent: "Connecting" });
+  const crewBtn = el("button", { type: "button", className: "btn", textContent: "Crew / Handoff" });
+  const pairBtn = el("button", { type: "button", className: "btn teal", textContent: "Connection & pairing" });
 
   const controls = el("div", { className: "topbar-controls" }, shipSel, palSel, scaleSel, bridgePill, condPill, linkPill, crewBtn, pairBtn);
   header.replaceChildren(brand, nav, controls);
 
   // Persistent sim-offline stale warning banner (hidden when sim link is healthy)
   const offlineStrip = el("div", { className: "topbar-offline", role: "alert", hidden: true });
-  const offlineMsgEl = el("span", { textContent: "⚠ SIMULATION BRIDGE OFFLINE — Telemetry paused; waiting for automatic reconnect..." });
+  const offlineMsgEl = el("span", { textContent: "Simulation bridge offline — Telemetry paused; waiting for automatic reconnect." });
   const offlineResyncBtn = el("button", {
     type: "button",
     className: "btn amber",
-    textContent: "RESYNC NOW",
+    textContent: "Resync now",
     onClick: () => client.resyncNow(),
   });
   offlineStrip.append(offlineMsgEl, offlineResyncBtn);
@@ -107,7 +108,7 @@ export function mountShell(client, activeStationId) {
   const alertAckBtn = el("button", {
     type: "button",
     className: "btn amber",
-    textContent: "ACK ALERTS",
+    textContent: "Acknowledge alerts",
     onClick: () => client.sendShipOS("ack all"),
   });
   alertStrip.append(alertMsgEl, alertAckBtn);
@@ -120,7 +121,7 @@ export function mountShell(client, activeStationId) {
     "aria-live": "polite",
     hidden: true,
   });
-  const debriefBadgeEl = el("span", { className: "pill ok", textContent: "SORTIE COMPLETE" });
+  const debriefBadgeEl = el("span", { className: "pill ok", textContent: "Sortie complete" });
   const debriefMetricsEl = el("span", { className: "debrief-metrics", textContent: "" });
   const debriefSummaryEl = el("div", { className: "debrief-summary" }, debriefBadgeEl, debriefMetricsEl);
   let dismissedDebriefKey = "";
@@ -129,7 +130,7 @@ export function mountShell(client, activeStationId) {
     id: "debrief-dismiss-btn",
     type: "button",
     className: "btn",
-    textContent: "DISMISS",
+    textContent: "Dismiss",
     onClick: () => {
       dismissedDebriefKey = activeDebriefKey;
       debriefStrip.hidden = true;
@@ -144,11 +145,11 @@ export function mountShell(client, activeStationId) {
 
   // Native <dialog> Pairing & Auth Modal (Modern Web Guidance compliant: no manual role/aria-modal)
   const dlg = el("dialog", { id: "pair-dialog", "aria-labelledby": "pair-dlg-title" });
-  const dlgTitle = el("h1", { id: "pair-dlg-title", className: "panel-title", style: "font-size:15px;margin-bottom:10px;", textContent: "BRIDGE STATION PAIRING" });
-  const pinInput = el("input", { className: "field", placeholder: "6-digit Pairing PIN", maxLength: "6", style: "inline-size:160px;" });
-  const claimBtn = el("button", { type: "button", className: "btn green", textContent: "CLAIM PIN" });
+  const dlgTitle = el("h1", { id: "pair-dlg-title", className: "panel-title", style: "font-size:15px;margin-bottom:10px;", textContent: "Connection & station pairing" });
+  const pinInput = el("input", { className: "field", placeholder: "6-digit pairing PIN", maxLength: "6", style: "inline-size:160px;" });
+  const claimBtn = el("button", { type: "button", className: "btn green", textContent: "Claim PIN" });
   const tokInput = el("input", { className: "field", placeholder: "Or paste crew access key", type: "password", style: "flex:1 1 200px;" });
-  const tokBtn = el("button", { type: "button", className: "btn teal", textContent: "CONNECT KEY" });
+  const tokBtn = el("button", { type: "button", className: "btn teal", textContent: "Connect key" });
 
   // Admin QR generator block (visible when principal has admin scope)
   const adminBox = el("div", { style: "margin-top:14px;padding-top:12px;border-top:1px solid var(--border-muted);display:none;" });
@@ -171,23 +172,23 @@ export function mountShell(client, activeStationId) {
   genStation.addEventListener("change", () => {
     if (genStation.value === "tactical") genScope.value = "seat:tactical,shipos:exec";
   });
-  const genBtn = el("button", { type: "button", className: "btn amber", textContent: "GENERATE QR + PIN" });
+  const genBtn = el("button", { type: "button", className: "btn amber", textContent: "Generate QR + PIN" });
   const qrOut = el("div", { style: "margin-top:10px;display:flex;gap:14px;align-items:center;flex-wrap:wrap;" });
   adminBox.append(
-    el("div", { className: "kv-label", style: "margin-bottom:6px;", textContent: "ISSUE NEW DEVICE PAIRING CODE (ADMIN)" }),
+    el("div", { className: "kv-label", style: "margin-bottom:6px;", textContent: "Issue device pairing code (Admin)" }),
     el("div", { className: "btn-row" }, genStation, genScope, genBtn),
     qrOut
   );
 
   const closeForm = el("form", { method: "dialog", style: "margin-top:14px;display:flex;justify-content:flex-end;" },
-    el("button", { className: "btn", value: "close", textContent: "CLOSE" })
+    el("button", { className: "btn", value: "close", textContent: "Close" })
   );
 
   dlg.append(
     dlgTitle,
-    el("div", { className: "kv-label", style: "margin-bottom:4px;", textContent: "JOIN WITH 6-DIGIT PAIRING PIN" }),
+    el("div", { className: "kv-label", style: "margin-bottom:4px;", textContent: "Join with 6-digit pairing PIN" }),
     el("div", { className: "btn-row", style: "margin-bottom:12px;" }, pinInput, claimBtn),
-    el("div", { className: "kv-label", style: "margin-bottom:4px;", textContent: "DIRECT CREW ACCESS KEY" }),
+    el("div", { className: "kv-label", style: "margin-bottom:4px;", textContent: "Direct crew access key" }),
     el("div", { className: "btn-row" }, tokInput, tokBtn),
     adminBox,
     closeForm
@@ -456,24 +457,24 @@ export function mountShell(client, activeStationId) {
   const updateLinkUI = () => {
     if (!client.token || !client.principal) {
       linkPill.className = "pill danger";
-      linkPill.textContent = "AUTH NEEDED";
+      linkPill.textContent = "Auth required";
       offlineStrip.hidden = true;
       return;
     }
     if (!client.connected) {
       linkPill.className = "pill warn";
-      linkPill.textContent = "RECONNECTING...";
+      linkPill.textContent = "Reconnecting";
       offlineStrip.hidden = true;
       return;
     }
     if (!client.simOnline) {
       linkPill.className = "pill danger";
-      linkPill.textContent = "SIM OFFLINE · STALE";
+      linkPill.textContent = "Sim offline · Stale";
       offlineStrip.hidden = false;
       return;
     }
     linkPill.className = "pill ok";
-    linkPill.textContent = `LIVE · ${client.principal?.label || "WS"}`;
+    linkPill.textContent = `Live · ${client.principal?.label || "WS"}`;
     offlineStrip.hidden = true;
   };
 
@@ -513,10 +514,10 @@ export function mountShell(client, activeStationId) {
       handoffStrip.hidden = true;
       if (outgoing.length > 0) {
         crewBtn.className = "btn amber";
-        crewBtn.textContent = `HANDOFF OUT (${outgoing.length})`;
+        crewBtn.textContent = `Handoff out (${outgoing.length})`;
       } else {
         crewBtn.className = "btn";
-        crewBtn.textContent = "CREW / HANDOFF";
+        crewBtn.textContent = "Crew / Handoff";
       }
     }
   };

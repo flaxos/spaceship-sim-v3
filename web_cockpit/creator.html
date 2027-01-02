@@ -910,6 +910,7 @@
         <div id="overlayMeta" class="creator-sub">Connecting to studio workspace…</div>
       </div>
       <div class="creator-auth-bar">
+        <span id="creatorSimBadge" class="pill warn" title="Isolated simulation workspace — edits do not alter the live Persistent Universe until deployed">SIMULATED</span>
         <span id="writeAccessBadge" class="pill muted">CHECKING</span>
         <input id="creatorTokenInput" type="password" placeholder="Admin / Bearer Token (PU)" aria-label="Bearer token">
         <button id="creatorTokenBtn" type="button" class="btn teal">AUTH</button>
@@ -953,7 +954,7 @@
             <div class="field">
               <label for="csWizShipDrive">Drive Profile</label>
               <select id="csWizShipDrive">
-                <option value="epstein_torch">Epstein Torch</option>
+                <option value="epstein_torch">Longburn drive</option>
                 <option value="fusion_torch">D-He3 Fusion Torch</option>
                 <option value="ceres_courier_ntr">Dawn NTR</option>
               </select>
@@ -1238,12 +1239,12 @@
             </div>
             <div class="field">
               <label for="engName">Drive Designation</label>
-              <input id="engName" type="text" value="Sol-II High-Isp Epstein Torch">
+              <input id="engName" type="text" value="Sol-II High-Isp Longburn drive">
             </div>
             <div class="field">
               <label for="engFamily">Propulsion Family</label>
               <select id="engFamily">
-                <option value="EPSTEIN_TORCH">EPSTEIN_TORCH (Isp ≤ 350,000s)</option>
+                <option value="EPSTEIN_TORCH">LONGBURN_DRIVE (Isp ≤ 350,000 s)</option>
                 <option value="FUSION_TORCH">FUSION_TORCH (D-He3 Magnetic)</option>
                 <option value="NUCLEAR_THERMAL">NUCLEAR_THERMAL (Isp ≤ 2,500s)</option>
                 <option value="ELECTRIC">ELECTRIC (Jet Power Bounded)</option>
@@ -1901,11 +1902,11 @@
               </div>
               <div class="field" style="grid-column: 1 / -1;">
                 <label for="msnCtrTitle">Contract Title</label>
-                <input id="msnCtrTitle" name="contract_title" type="text" aria-invalid="false" value="Haul Refined Ice Core Pod to Tycho South Collar">
+                <input id="msnCtrTitle" name="contract_title" type="text" aria-invalid="false" value="Haul Refined Ice Core Pod to Wick South Collar">
               </div>
               <div class="field">
                 <label for="msnCtrCustomer">Customer / Issuer</label>
-                <input id="msnCtrCustomer" name="contract_customer" type="text" aria-invalid="false" value="Tycho Union Logistics">
+                <input id="msnCtrCustomer" name="contract_customer" type="text" aria-invalid="false" value="Belt Yard Union Logistics">
               </div>
               <div class="field">
                 <label for="msnCtrCargo">Cargo Label</label>
@@ -2199,7 +2200,7 @@
           <div class="section-divider">INITIAL FACTION REPUTATION STANDINGS</div>
           <div class="form-grid">
             <div class="field">
-              <label for="storyInitRepTycho">Tycho Union</label>
+              <label for="storyInitRepTycho">Belt Yard Union</label>
               <input id="storyInitRepTycho" type="number" min="-100" max="100" value="0">
             </div>
             <div class="field">
@@ -2483,7 +2484,7 @@
             <div class="field">
               <label for="dirSpawnDrive">Propulsion Profile</label>
               <select id="dirSpawnDrive">
-                <option value="epstein_torch">Epstein Torch</option>
+                <option value="epstein_torch">Longburn drive</option>
                 <option value="fusion_torch">D-He3 Fusion Torch</option>
                 <option value="ceres_courier_ntr">Dawn NTR</option>
                 <option value="electric_ion">Electric Ion</option>
@@ -3367,14 +3368,14 @@
         <!-- SUB-PANE 3: Δv & TRANSFER REACHABILITY MATRIX -->
         <div id="starPaneMatrix" class="hidden">
           <div tabindex="0" role="region" aria-labelledby="starTransferCap" class="attr-table-wrapper">
-            <table class="attr-table" style="--col-2:'Regime';--col-3:'Dawn NTR (900s)';--col-4:'Epstein Torch (110ks)';">
+            <table class="attr-table" style="--col-2:'Regime';--col-3:'Dawn NTR (900 s)';--col-4:'Longburn drive (110 ks)';">
               <caption id="starTransferCap">STATION-TO-STATION Δv, FLIGHT TIME &amp; REFUEL REACHABILITY</caption>
               <thead>
                 <tr>
                   <th scope="col">ROUTE (ORIGIN → DEST)</th>
                   <th scope="col">REGIME</th>
-                  <th scope="col">DAWN NTR (`Isp` 900s)</th>
-                  <th scope="col">EPSTEIN TORCH (`Isp` 110ks)</th>
+                  <th scope="col">DAWN NTR (`Isp` 900 s)</th>
+                  <th scope="col">LONGBURN DRIVE (`Isp` 110 ks)</th>
                 </tr>
               </thead>
               <tbody id="starTransferTbody"></tbody>
@@ -3424,7 +3425,7 @@
             <div id="starMetricNtr" class="metric-val">--</div>
           </div>
           <div class="metric-box">
-            <div class="metric-lbl">EPSTEIN NETWORK</div>
+            <div class="metric-lbl">LONGBURN NETWORK</div>
             <div id="starMetricEpstein" class="metric-val ok">--</div>
           </div>
           <div class="metric-box">
@@ -3433,7 +3434,7 @@
           </div>
         </div>
 
-        <div id="starStatusToast" class="status-toast" aria-live="polite">Ready — drag orbits on the 2D Keplerian canvas, configure station berths, or inspect the NTR/Epstein Δv matrix.</div>
+        <div id="starStatusToast" class="status-toast" aria-live="polite">Ready — drag orbits on the 2D Keplerian canvas, configure station berths, or inspect the NTR/Longburn Δv matrix.</div>
 
         <div class="section-divider">OVERLAY PERSISTENCE &amp; EXPORT</div>
         <div class="btn-row">
@@ -3477,7 +3478,7 @@
           </div>
           <div class="field">
             <label for="kbDesc">Engineering &amp; Livery Notes</label>
-            <input id="kbDesc" type="text" value="Twin-nacelle fast escort kitbash with sapphire-violet Epstein plume.">
+            <input id="kbDesc" type="text" value="Twin-nacelle fast escort kitbash with sapphire-violet longburn plume.">
           </div>
         </div>
 
@@ -3662,7 +3663,7 @@
               </div>
             </div>
             <div class="field">
-              <label>Main Epstein Drive Bell Stern Offset (m)</label>
+              <label>Main Longburn Drive Bell Stern Offset (m)</label>
               <div class="kb-vec3-inline">
                 <input id="kbDriveX" class="attr-num compact" type="number" step="0.2" aria-label="Drive bell X meters">
                 <input id="kbDriveY" class="attr-num compact" type="number" step="0.2" aria-label="Drive bell Y meters">
@@ -3874,7 +3875,7 @@
 
           <div class="section-divider">BIND &amp; APPLY KITBASH RIG TO CUSTOM `CS-01` HULL</div>
           <div class="msn-brief-card" style="margin-block-end:10px;">
-            <strong>End-to-End Drydock, FlightView &amp; `/studio` Propagation (`ADR-102`):</strong> Applying this kitbash rig onto a custom `CS-01` hull writes verified 1:1 socket coordinates, modular sub-parts, PBR livery, Epstein Mach-diamond plume colors, bridge audio cues, and linked `/studio` MFD layout directly into `content/hulls/&lt;hull_id&gt;.json` (zero byte overhead on stock scenarios).
+            <strong>End-to-End Drydock, FlightView &amp; `/studio` Propagation (`ADR-102`):</strong> Applying this kitbash rig onto a custom `CS-01` hull writes verified 1:1 socket coordinates, modular sub-parts, PBR livery, Longburn Mach-diamond plume colors, bridge audio cues, and linked `/studio` MFD layout directly into `content/hulls/&lt;hull_id&gt;.json` (zero byte overhead on stock scenarios).
           </div>
           <div class="form-grid" style="margin-block-end:8px;">
             <div class="field">
@@ -3926,7 +3927,7 @@
           </div>
         </div>
 
-        <div id="kbStatusToast" class="status-toast" aria-live="polite">Ready — drag hardpoint sockets on the 1:1 orthographic schematic, attach kitbash pods, or tune Epstein Mach-diamond plume &amp; audio FX.</div>
+        <div id="kbStatusToast" class="status-toast" aria-live="polite">Ready — drag hardpoint sockets on the 1:1 orthographic schematic, attach kitbash pods, or tune Longburn Mach-diamond plume &amp; audio FX.</div>
 
         <div class="section-divider">OVERLAY PERSISTENCE &amp; EXPORT</div>
         <div class="btn-row">
@@ -4212,9 +4213,9 @@
         <div id="pgPaneTheme" hidden role="tabpanel" aria-labelledby="pgTabTheme">
           <div class="section-divider">UI / HUD THEME PALETTE STUDIO (WCAG `≥ 4.5:1` LEGIBILITY VERIFIED)</div>
           <div class="msn-toolbar">
-            <button id="thPresetMcrnBtn" type="button" class="btn">PRESET: MCRN AMBER</button>
-            <button id="thPresetBelterBtn" type="button" class="btn">PRESET: TYCHO HIGH-CONTRAST</button>
-            <button id="thPresetUnnBtn" type="button" class="btn">PRESET: UNN COBALT</button>
+            <button id="thPresetMcrnBtn" type="button" class="btn">Preset: Amber tactical</button>
+            <button id="thPresetBelterBtn" type="button" class="btn">Preset: Belt high-contrast</button>
+            <button id="thPresetUnnBtn" type="button" class="btn">Preset: Deep cobalt</button>
           </div>
           <div class="form-grid" style="margin-block-end:8px;">
             <div class="field">
@@ -4223,7 +4224,7 @@
             </div>
             <div class="field">
               <label for="thTitle">Theme Title</label>
-              <input id="thTitle" type="text" value="MCRN Tactical Amber &amp; Obsidian">
+              <input id="thTitle" type="text" value="Amber Tactical &amp; Obsidian">
             </div>
             <div class="field">
               <label for="thBgPanelHex">Panel Surface</label>

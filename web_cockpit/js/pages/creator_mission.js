@@ -1429,7 +1429,7 @@ function wireMissionEditorEvents() {
       id: `freight_run_${n}`,
       kind: firstCargo && firstBerth ? "haul_salvage" : "contested_delivery",
       title: `Belt Freight Delivery ${n}`,
-      customer: "Tycho Union Logistics",
+      customer: "Belt Yard Union Logistics",
       cargo_label: "Refined Ice Core (480 kg)",
       ...(firstCargo ? { target_id: firstCargo } : {}),
       ...(firstBerth ? { dest_berth: firstBerth } : {}),
