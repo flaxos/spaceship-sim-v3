@@ -13,7 +13,8 @@
 | --- | --- |
 | [Repository working rules](../AGENTS.md) | Checkout, ownership, verification and handoff |
 | [Game design (GDD)](../GDD.md) | Product direction, player experience and the simulation premise |
-| [Living Sol A0–A9 sprint status](persistent/LIVING_SOL_ADVENTURES_ROADMAP.md#current-sprint-status) | Current gameplay sequence, dependencies and acceptance |
+| [Living Sol A0–A10 sprint status](persistent/LIVING_SOL_ADVENTURES_ROADMAP.md#current-sprint-status) | Current gameplay sequence, dependencies and acceptance |
+| [A10 ShipOS operational UI & STE-300 modernisation](persistent/LIVING_SOL_A10_SHIPOS_MODERNISATION.md) | A10.0–A10.6 design system, STE-300 copy standard, surface inventory and release gates |
 | [Android flight-client parity plan](persistent/ANDROID_FLIGHT_PARITY_PLAN.md) | A6M handset UAT blocker, touch Helm, civilian web parity and packaged release |
 | [Repository delivery ledger](../ROADMAP.md) | Cross-track status, legacy sprint records and outstanding gates |
 | [Persistent Universe technical design (TDD)](persistent/PERSISTENT_UNIVERSE_TDD.md) | Approved product requirements and original architecture, proposals and test matrix |
