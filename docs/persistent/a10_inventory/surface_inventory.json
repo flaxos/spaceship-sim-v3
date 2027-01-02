@@ -38,11 +38,11 @@
           "line": 1099,
           "text": "",
           "js_refs": [
-            "web_cockpit/js/pages/universe.js:10149",
-            "web_cockpit/js/pages/universe.js:10214",
-            "web_cockpit/js/pages/universe.js:10310",
-            "web_cockpit/js/pages/universe.js:10311",
-            "web_cockpit/js/pages/universe.js:10312"
+            "web_cockpit/js/pages/universe.js:10151",
+            "web_cockpit/js/pages/universe.js:10216",
+            "web_cockpit/js/pages/universe.js:10312",
+            "web_cockpit/js/pages/universe.js:10313",
+            "web_cockpit/js/pages/universe.js:10314"
           ]
         },
         {
@@ -215,9 +215,9 @@
           "text": "Resume opener",
           "js_refs": [
             "web_cockpit/js/pages/universe.js:4695",
-            "web_cockpit/js/pages/universe.js:9069",
-            "web_cockpit/js/pages/universe.js:9070",
-            "web_cockpit/js/pages/universe.js:9070"
+            "web_cockpit/js/pages/universe.js:9071",
+            "web_cockpit/js/pages/universe.js:9072",
+            "web_cockpit/js/pages/universe.js:9072"
           ]
         },
         {
@@ -233,7 +233,7 @@
           "line": 1138,
           "text": "Bridge stations",
           "js_refs": [
-            "web_cockpit/js/pages/universe.js:10145"
+            "web_cockpit/js/pages/universe.js:10147"
           ]
         },
         {
@@ -268,7 +268,7 @@
           "text": "1x",
           "js_refs": [
             "data-simple-rate@web_cockpit/js/pages/universe.js:3601",
-            "data-simple-rate@web_cockpit/js/pages/universe.js:10012"
+            "data-simple-rate@web_cockpit/js/pages/universe.js:10014"
           ]
         },
         {
@@ -287,7 +287,7 @@
           "text": "4x",
           "js_refs": [
             "data-simple-rate@web_cockpit/js/pages/universe.js:3601",
-            "data-simple-rate@web_cockpit/js/pages/universe.js:10012"
+            "data-simple-rate@web_cockpit/js/pages/universe.js:10014"
           ]
         },
         {
@@ -306,7 +306,7 @@
           "text": "8x",
           "js_refs": [
             "data-simple-rate@web_cockpit/js/pages/universe.js:3601",
-            "data-simple-rate@web_cockpit/js/pages/universe.js:10012"
+            "data-simple-rate@web_cockpit/js/pages/universe.js:10014"
           ]
         },
         {
@@ -325,7 +325,7 @@
           "text": "16x",
           "js_refs": [
             "data-simple-rate@web_cockpit/js/pages/universe.js:3601",
-            "data-simple-rate@web_cockpit/js/pages/universe.js:10012"
+            "data-simple-rate@web_cockpit/js/pages/universe.js:10014"
           ]
         },
         {
@@ -793,7 +793,7 @@
             "web_cockpit/js/pages/universe.js:6644",
             "web_cockpit/js/pages/universe.js:6876",
             "web_cockpit/js/pages/universe.js:6876",
-            "web_cockpit/js/pages/universe.js:9024"
+            "web_cockpit/js/pages/universe.js:9026"
           ]
         },
         {
@@ -809,7 +809,7 @@
           "line": 1338,
           "text": "Start watch brief",
           "js_refs": [
-            "web_cockpit/js/pages/universe.js:8597"
+            "web_cockpit/js/pages/universe.js:8599"
           ]
         },
         {
@@ -825,8 +825,8 @@
           "line": 1339,
           "text": "Serve meal",
           "js_refs": [
-            "web_cockpit/js/pages/universe.js:8598",
-            "web_cockpit/js/pages/universe.js:8604"
+            "web_cockpit/js/pages/universe.js:8600",
+            "web_cockpit/js/pages/universe.js:8606"
           ]
         },
         {
@@ -842,7 +842,7 @@
           "line": 1340,
           "text": "Keep stores",
           "js_refs": [
-            "web_cockpit/js/pages/universe.js:8599"
+            "web_cockpit/js/pages/universe.js:8601"
           ]
         },
         {
@@ -858,7 +858,7 @@
           "line": 1341,
           "text": "Quiet mode: Off",
           "js_refs": [
-            "web_cockpit/js/pages/universe.js:8580"
+            "web_cockpit/js/pages/universe.js:8582"
           ]
         },
         {
@@ -874,7 +874,7 @@
           "line": 1342,
           "text": "Dismiss brief",
           "js_refs": [
-            "web_cockpit/js/pages/universe.js:8600"
+            "web_cockpit/js/pages/universe.js:8602"
           ]
         },
         {
@@ -893,10 +893,10 @@
           "text": "Browse local jobs",
           "js_refs": [
             "web_cockpit/js/pages/universe.js:1606",
-            "web_cockpit/js/pages/universe.js:9107",
-            "web_cockpit/js/pages/universe.js:9147",
-            "web_cockpit/js/pages/universe.js:9148",
-            "web_cockpit/js/pages/universe.js:9149"
+            "web_cockpit/js/pages/universe.js:9109",
+            "web_cockpit/js/pages/universe.js:9149",
+            "web_cockpit/js/pages/universe.js:9150",
+            "web_cockpit/js/pages/universe.js:9151"
           ]
         },
         {
@@ -913,9 +913,9 @@
           "text": "Cancel job",
           "js_refs": [
             "web_cockpit/js/pages/universe.js:1607",
-            "web_cockpit/js/pages/universe.js:9226",
-            "web_cockpit/js/pages/universe.js:9227",
-            "web_cockpit/js/pages/universe.js:9228"
+            "web_cockpit/js/pages/universe.js:9228",
+            "web_cockpit/js/pages/universe.js:9229",
+            "web_cockpit/js/pages/universe.js:9230"
           ]
         },
         {
@@ -932,7 +932,7 @@
           "text": "Accept return load",
           "js_refs": [
             "web_cockpit/js/pages/universe.js:1452",
-            "web_cockpit/js/pages/universe.js:9320"
+            "web_cockpit/js/pages/universe.js:9322"
           ]
         },
         {
@@ -948,8 +948,8 @@
           "line": 1367,
           "text": "View event",
           "js_refs": [
-            "web_cockpit/js/pages/universe.js:9241",
-            "web_cockpit/js/pages/universe.js:9242"
+            "web_cockpit/js/pages/universe.js:9243",
+            "web_cockpit/js/pages/universe.js:9244"
           ]
         },
         {
@@ -966,10 +966,10 @@
           "text": "Plot first hop",
           "js_refs": [
             "web_cockpit/js/pages/universe.js:4737",
-            "web_cockpit/js/pages/universe.js:9083",
-            "web_cockpit/js/pages/universe.js:9084",
-            "web_cockpit/js/pages/universe.js:9084",
-            "web_cockpit/js/pages/universe.js:9085"
+            "web_cockpit/js/pages/universe.js:9085",
+            "web_cockpit/js/pages/universe.js:9086",
+            "web_cockpit/js/pages/universe.js:9086",
+            "web_cockpit/js/pages/universe.js:9087"
           ]
         },
         {
@@ -985,9 +985,9 @@
           "line": 1380,
           "text": "Skip",
           "js_refs": [
-            "web_cockpit/js/pages/universe.js:9054",
-            "web_cockpit/js/pages/universe.js:9055",
-            "web_cockpit/js/pages/universe.js:9055"
+            "web_cockpit/js/pages/universe.js:9056",
+            "web_cockpit/js/pages/universe.js:9057",
+            "web_cockpit/js/pages/universe.js:9057"
           ]
         },
         {
@@ -1211,7 +1211,7 @@
           "text": "Refuel main (+150 kg)",
           "js_refs": [
             "web_cockpit/js/pages/universe.js:3789",
-            "web_cockpit/js/pages/universe.js:8963"
+            "web_cockpit/js/pages/universe.js:8965"
           ]
         },
         {
@@ -1229,7 +1229,7 @@
           "js_refs": [
             "web_cockpit/js/pages/universe.js:3790",
             "web_cockpit/js/pages/universe.js:3790",
-            "web_cockpit/js/pages/universe.js:8964"
+            "web_cockpit/js/pages/universe.js:8966"
           ]
         },
         {
@@ -1248,7 +1248,7 @@
           "text": "Refuel RCS (+30 kg)",
           "js_refs": [
             "web_cockpit/js/pages/universe.js:3791",
-            "web_cockpit/js/pages/universe.js:8965"
+            "web_cockpit/js/pages/universe.js:8967"
           ]
         },
         {
@@ -1267,7 +1267,7 @@
           "text": "Repair hull",
           "js_refs": [
             "web_cockpit/js/pages/universe.js:3792",
-            "web_cockpit/js/pages/universe.js:8966"
+            "web_cockpit/js/pages/universe.js:8968"
           ]
         },
         {
@@ -1285,7 +1285,7 @@
           "line": 1433,
           "text": "Rearm ordnance",
           "js_refs": [
-            "web_cockpit/js/pages/universe.js:8967"
+            "web_cockpit/js/pages/universe.js:8969"
           ]
         },
         {
@@ -1340,7 +1340,7 @@
           "text": "Standard baseline fit",
           "js_refs": [
             "web_cockpit/js/pages/universe.js:7748",
-            "web_cockpit/js/pages/universe.js:8888"
+            "web_cockpit/js/pages/universe.js:8890"
           ]
         },
         {
@@ -1373,7 +1373,7 @@
           "text": "Heavy Tug",
           "js_refs": [
             "web_cockpit/js/pages/universe.js:7749",
-            "web_cockpit/js/pages/universe.js:8907"
+            "web_cockpit/js/pages/universe.js:8909"
           ]
         },
         {
@@ -1390,7 +1390,7 @@
           "text": "Longburn drive D-He3 Torch Dawn NTR",
           "js_refs": [
             "web_cockpit/js/pages/universe.js:7893",
-            "web_cockpit/js/pages/universe.js:8908"
+            "web_cockpit/js/pages/universe.js:8910"
           ]
         },
         {
@@ -1423,10 +1423,10 @@
           "text": "Conservative (Low wear · 78% thrust) Balanced (Nominal wear) Overdrive (High stress · 2.3x wear)",
           "js_refs": [
             "web_cockpit/js/pages/universe.js:7966",
-            "web_cockpit/js/pages/universe.js:8201",
-            "web_cockpit/js/pages/universe.js:8202",
             "web_cockpit/js/pages/universe.js:8203",
-            "web_cockpit/js/pages/universe.js:8203"
+            "web_cockpit/js/pages/universe.js:8204",
+            "web_cockpit/js/pages/universe.js:8205",
+            "web_cockpit/js/pages/universe.js:8205"
           ]
         },
         {
@@ -1442,8 +1442,8 @@
           "line": 1495,
           "text": "Inspect systems",
           "js_refs": [
-            "web_cockpit/js/pages/universe.js:8206",
-            "web_cockpit/js/pages/universe.js:8207"
+            "web_cockpit/js/pages/universe.js:8208",
+            "web_cockpit/js/pages/universe.js:8209"
           ]
         },
         {
@@ -1461,8 +1461,8 @@
           "js_refs": [
             "web_cockpit/js/pages/universe.js:7970",
             "web_cockpit/js/pages/universe.js:7970",
-            "web_cockpit/js/pages/universe.js:8209",
-            "web_cockpit/js/pages/universe.js:8210"
+            "web_cockpit/js/pages/universe.js:8211",
+            "web_cockpit/js/pages/universe.js:8212"
           ]
         },
         {
@@ -1478,7 +1478,7 @@
           "line": 1500,
           "text": "Main Drive Assembly Reactor & Thermal Loop RCS Thruster Manifolds Life-Support Scrubbers Hull & Structural Overhaul",
           "js_refs": [
-            "web_cockpit/js/pages/universe.js:8214"
+            "web_cockpit/js/pages/universe.js:8216"
           ]
         },
         {
@@ -1496,8 +1496,8 @@
           "js_refs": [
             "web_cockpit/js/pages/universe.js:7971",
             "web_cockpit/js/pages/universe.js:7971",
-            "web_cockpit/js/pages/universe.js:8212",
-            "web_cockpit/js/pages/universe.js:8213"
+            "web_cockpit/js/pages/universe.js:8214",
+            "web_cockpit/js/pages/universe.js:8215"
           ]
         },
         {
@@ -1514,7 +1514,7 @@
           "text": "Dock to view available relief crew",
           "js_refs": [
             "web_cockpit/js/pages/universe.js:8023",
-            "web_cockpit/js/pages/universe.js:8220"
+            "web_cockpit/js/pages/universe.js:8222"
           ]
         },
         {
@@ -1531,8 +1531,8 @@
           "text": "HIRE RELIEF CREW",
           "js_refs": [
             "web_cockpit/js/pages/universe.js:8024",
-            "web_cockpit/js/pages/universe.js:8218",
-            "web_cockpit/js/pages/universe.js:8219"
+            "web_cockpit/js/pages/universe.js:8220",
+            "web_cockpit/js/pages/universe.js:8221"
           ]
         },
         {
@@ -1550,8 +1550,8 @@
           "js_refs": [
             "web_cockpit/js/pages/universe.js:1391",
             "web_cockpit/js/pages/universe.js:1977",
-            "web_cockpit/js/pages/universe.js:9012",
-            "web_cockpit/js/pages/universe.js:9013"
+            "web_cockpit/js/pages/universe.js:9014",
+            "web_cockpit/js/pages/universe.js:9015"
           ]
         },
         {
@@ -1569,8 +1569,8 @@
           "js_refs": [
             "web_cockpit/js/pages/universe.js:1392",
             "web_cockpit/js/pages/universe.js:1978",
-            "web_cockpit/js/pages/universe.js:9018",
-            "web_cockpit/js/pages/universe.js:9019"
+            "web_cockpit/js/pages/universe.js:9020",
+            "web_cockpit/js/pages/universe.js:9021"
           ]
         },
         {
@@ -1589,7 +1589,7 @@
             "web_cockpit/js/pages/universe.js:865",
             "web_cockpit/js/pages/universe.js:866",
             "web_cockpit/js/pages/universe.js:2238",
-            "web_cockpit/js/pages/universe.js:8991"
+            "web_cockpit/js/pages/universe.js:8993"
           ]
         },
         {
@@ -1608,9 +1608,9 @@
             "web_cockpit/js/pages/universe.js:1961",
             "web_cockpit/js/pages/universe.js:2325",
             "web_cockpit/js/pages/universe.js:2349",
-            "web_cockpit/js/pages/universe.js:9157",
-            "web_cockpit/js/pages/universe.js:9157",
-            "web_cockpit/js/pages/universe.js:9250"
+            "web_cockpit/js/pages/universe.js:9159",
+            "web_cockpit/js/pages/universe.js:9159",
+            "web_cockpit/js/pages/universe.js:9252"
           ]
         },
         {
@@ -1628,7 +1628,7 @@
           "js_refs": [
             "web_cockpit/js/pages/universe.js:2097",
             "web_cockpit/js/pages/universe.js:2097",
-            "web_cockpit/js/pages/universe.js:9323"
+            "web_cockpit/js/pages/universe.js:9325"
           ]
         },
         {
@@ -1646,8 +1646,8 @@
           "js_refs": [
             "web_cockpit/js/pages/universe.js:2098",
             "web_cockpit/js/pages/universe.js:2098",
-            "web_cockpit/js/pages/universe.js:9341",
-            "web_cockpit/js/pages/universe.js:9342"
+            "web_cockpit/js/pages/universe.js:9343",
+            "web_cockpit/js/pages/universe.js:9344"
           ]
         },
         {
@@ -1665,8 +1665,8 @@
           "js_refs": [
             "web_cockpit/js/pages/universe.js:2099",
             "web_cockpit/js/pages/universe.js:2099",
-            "web_cockpit/js/pages/universe.js:9347",
-            "web_cockpit/js/pages/universe.js:9348"
+            "web_cockpit/js/pages/universe.js:9349",
+            "web_cockpit/js/pages/universe.js:9350"
           ]
         },
         {
@@ -1684,8 +1684,8 @@
           "js_refs": [
             "web_cockpit/js/pages/universe.js:2101",
             "web_cockpit/js/pages/universe.js:2101",
-            "web_cockpit/js/pages/universe.js:9285",
-            "web_cockpit/js/pages/universe.js:9286"
+            "web_cockpit/js/pages/universe.js:9287",
+            "web_cockpit/js/pages/universe.js:9288"
           ]
         },
         {
@@ -1703,8 +1703,8 @@
           "js_refs": [
             "web_cockpit/js/pages/universe.js:2100",
             "web_cockpit/js/pages/universe.js:2100",
-            "web_cockpit/js/pages/universe.js:9326",
-            "web_cockpit/js/pages/universe.js:9327"
+            "web_cockpit/js/pages/universe.js:9328",
+            "web_cockpit/js/pages/universe.js:9329"
           ]
         },
         {
@@ -1721,9 +1721,9 @@
           "text": "",
           "js_refs": [
             "web_cockpit/js/pages/universe.js:2037",
-            "web_cockpit/js/pages/universe.js:9256",
-            "web_cockpit/js/pages/universe.js:9257",
-            "web_cockpit/js/pages/universe.js:9261"
+            "web_cockpit/js/pages/universe.js:9258",
+            "web_cockpit/js/pages/universe.js:9259",
+            "web_cockpit/js/pages/universe.js:9263"
           ]
         },
         {
@@ -1740,8 +1740,8 @@
           "text": "ENROLL STANDING",
           "js_refs": [
             "web_cockpit/js/pages/universe.js:2038",
-            "web_cockpit/js/pages/universe.js:9259",
-            "web_cockpit/js/pages/universe.js:9260"
+            "web_cockpit/js/pages/universe.js:9261",
+            "web_cockpit/js/pages/universe.js:9262"
           ]
         },
         {
@@ -1758,10 +1758,10 @@
           "text": "Raw Water Ice (kg) Potable Water (kg) Filtration & Pump Spares (kg) Machine Parts (kg) Rations (kg) Volatiles (kg) Habit",
           "js_refs": [
             "web_cockpit/js/pages/universe.js:2114",
-            "web_cockpit/js/pages/universe.js:9253",
-            "web_cockpit/js/pages/universe.js:9254",
-            "web_cockpit/js/pages/universe.js:9355",
-            "web_cockpit/js/pages/universe.js:9362"
+            "web_cockpit/js/pages/universe.js:9255",
+            "web_cockpit/js/pages/universe.js:9256",
+            "web_cockpit/js/pages/universe.js:9357",
+            "web_cockpit/js/pages/universe.js:9364"
           ]
         },
         {
@@ -1777,8 +1777,8 @@
           "line": 1575,
           "text": "50",
           "js_refs": [
-            "web_cockpit/js/pages/universe.js:9356",
-            "web_cockpit/js/pages/universe.js:9363"
+            "web_cockpit/js/pages/universe.js:9358",
+            "web_cockpit/js/pages/universe.js:9365"
           ]
         },
         {
@@ -1796,8 +1796,8 @@
           "js_refs": [
             "web_cockpit/js/pages/universe.js:2102",
             "web_cockpit/js/pages/universe.js:2102",
-            "web_cockpit/js/pages/universe.js:9353",
-            "web_cockpit/js/pages/universe.js:9354"
+            "web_cockpit/js/pages/universe.js:9355",
+            "web_cockpit/js/pages/universe.js:9356"
           ]
         },
         {
@@ -1815,8 +1815,8 @@
           "js_refs": [
             "web_cockpit/js/pages/universe.js:2103",
             "web_cockpit/js/pages/universe.js:2103",
-            "web_cockpit/js/pages/universe.js:9360",
-            "web_cockpit/js/pages/universe.js:9361"
+            "web_cockpit/js/pages/universe.js:9362",
+            "web_cockpit/js/pages/universe.js:9363"
           ]
         },
         {
@@ -1834,8 +1834,8 @@
           "js_refs": [
             "web_cockpit/js/pages/universe.js:2104",
             "web_cockpit/js/pages/universe.js:2104",
-            "web_cockpit/js/pages/universe.js:9367",
-            "web_cockpit/js/pages/universe.js:9368"
+            "web_cockpit/js/pages/universe.js:9369",
+            "web_cockpit/js/pages/universe.js:9370"
           ]
         },
         {
@@ -1851,8 +1851,8 @@
           "line": 1597,
           "text": "REFUEL HE-3 (4 KG)",
           "js_refs": [
-            "web_cockpit/js/pages/universe.js:8739",
-            "web_cockpit/js/pages/universe.js:8740"
+            "web_cockpit/js/pages/universe.js:8741",
+            "web_cockpit/js/pages/universe.js:8742"
           ]
         },
         {
@@ -1868,8 +1868,8 @@
           "line": 1598,
           "text": "RAD TREATMENT",
           "js_refs": [
-            "web_cockpit/js/pages/universe.js:8742",
-            "web_cockpit/js/pages/universe.js:8743"
+            "web_cockpit/js/pages/universe.js:8744",
+            "web_cockpit/js/pages/universe.js:8745"
           ]
         },
         {
@@ -1885,10 +1885,10 @@
           "line": 1599,
           "text": "TENDER REFUEL",
           "js_refs": [
-            "web_cockpit/js/pages/universe.js:8745",
-            "web_cockpit/js/pages/universe.js:8746",
-            "web_cockpit/js/pages/universe.js:8777",
-            "web_cockpit/js/pages/universe.js:8777"
+            "web_cockpit/js/pages/universe.js:8747",
+            "web_cockpit/js/pages/universe.js:8748",
+            "web_cockpit/js/pages/universe.js:8779",
+            "web_cockpit/js/pages/universe.js:8779"
           ]
         },
         {
@@ -1904,10 +1904,10 @@
           "line": 1600,
           "text": "TENDER OFFLOAD",
           "js_refs": [
-            "web_cockpit/js/pages/universe.js:8751",
-            "web_cockpit/js/pages/universe.js:8752",
-            "web_cockpit/js/pages/universe.js:8778",
-            "web_cockpit/js/pages/universe.js:8778"
+            "web_cockpit/js/pages/universe.js:8753",
+            "web_cockpit/js/pages/universe.js:8754",
+            "web_cockpit/js/pages/universe.js:8780",
+            "web_cockpit/js/pages/universe.js:8780"
           ]
         },
         {
@@ -1925,7 +1925,7 @@
           "js_refs": [
             "web_cockpit/js/pages/universe.js:3631",
             "web_cockpit/js/pages/universe.js:3632",
-            "web_cockpit/js/pages/universe.js:9372"
+            "web_cockpit/js/pages/universe.js:9374"
           ]
         },
         {
@@ -1942,7 +1942,7 @@
           "text": "Release Helm",
           "js_refs": [
             "web_cockpit/js/pages/universe.js:3633",
-            "web_cockpit/js/pages/universe.js:9379"
+            "web_cockpit/js/pages/universe.js:9381"
           ]
         },
         {
@@ -1958,7 +1958,7 @@
           "line": 1651,
           "text": "Undock",
           "js_refs": [
-            "web_cockpit/js/pages/universe.js:9387"
+            "web_cockpit/js/pages/universe.js:9389"
           ]
         },
         {
@@ -1976,7 +1976,7 @@
           "line": 1652,
           "text": "Arm drive",
           "js_refs": [
-            "web_cockpit/js/pages/universe.js:9388"
+            "web_cockpit/js/pages/universe.js:9390"
           ]
         },
         {
@@ -1994,7 +1994,7 @@
           "line": 1653,
           "text": "Match zero velocity [K]",
           "js_refs": [
-            "web_cockpit/js/pages/universe.js:9389"
+            "web_cockpit/js/pages/universe.js:9391"
           ]
         },
         {
@@ -2010,7 +2010,7 @@
           "line": 1654,
           "text": "Align target [N]",
           "js_refs": [
-            "web_cockpit/js/pages/universe.js:9390"
+            "web_cockpit/js/pages/universe.js:9392"
           ]
         },
         {
@@ -2029,7 +2029,7 @@
           "text": "Flip & burn [Shf+B]",
           "js_refs": [
             "web_cockpit/js/pages/universe.js:5224",
-            "web_cockpit/js/pages/universe.js:9394"
+            "web_cockpit/js/pages/universe.js:9396"
           ]
         },
         {
@@ -2047,7 +2047,7 @@
           "line": 1656,
           "text": "Arm flip 3 s",
           "js_refs": [
-            "web_cockpit/js/pages/universe.js:9395"
+            "web_cockpit/js/pages/universe.js:9397"
           ]
         },
         {
@@ -2063,7 +2063,7 @@
           "line": 1657,
           "text": "Dock align [I]",
           "js_refs": [
-            "web_cockpit/js/pages/universe.js:9396"
+            "web_cockpit/js/pages/universe.js:9398"
           ]
         },
         {
@@ -2098,7 +2098,7 @@
           "text": "Dock latch [L]",
           "js_refs": [
             "web_cockpit/js/pages/universe.js:5233",
-            "web_cockpit/js/pages/universe.js:9397"
+            "web_cockpit/js/pages/universe.js:9399"
           ]
         },
         {
@@ -2116,7 +2116,7 @@
           "line": 1660,
           "text": "Abort assist",
           "js_refs": [
-            "web_cockpit/js/pages/universe.js:9398"
+            "web_cockpit/js/pages/universe.js:9400"
           ]
         },
         {
@@ -2136,7 +2136,7 @@
           "js_refs": [
             "web_cockpit/js/pages/universe.js:3770",
             "web_cockpit/js/pages/universe.js:3770",
-            "web_cockpit/js/pages/universe.js:9399"
+            "web_cockpit/js/pages/universe.js:9401"
           ]
         },
         {
@@ -2154,10 +2154,10 @@
           "js_refs": [
             "web_cockpit/js/pages/universe.js:4966",
             "web_cockpit/js/pages/universe.js:5797",
-            "web_cockpit/js/pages/universe.js:9391",
-            "web_cockpit/js/pages/universe.js:9402",
-            "web_cockpit/js/pages/universe.js:9406",
-            "web_cockpit/js/pages/universe.js:9428"
+            "web_cockpit/js/pages/universe.js:9393",
+            "web_cockpit/js/pages/universe.js:9404",
+            "web_cockpit/js/pages/universe.js:9408",
+            "web_cockpit/js/pages/universe.js:9430"
           ]
         },
         {
@@ -2173,8 +2173,8 @@
           "line": 1685,
           "text": "LOCK TGT",
           "js_refs": [
-            "web_cockpit/js/pages/universe.js:9425",
-            "web_cockpit/js/pages/universe.js:9426"
+            "web_cockpit/js/pages/universe.js:9427",
+            "web_cockpit/js/pages/universe.js:9428"
           ]
         },
         {
@@ -2190,7 +2190,7 @@
           "line": 1688,
           "text": "LIDAR PING [SHF+P]",
           "js_refs": [
-            "web_cockpit/js/pages/universe.js:9400"
+            "web_cockpit/js/pages/universe.js:9402"
           ]
         },
         {
@@ -2207,8 +2207,8 @@
           "text": "LAUNCH PROBE",
           "js_refs": [
             "web_cockpit/js/pages/universe.js:5285",
-            "web_cockpit/js/pages/universe.js:9663",
-            "web_cockpit/js/pages/universe.js:9664"
+            "web_cockpit/js/pages/universe.js:9665",
+            "web_cockpit/js/pages/universe.js:9666"
           ]
         },
         {
@@ -2225,8 +2225,8 @@
           "text": "PULSE PROBE",
           "js_refs": [
             "web_cockpit/js/pages/universe.js:5292",
-            "web_cockpit/js/pages/universe.js:9668",
-            "web_cockpit/js/pages/universe.js:9669"
+            "web_cockpit/js/pages/universe.js:9670",
+            "web_cockpit/js/pages/universe.js:9671"
           ]
         },
         {
@@ -2242,7 +2242,7 @@
           "line": 1691,
           "text": "FIRE RAIL [P]",
           "js_refs": [
-            "web_cockpit/js/pages/universe.js:9401"
+            "web_cockpit/js/pages/universe.js:9403"
           ]
         },
         {
@@ -2258,7 +2258,7 @@
           "line": 1692,
           "text": "TORPEDO [/]",
           "js_refs": [
-            "web_cockpit/js/pages/universe.js:9405"
+            "web_cockpit/js/pages/universe.js:9407"
           ]
         },
         {
@@ -2274,7 +2274,7 @@
           "line": 1693,
           "text": "CHAFF [G]",
           "js_refs": [
-            "web_cockpit/js/pages/universe.js:9409"
+            "web_cockpit/js/pages/universe.js:9411"
           ]
         },
         {
@@ -2291,8 +2291,8 @@
           "text": "PDC: HOLD PDC: INTERCEPT PDC: STRAFE PDC: BOTH",
           "js_refs": [
             "web_cockpit/js/pages/universe.js:5246",
-            "web_cockpit/js/pages/universe.js:9440",
-            "web_cockpit/js/pages/universe.js:9441"
+            "web_cockpit/js/pages/universe.js:9442",
+            "web_cockpit/js/pages/universe.js:9443"
           ]
         },
         {
@@ -2309,7 +2309,7 @@
           "text": "SALVAGE WRECK [T]",
           "js_refs": [
             "web_cockpit/js/pages/universe.js:5299",
-            "web_cockpit/js/pages/universe.js:9410"
+            "web_cockpit/js/pages/universe.js:9412"
           ]
         },
         {
@@ -2326,8 +2326,8 @@
           "text": "COMMISSION HULL (1500 Cr)",
           "js_refs": [
             "web_cockpit/js/pages/universe.js:5304",
-            "web_cockpit/js/pages/universe.js:9481",
-            "web_cockpit/js/pages/universe.js:9482"
+            "web_cockpit/js/pages/universe.js:9483",
+            "web_cockpit/js/pages/universe.js:9484"
           ]
         },
         {
@@ -2344,10 +2344,10 @@
           "text": "",
           "js_refs": [
             "web_cockpit/js/pages/universe.js:5309",
-            "web_cockpit/js/pages/universe.js:9452",
-            "web_cockpit/js/pages/universe.js:9453",
-            "web_cockpit/js/pages/universe.js:9457",
-            "web_cockpit/js/pages/universe.js:9470"
+            "web_cockpit/js/pages/universe.js:9454",
+            "web_cockpit/js/pages/universe.js:9455",
+            "web_cockpit/js/pages/universe.js:9459",
+            "web_cockpit/js/pages/universe.js:9472"
           ]
         },
         {
@@ -2365,8 +2365,8 @@
           "js_refs": [
             "web_cockpit/js/pages/universe.js:5330",
             "web_cockpit/js/pages/universe.js:5330",
-            "web_cockpit/js/pages/universe.js:9455",
-            "web_cockpit/js/pages/universe.js:9456"
+            "web_cockpit/js/pages/universe.js:9457",
+            "web_cockpit/js/pages/universe.js:9458"
           ]
         },
         {
@@ -2403,8 +2403,8 @@
           "js_refs": [
             "web_cockpit/js/pages/universe.js:5331",
             "web_cockpit/js/pages/universe.js:5331",
-            "web_cockpit/js/pages/universe.js:9468",
-            "web_cockpit/js/pages/universe.js:9469"
+            "web_cockpit/js/pages/universe.js:9470",
+            "web_cockpit/js/pages/universe.js:9471"
           ]
         },
         {
@@ -2421,9 +2421,9 @@
           "text": "CLAIM CMD",
           "js_refs": [
             "web_cockpit/js/pages/universe.js:5484",
-            "web_cockpit/js/pages/universe.js:9616",
-            "web_cockpit/js/pages/universe.js:9617",
-            "web_cockpit/js/pages/universe.js:9618"
+            "web_cockpit/js/pages/universe.js:9618",
+            "web_cockpit/js/pages/universe.js:9619",
+            "web_cockpit/js/pages/universe.js:9620"
           ]
         },
         {
@@ -2494,8 +2494,8 @@
           "text": "AUTO BRIDGE OPS DECK ENGINEERING DRIVE BAY MAGAZINE CARGO BAY",
           "js_refs": [
             "web_cockpit/js/pages/universe.js:5494",
-            "web_cockpit/js/pages/universe.js:9631",
-            "web_cockpit/js/pages/universe.js:9632"
+            "web_cockpit/js/pages/universe.js:9633",
+            "web_cockpit/js/pages/universe.js:9634"
           ]
         },
         {
@@ -2512,8 +2512,8 @@
           "text": "COALITION MERCHANT DARK CUSTOM",
           "js_refs": [
             "web_cockpit/js/pages/universe.js:5496",
-            "web_cockpit/js/pages/universe.js:9637",
-            "web_cockpit/js/pages/universe.js:9638"
+            "web_cockpit/js/pages/universe.js:9639",
+            "web_cockpit/js/pages/universe.js:9640"
           ]
         },
         {
@@ -2530,7 +2530,7 @@
           "text": "ENG AI: OFF",
           "js_refs": [
             "web_cockpit/js/pages/universe.js:5499",
-            "web_cockpit/js/pages/universe.js:9644"
+            "web_cockpit/js/pages/universe.js:9646"
           ]
         },
         {
@@ -2547,7 +2547,7 @@
           "text": "CONSERVATIVE AGGRESSIVE STEALTH",
           "js_refs": [
             "web_cockpit/js/pages/universe.js:5499",
-            "web_cockpit/js/pages/universe.js:9644"
+            "web_cockpit/js/pages/universe.js:9646"
           ]
         },
         {
@@ -2564,7 +2564,7 @@
           "text": "OPS AI: OFF",
           "js_refs": [
             "web_cockpit/js/pages/universe.js:5500",
-            "web_cockpit/js/pages/universe.js:9645"
+            "web_cockpit/js/pages/universe.js:9647"
           ]
         },
         {
@@ -2581,7 +2581,7 @@
           "text": "CONSERVATIVE AGGRESSIVE STEALTH",
           "js_refs": [
             "web_cockpit/js/pages/universe.js:5500",
-            "web_cockpit/js/pages/universe.js:9645"
+            "web_cockpit/js/pages/universe.js:9647"
           ]
         },
         {
@@ -2597,7 +2597,7 @@
           "line": 1766,
           "text": "WAYPOINT THREAT BRAKE RENDEZVOUS",
           "js_refs": [
-            "web_cockpit/js/pages/universe.js:9677"
+            "web_cockpit/js/pages/universe.js:9679"
           ]
         },
         {
@@ -2613,9 +2613,9 @@
           "line": 1773,
           "text": "e.g. RALLY 1",
           "js_refs": [
-            "web_cockpit/js/pages/universe.js:9678",
-            "web_cockpit/js/pages/universe.js:9686",
-            "web_cockpit/js/pages/universe.js:9686"
+            "web_cockpit/js/pages/universe.js:9680",
+            "web_cockpit/js/pages/universe.js:9688",
+            "web_cockpit/js/pages/universe.js:9688"
           ]
         },
         {
@@ -2631,8 +2631,8 @@
           "line": 1776,
           "text": "DROP PIN",
           "js_refs": [
-            "submit:puCicPinForm@web_cockpit/js/pages/universe.js:9673",
-            "submit:puCicPinForm@web_cockpit/js/pages/universe.js:9674"
+            "submit:puCicPinForm@web_cockpit/js/pages/universe.js:9675",
+            "submit:puCicPinForm@web_cockpit/js/pages/universe.js:9676"
           ]
         },
         {
@@ -2648,8 +2648,8 @@
           "line": 1777,
           "text": "CLEAR PINS",
           "js_refs": [
-            "web_cockpit/js/pages/universe.js:9691",
-            "web_cockpit/js/pages/universe.js:9692"
+            "web_cockpit/js/pages/universe.js:9693",
+            "web_cockpit/js/pages/universe.js:9694"
           ]
         },
         {
@@ -2666,7 +2666,7 @@
           "text": "(no ally on body)",
           "js_refs": [
             "web_cockpit/js/pages/universe.js:5564",
-            "web_cockpit/js/pages/universe.js:9707"
+            "web_cockpit/js/pages/universe.js:9709"
           ]
         },
         {
@@ -2682,7 +2682,7 @@
           "line": 1791,
           "text": "WAYPOINT (+1.2 km) FLANK ARC HOLD ELLIPSE TARGET PRIORITY TOT TORPEDO SALVO",
           "js_refs": [
-            "web_cockpit/js/pages/universe.js:9708"
+            "web_cockpit/js/pages/universe.js:9710"
           ]
         },
         {
@@ -2698,8 +2698,8 @@
           "line": 1800,
           "text": "ISSUE C2 ORDER",
           "js_refs": [
-            "submit:puC2OrderForm@web_cockpit/js/pages/universe.js:9703",
-            "submit:puC2OrderForm@web_cockpit/js/pages/universe.js:9704"
+            "submit:puC2OrderForm@web_cockpit/js/pages/universe.js:9705",
+            "submit:puC2OrderForm@web_cockpit/js/pages/universe.js:9706"
           ]
         },
         {
@@ -2715,7 +2715,7 @@
           "line": 1804,
           "text": "ACCEPT ORDER",
           "js_refs": [
-            "web_cockpit/js/pages/universe.js:9728"
+            "web_cockpit/js/pages/universe.js:9730"
           ]
         },
         {
@@ -2731,7 +2731,7 @@
           "line": 1805,
           "text": "OVERRIDE ORDER",
           "js_refs": [
-            "web_cockpit/js/pages/universe.js:9728"
+            "web_cockpit/js/pages/universe.js:9730"
           ]
         },
         {
@@ -2748,9 +2748,9 @@
           "text": "CLAIM ENG",
           "js_refs": [
             "web_cockpit/js/pages/universe.js:5350",
-            "web_cockpit/js/pages/universe.js:9505",
-            "web_cockpit/js/pages/universe.js:9506",
-            "web_cockpit/js/pages/universe.js:9507"
+            "web_cockpit/js/pages/universe.js:9507",
+            "web_cockpit/js/pages/universe.js:9508",
+            "web_cockpit/js/pages/universe.js:9509"
           ]
         },
         {
@@ -2767,9 +2767,9 @@
           "text": "CLAIM OPS",
           "js_refs": [
             "web_cockpit/js/pages/universe.js:5357",
-            "web_cockpit/js/pages/universe.js:9514",
-            "web_cockpit/js/pages/universe.js:9515",
-            "web_cockpit/js/pages/universe.js:9516"
+            "web_cockpit/js/pages/universe.js:9516",
+            "web_cockpit/js/pages/universe.js:9517",
+            "web_cockpit/js/pages/universe.js:9518"
           ]
         },
         {
@@ -2786,9 +2786,9 @@
           "text": "RADIATORS: EXT",
           "js_refs": [
             "web_cockpit/js/pages/universe.js:5364",
-            "web_cockpit/js/pages/universe.js:9523",
-            "web_cockpit/js/pages/universe.js:9524",
-            "web_cockpit/js/pages/universe.js:9525"
+            "web_cockpit/js/pages/universe.js:9525",
+            "web_cockpit/js/pages/universe.js:9526",
+            "web_cockpit/js/pages/universe.js:9527"
           ]
         },
         {
@@ -2805,8 +2805,8 @@
           "text": "Use acceleration aid (3)",
           "js_refs": [
             "web_cockpit/js/pages/universe.js:5370",
-            "web_cockpit/js/pages/universe.js:9529",
-            "web_cockpit/js/pages/universe.js:9530"
+            "web_cockpit/js/pages/universe.js:9531",
+            "web_cockpit/js/pages/universe.js:9532"
           ]
         },
         {
@@ -2823,9 +2823,9 @@
           "text": "EW JAMMER: OFF",
           "js_refs": [
             "web_cockpit/js/pages/universe.js:5376",
-            "web_cockpit/js/pages/universe.js:9534",
-            "web_cockpit/js/pages/universe.js:9535",
-            "web_cockpit/js/pages/universe.js:9536"
+            "web_cockpit/js/pages/universe.js:9536",
+            "web_cockpit/js/pages/universe.js:9537",
+            "web_cockpit/js/pages/universe.js:9538"
           ]
         },
         {
@@ -2842,8 +2842,8 @@
           "text": "AUTO DRIVE A DRIVE B REACTOR RADIATORS SENSORS PDC TURRET RCS QUAD",
           "js_refs": [
             "web_cockpit/js/pages/universe.js:5382",
-            "web_cockpit/js/pages/universe.js:9540",
-            "web_cockpit/js/pages/universe.js:9541"
+            "web_cockpit/js/pages/universe.js:9542",
+            "web_cockpit/js/pages/universe.js:9543"
           ]
         },
         {
@@ -2859,7 +2859,7 @@
           "line": 1835,
           "text": "DRIVE A DRIVE B REACTOR RADIATORS SENSORS PDC TURRET RCS QUAD",
           "js_refs": [
-            "web_cockpit/js/pages/universe.js:9548"
+            "web_cockpit/js/pages/universe.js:9550"
           ]
         },
         {
@@ -2875,8 +2875,8 @@
           "line": 1844,
           "text": "FIELD PATCH",
           "js_refs": [
-            "web_cockpit/js/pages/universe.js:9546",
-            "web_cockpit/js/pages/universe.js:9547"
+            "web_cockpit/js/pages/universe.js:9548",
+            "web_cockpit/js/pages/universe.js:9549"
           ]
         },
         {
@@ -2893,7 +2893,7 @@
           "text": "",
           "js_refs": [
             "web_cockpit/js/pages/universe.js:5606",
-            "web_cockpit/js/pages/universe.js:9747"
+            "web_cockpit/js/pages/universe.js:9749"
           ]
         },
         {
@@ -2909,7 +2909,7 @@
           "line": 1857,
           "text": "MAIN FUEL (kg) RCS FUEL (kg) O2 / LIFE SUP (kg) BATTERY (MJ, 92%) RAILGUN SLUGS TORPEDOES CHAFF FLARES PDC ROUNDS",
           "js_refs": [
-            "web_cockpit/js/pages/universe.js:9748"
+            "web_cockpit/js/pages/universe.js:9750"
           ]
         },
         {
@@ -2925,7 +2925,7 @@
           "line": 1868,
           "text": "100",
           "js_refs": [
-            "web_cockpit/js/pages/universe.js:9749"
+            "web_cockpit/js/pages/universe.js:9751"
           ]
         },
         {
@@ -2941,8 +2941,8 @@
           "line": 1869,
           "text": "TRANSFER",
           "js_refs": [
-            "submit:puResupplyForm@web_cockpit/js/pages/universe.js:9743",
-            "submit:puResupplyForm@web_cockpit/js/pages/universe.js:9744"
+            "submit:puResupplyForm@web_cockpit/js/pages/universe.js:9745",
+            "submit:puResupplyForm@web_cockpit/js/pages/universe.js:9746"
           ]
         },
         {
@@ -2959,8 +2959,8 @@
           "text": "(no towable wreck or ship nearby)",
           "js_refs": [
             "web_cockpit/js/pages/universe.js:5646",
-            "web_cockpit/js/pages/universe.js:9788",
-            "web_cockpit/js/pages/universe.js:9810"
+            "web_cockpit/js/pages/universe.js:9790",
+            "web_cockpit/js/pages/universe.js:9812"
           ]
         },
         {
@@ -2977,8 +2977,8 @@
           "text": "FLY TO WRECK",
           "js_refs": [
             "web_cockpit/js/pages/universe.js:5728",
-            "web_cockpit/js/pages/universe.js:9808",
-            "web_cockpit/js/pages/universe.js:9809"
+            "web_cockpit/js/pages/universe.js:9810",
+            "web_cockpit/js/pages/universe.js:9811"
           ]
         },
         {
@@ -3011,8 +3011,8 @@
           "text": "DETACH",
           "js_refs": [
             "web_cockpit/js/pages/universe.js:5684",
-            "web_cockpit/js/pages/universe.js:9792",
-            "web_cockpit/js/pages/universe.js:9793"
+            "web_cockpit/js/pages/universe.js:9794",
+            "web_cockpit/js/pages/universe.js:9795"
           ]
         },
         {
@@ -3083,8 +3083,8 @@
           "text": "DELIVER TO BERTH",
           "js_refs": [
             "web_cockpit/js/pages/universe.js:5688",
-            "web_cockpit/js/pages/universe.js:9803",
-            "web_cockpit/js/pages/universe.js:9804"
+            "web_cockpit/js/pages/universe.js:9805",
+            "web_cockpit/js/pages/universe.js:9806"
           ]
         },
         {
@@ -3100,8 +3100,8 @@
           "line": 1897,
           "text": "6-DOF TOW TRIM",
           "js_refs": [
-            "web_cockpit/js/pages/universe.js:9818",
-            "web_cockpit/js/pages/universe.js:9819"
+            "web_cockpit/js/pages/universe.js:9820",
+            "web_cockpit/js/pages/universe.js:9821"
           ]
         },
         {
@@ -3117,7 +3117,7 @@
           "line": 1909,
           "text": "FINE (0.25s · 35%) STANDARD (0.50s · 70%) COARSE (1.00s · 100%)",
           "js_refs": [
-            "web_cockpit/js/pages/universe.js:9834"
+            "web_cockpit/js/pages/universe.js:9836"
           ]
         },
         {
@@ -3135,8 +3135,8 @@
           "line": 1917,
           "text": "FWD",
           "js_refs": [
-            "data-trim-trans@web_cockpit/js/pages/universe.js:9878",
-            "data-trim-trans@web_cockpit/js/pages/universe.js:9880"
+            "data-trim-trans@web_cockpit/js/pages/universe.js:9880",
+            "data-trim-trans@web_cockpit/js/pages/universe.js:9882"
           ]
         },
         {
@@ -3154,8 +3154,8 @@
           "line": 1918,
           "text": "UP",
           "js_refs": [
-            "data-trim-trans@web_cockpit/js/pages/universe.js:9878",
-            "data-trim-trans@web_cockpit/js/pages/universe.js:9880"
+            "data-trim-trans@web_cockpit/js/pages/universe.js:9880",
+            "data-trim-trans@web_cockpit/js/pages/universe.js:9882"
           ]
         },
         {
@@ -3173,8 +3173,8 @@
           "line": 1919,
           "text": "AFT",
           "js_refs": [
-            "data-trim-trans@web_cockpit/js/pages/universe.js:9878",
-            "data-trim-trans@web_cockpit/js/pages/universe.js:9880"
+            "data-trim-trans@web_cockpit/js/pages/universe.js:9880",
+            "data-trim-trans@web_cockpit/js/pages/universe.js:9882"
           ]
         },
         {
@@ -3192,8 +3192,8 @@
           "line": 1920,
           "text": "PORT",
           "js_refs": [
-            "data-trim-trans@web_cockpit/js/pages/universe.js:9878",
-            "data-trim-trans@web_cockpit/js/pages/universe.js:9880"
+            "data-trim-trans@web_cockpit/js/pages/universe.js:9880",
+            "data-trim-trans@web_cockpit/js/pages/universe.js:9882"
           ]
         },
         {
@@ -3211,8 +3211,8 @@
           "line": 1921,
           "text": "DOWN",
           "js_refs": [
-            "data-trim-trans@web_cockpit/js/pages/universe.js:9878",
-            "data-trim-trans@web_cockpit/js/pages/universe.js:9880"
+            "data-trim-trans@web_cockpit/js/pages/universe.js:9880",
+            "data-trim-trans@web_cockpit/js/pages/universe.js:9882"
           ]
         },
         {
@@ -3230,8 +3230,8 @@
           "line": 1922,
           "text": "STBD",
           "js_refs": [
-            "data-trim-trans@web_cockpit/js/pages/universe.js:9878",
-            "data-trim-trans@web_cockpit/js/pages/universe.js:9880"
+            "data-trim-trans@web_cockpit/js/pages/universe.js:9880",
+            "data-trim-trans@web_cockpit/js/pages/universe.js:9882"
           ]
         },
         {
@@ -3249,7 +3249,7 @@
           "line": 1926,
           "text": "PITCH UP",
           "js_refs": [
-            "data-trim-rate@web_cockpit/js/pages/universe.js:9878"
+            "data-trim-rate@web_cockpit/js/pages/universe.js:9880"
           ]
         },
         {
@@ -3267,7 +3267,7 @@
           "line": 1927,
           "text": "YAW L",
           "js_refs": [
-            "data-trim-rate@web_cockpit/js/pages/universe.js:9878"
+            "data-trim-rate@web_cockpit/js/pages/universe.js:9880"
           ]
         },
         {
@@ -3285,7 +3285,7 @@
           "line": 1928,
           "text": "ROLL L",
           "js_refs": [
-            "data-trim-rate@web_cockpit/js/pages/universe.js:9878"
+            "data-trim-rate@web_cockpit/js/pages/universe.js:9880"
           ]
         },
         {
@@ -3303,7 +3303,7 @@
           "line": 1929,
           "text": "PITCH DN",
           "js_refs": [
-            "data-trim-rate@web_cockpit/js/pages/universe.js:9878"
+            "data-trim-rate@web_cockpit/js/pages/universe.js:9880"
           ]
         },
         {
@@ -3321,7 +3321,7 @@
           "line": 1930,
           "text": "YAW R",
           "js_refs": [
-            "data-trim-rate@web_cockpit/js/pages/universe.js:9878"
+            "data-trim-rate@web_cockpit/js/pages/universe.js:9880"
           ]
         },
         {
@@ -3339,7 +3339,7 @@
           "line": 1931,
           "text": "ROLL R",
           "js_refs": [
-            "data-trim-rate@web_cockpit/js/pages/universe.js:9878"
+            "data-trim-rate@web_cockpit/js/pages/universe.js:9880"
           ]
         },
         {
@@ -3355,8 +3355,8 @@
           "line": 1935,
           "text": "ARM NEUTRAL",
           "js_refs": [
-            "web_cockpit/js/pages/universe.js:9938",
-            "web_cockpit/js/pages/universe.js:9939"
+            "web_cockpit/js/pages/universe.js:9940",
+            "web_cockpit/js/pages/universe.js:9941"
           ]
         },
         {
@@ -3374,7 +3374,7 @@
           "line": 1936,
           "text": "TOW PACE 10%",
           "js_refs": [
-            "data-trim-throttle@web_cockpit/js/pages/universe.js:9926"
+            "data-trim-throttle@web_cockpit/js/pages/universe.js:9928"
           ]
         },
         {
@@ -3392,7 +3392,7 @@
           "line": 1937,
           "text": "TOW PACE 25%",
           "js_refs": [
-            "data-trim-throttle@web_cockpit/js/pages/universe.js:9926"
+            "data-trim-throttle@web_cockpit/js/pages/universe.js:9928"
           ]
         },
         {
@@ -3410,7 +3410,7 @@
           "line": 1938,
           "text": "ZERO THRUST",
           "js_refs": [
-            "data-trim-throttle@web_cockpit/js/pages/universe.js:9926"
+            "data-trim-throttle@web_cockpit/js/pages/universe.js:9928"
           ]
         },
         {
@@ -3426,8 +3426,8 @@
           "line": 1939,
           "text": "HOLD / DAMP",
           "js_refs": [
-            "web_cockpit/js/pages/universe.js:9950",
-            "web_cockpit/js/pages/universe.js:9951"
+            "web_cockpit/js/pages/universe.js:9952",
+            "web_cockpit/js/pages/universe.js:9953"
           ]
         },
         {
@@ -3445,7 +3445,7 @@
           "line": 1947,
           "text": "STATUS",
           "js_refs": [
-            "data-shipos-cmd@web_cockpit/js/pages/universe.js:9608"
+            "data-shipos-cmd@web_cockpit/js/pages/universe.js:9610"
           ]
         },
         {
@@ -3463,7 +3463,7 @@
           "line": 1948,
           "text": "ALERTS",
           "js_refs": [
-            "data-shipos-cmd@web_cockpit/js/pages/universe.js:9608"
+            "data-shipos-cmd@web_cockpit/js/pages/universe.js:9610"
           ]
         },
         {
@@ -3481,7 +3481,7 @@
           "line": 1949,
           "text": "TARGETS",
           "js_refs": [
-            "data-shipos-cmd@web_cockpit/js/pages/universe.js:9608"
+            "data-shipos-cmd@web_cockpit/js/pages/universe.js:9610"
           ]
         },
         {
@@ -3499,7 +3499,7 @@
           "line": 1950,
           "text": "RESTORE HUD",
           "js_refs": [
-            "data-shipos-cmd@web_cockpit/js/pages/universe.js:9608"
+            "data-shipos-cmd@web_cockpit/js/pages/universe.js:9610"
           ]
         },
         {
@@ -3517,7 +3517,7 @@
           "line": 1951,
           "text": "FLIP & BURN",
           "js_refs": [
-            "data-shipos-cmd@web_cockpit/js/pages/universe.js:9608"
+            "data-shipos-cmd@web_cockpit/js/pages/universe.js:9610"
           ]
         },
         {
@@ -3535,7 +3535,7 @@
           "line": 1952,
           "text": "CUT",
           "js_refs": [
-            "data-shipos-cmd@web_cockpit/js/pages/universe.js:9608"
+            "data-shipos-cmd@web_cockpit/js/pages/universe.js:9610"
           ]
         },
         {
@@ -3551,7 +3551,7 @@
           "line": 1957,
           "text": "Type status, breaker hud reset, patch drive_a, or say <msg>...",
           "js_refs": [
-            "web_cockpit/js/pages/universe.js:9601"
+            "web_cockpit/js/pages/universe.js:9603"
           ]
         },
         {
@@ -3567,8 +3567,8 @@
           "line": 1958,
           "text": "RUN",
           "js_refs": [
-            "submit:puShipOsForm@web_cockpit/js/pages/universe.js:9598",
-            "submit:puShipOsForm@web_cockpit/js/pages/universe.js:9599"
+            "submit:puShipOsForm@web_cockpit/js/pages/universe.js:9600",
+            "submit:puShipOsForm@web_cockpit/js/pages/universe.js:9601"
           ]
         },
         {
@@ -3994,8 +3994,8 @@
           "line": 2143,
           "text": "REFRESH FLEET",
           "js_refs": [
-            "web_cockpit/js/pages/universe.js:10301",
-            "web_cockpit/js/pages/universe.js:10302"
+            "web_cockpit/js/pages/universe.js:10303",
+            "web_cockpit/js/pages/universe.js:10304"
           ]
         },
         {
@@ -4182,7 +4182,7 @@
           "js_refs": [
             "submit:puCharterForm@web_cockpit/js/pages/universe.js:7515",
             "submit:puCharterForm@web_cockpit/js/pages/universe.js:7516",
-            "submit:puCharterForm@web_cockpit/js/pages/universe.js:10223"
+            "submit:puCharterForm@web_cockpit/js/pages/universe.js:10225"
           ]
         },
         {
@@ -4215,9 +4215,9 @@
           "line": 2217,
           "text": "Ceres Belt Lines",
           "js_refs": [
-            "web_cockpit/js/pages/universe.js:8309",
-            "web_cockpit/js/pages/universe.js:8321",
-            "web_cockpit/js/pages/universe.js:8321"
+            "web_cockpit/js/pages/universe.js:8311",
+            "web_cockpit/js/pages/universe.js:8323",
+            "web_cockpit/js/pages/universe.js:8323"
           ]
         },
         {
@@ -4233,7 +4233,7 @@
           "line": 2219,
           "text": "2500",
           "js_refs": [
-            "web_cockpit/js/pages/universe.js:8310"
+            "web_cockpit/js/pages/universe.js:8312"
           ]
         },
         {
@@ -4249,8 +4249,8 @@
           "line": 2220,
           "text": "FOUND COMPANY",
           "js_refs": [
-            "submit:puCompanyCreateForm@web_cockpit/js/pages/universe.js:8306",
-            "submit:puCompanyCreateForm@web_cockpit/js/pages/universe.js:8307"
+            "submit:puCompanyCreateForm@web_cockpit/js/pages/universe.js:8308",
+            "submit:puCompanyCreateForm@web_cockpit/js/pages/universe.js:8309"
           ]
         },
         {
@@ -4266,9 +4266,9 @@
           "line": 2221,
           "text": "ASSIGN ACTIVE SHIP",
           "js_refs": [
-            "web_cockpit/js/pages/universe.js:8242",
-            "web_cockpit/js/pages/universe.js:8328",
-            "web_cockpit/js/pages/universe.js:8329"
+            "web_cockpit/js/pages/universe.js:8244",
+            "web_cockpit/js/pages/universe.js:8330",
+            "web_cockpit/js/pages/universe.js:8331"
           ]
         },
         {
@@ -4284,7 +4284,7 @@
           "line": 2230,
           "text": "Ceres Low Depot Ceres High Depot Hygiea Shipyard Wick Yard",
           "js_refs": [
-            "web_cockpit/js/pages/universe.js:8341"
+            "web_cockpit/js/pages/universe.js:8343"
           ]
         },
         {
@@ -4300,7 +4300,7 @@
           "line": 2237,
           "text": "Ceres High Depot Ceres Low Depot Wick Yard Hygiea Shipyard",
           "js_refs": [
-            "web_cockpit/js/pages/universe.js:8342"
+            "web_cockpit/js/pages/universe.js:8344"
           ]
         },
         {
@@ -4316,7 +4316,7 @@
           "line": 2244,
           "text": "Raw Water Ice Main Reaction Propellant Refined Structural Alloy Precision Drive Spares",
           "js_refs": [
-            "web_cockpit/js/pages/universe.js:8343"
+            "web_cockpit/js/pages/universe.js:8345"
           ]
         },
         {
@@ -4332,7 +4332,7 @@
           "line": 2251,
           "text": "150",
           "js_refs": [
-            "web_cockpit/js/pages/universe.js:8344"
+            "web_cockpit/js/pages/universe.js:8346"
           ]
         },
         {
@@ -4348,9 +4348,9 @@
           "line": 2252,
           "text": "START FLEET ROUTE",
           "js_refs": [
-            "submit:puCompanyRouteForm@web_cockpit/js/pages/universe.js:8243",
-            "submit:puCompanyRouteForm@web_cockpit/js/pages/universe.js:8336",
-            "submit:puCompanyRouteForm@web_cockpit/js/pages/universe.js:8337"
+            "submit:puCompanyRouteForm@web_cockpit/js/pages/universe.js:8245",
+            "submit:puCompanyRouteForm@web_cockpit/js/pages/universe.js:8338",
+            "submit:puCompanyRouteForm@web_cockpit/js/pages/universe.js:8339"
           ]
         },
         {
@@ -4493,8 +4493,8 @@
           "text": "30",
           "js_refs": [
             "web_cockpit/js/pages/universe.js:6140",
-            "web_cockpit/js/pages/universe.js:9962",
-            "web_cockpit/js/pages/universe.js:9971"
+            "web_cockpit/js/pages/universe.js:9964",
+            "web_cockpit/js/pages/universe.js:9973"
           ]
         },
         {
@@ -4511,8 +4511,8 @@
           "text": "900",
           "js_refs": [
             "web_cockpit/js/pages/universe.js:6141",
-            "web_cockpit/js/pages/universe.js:9962",
-            "web_cockpit/js/pages/universe.js:9972"
+            "web_cockpit/js/pages/universe.js:9964",
+            "web_cockpit/js/pages/universe.js:9974"
           ]
         },
         {
@@ -4529,8 +4529,8 @@
           "text": "",
           "js_refs": [
             "web_cockpit/js/pages/universe.js:6142",
-            "web_cockpit/js/pages/universe.js:9962",
-            "web_cockpit/js/pages/universe.js:9973"
+            "web_cockpit/js/pages/universe.js:9964",
+            "web_cockpit/js/pages/universe.js:9975"
           ]
         },
         {
@@ -4546,7 +4546,7 @@
           "line": 2359,
           "text": "SAVE ORDERS",
           "js_refs": [
-            "submit:puStandingForm@web_cockpit/js/pages/universe.js:9967"
+            "submit:puStandingForm@web_cockpit/js/pages/universe.js:9969"
           ]
         },
         {
@@ -4565,7 +4565,7 @@
           "text": "PAUSE (0x)",
           "js_refs": [
             "data-rate@web_cockpit/js/pages/universe.js:3597",
-            "data-rate@web_cockpit/js/pages/universe.js:10016"
+            "data-rate@web_cockpit/js/pages/universe.js:10018"
           ]
         },
         {
@@ -4584,7 +4584,7 @@
           "text": "1x",
           "js_refs": [
             "data-rate@web_cockpit/js/pages/universe.js:3597",
-            "data-rate@web_cockpit/js/pages/universe.js:10016"
+            "data-rate@web_cockpit/js/pages/universe.js:10018"
           ]
         },
         {
@@ -4603,7 +4603,7 @@
           "text": "4x",
           "js_refs": [
             "data-rate@web_cockpit/js/pages/universe.js:3597",
-            "data-rate@web_cockpit/js/pages/universe.js:10016"
+            "data-rate@web_cockpit/js/pages/universe.js:10018"
           ]
         },
         {
@@ -4622,7 +4622,7 @@
           "text": "8x",
           "js_refs": [
             "data-rate@web_cockpit/js/pages/universe.js:3597",
-            "data-rate@web_cockpit/js/pages/universe.js:10016"
+            "data-rate@web_cockpit/js/pages/universe.js:10018"
           ]
         },
         {
@@ -4641,7 +4641,7 @@
           "text": "16x",
           "js_refs": [
             "data-rate@web_cockpit/js/pages/universe.js:3597",
-            "data-rate@web_cockpit/js/pages/universe.js:10016"
+            "data-rate@web_cockpit/js/pages/universe.js:10018"
           ]
         },
         {
@@ -4660,7 +4660,7 @@
           "text": "64x",
           "js_refs": [
             "data-rate@web_cockpit/js/pages/universe.js:3597",
-            "data-rate@web_cockpit/js/pages/universe.js:10016"
+            "data-rate@web_cockpit/js/pages/universe.js:10018"
           ]
         },
         {
@@ -4679,7 +4679,7 @@
           "text": "256x",
           "js_refs": [
             "data-rate@web_cockpit/js/pages/universe.js:3597",
-            "data-rate@web_cockpit/js/pages/universe.js:10016"
+            "data-rate@web_cockpit/js/pages/universe.js:10018"
           ]
         },
         {
@@ -4695,7 +4695,7 @@
           "line": 2379,
           "text": "PREVIEW FREEZE",
           "js_refs": [
-            "web_cockpit/js/pages/universe.js:10020"
+            "web_cockpit/js/pages/universe.js:10022"
           ]
         },
         {
@@ -4711,7 +4711,7 @@
           "line": 2380,
           "text": "PREVIEW ADVANCE (60s)",
           "js_refs": [
-            "web_cockpit/js/pages/universe.js:10027"
+            "web_cockpit/js/pages/universe.js:10029"
           ]
         },
         {
@@ -4727,10 +4727,10 @@
           "line": 2381,
           "text": "COMMIT RECOVERY",
           "js_refs": [
-            "web_cockpit/js/pages/universe.js:10023",
-            "web_cockpit/js/pages/universe.js:10030",
-            "web_cockpit/js/pages/universe.js:10034",
-            "web_cockpit/js/pages/universe.js:10039"
+            "web_cockpit/js/pages/universe.js:10025",
+            "web_cockpit/js/pages/universe.js:10032",
+            "web_cockpit/js/pages/universe.js:10036",
+            "web_cockpit/js/pages/universe.js:10041"
           ]
         },
         {
@@ -4747,8 +4747,8 @@
           "text": "Relaxed (+40% windows) Standard (Baseline) Demanding (-22% windows)",
           "js_refs": [
             "web_cockpit/js/pages/universe.js:855",
-            "web_cockpit/js/pages/universe.js:8995",
-            "web_cockpit/js/pages/universe.js:8996"
+            "web_cockpit/js/pages/universe.js:8997",
+            "web_cockpit/js/pages/universe.js:8998"
           ]
         },
         {
@@ -4767,7 +4767,7 @@
             "web_cockpit/js/pages/universe.js:831",
             "web_cockpit/js/pages/universe.js:874",
             "web_cockpit/js/pages/universe.js:877",
-            "web_cockpit/js/pages/universe.js:10045"
+            "web_cockpit/js/pages/universe.js:10047"
           ]
         },
         {
@@ -4783,7 +4783,7 @@
           "line": 2403,
           "text": "Longburn drive (Default) D-He3 Torch Dawn NTR",
           "js_refs": [
-            "web_cockpit/js/pages/universe.js:10046"
+            "web_cockpit/js/pages/universe.js:10048"
           ]
         },
         {
@@ -4799,7 +4799,7 @@
           "line": 2409,
           "text": "3 Starter Ships (Multi-Ship) 1 Starter Ship (Single)",
           "js_refs": [
-            "web_cockpit/js/pages/universe.js:10047"
+            "web_cockpit/js/pages/universe.js:10049"
           ]
         },
         {
@@ -4815,8 +4815,8 @@
           "line": 2413,
           "text": "WIPE SERVER (RESET DOCKED)",
           "js_refs": [
-            "web_cockpit/js/pages/universe.js:10043",
-            "web_cockpit/js/pages/universe.js:10044"
+            "web_cockpit/js/pages/universe.js:10045",
+            "web_cockpit/js/pages/universe.js:10046"
           ]
         },
         {
@@ -4832,7 +4832,7 @@
           "line": 2419,
           "text": "Corvette Escort Kestrel Recon Lab Courier Heavy Tug",
           "js_refs": [
-            "web_cockpit/js/pages/universe.js:10086"
+            "web_cockpit/js/pages/universe.js:10088"
           ]
         },
         {
@@ -4848,7 +4848,7 @@
           "line": 2426,
           "text": "Ceres Low Depot Ceres High Depot Earth LEO Gateway Mars High Dock",
           "js_refs": [
-            "web_cockpit/js/pages/universe.js:10087"
+            "web_cockpit/js/pages/universe.js:10089"
           ]
         },
         {
@@ -4864,7 +4864,7 @@
           "line": 2433,
           "text": "Longburn drive D-He3 Torch Dawn NTR",
           "js_refs": [
-            "web_cockpit/js/pages/universe.js:10088"
+            "web_cockpit/js/pages/universe.js:10090"
           ]
         },
         {
@@ -4880,8 +4880,8 @@
           "line": 2438,
           "text": "SPAWN PLAYER SHIP",
           "js_refs": [
-            "web_cockpit/js/pages/universe.js:10084",
-            "web_cockpit/js/pages/universe.js:10085"
+            "web_cockpit/js/pages/universe.js:10086",
+            "web_cockpit/js/pages/universe.js:10087"
           ]
         },
         {
@@ -4897,8 +4897,8 @@
           "line": 2443,
           "text": "OPEN LIVE DIRECTOR (/CREATOR)",
           "js_refs": [
-            "web_cockpit/js/pages/universe.js:10318",
-            "web_cockpit/js/pages/universe.js:10319"
+            "web_cockpit/js/pages/universe.js:10320",
+            "web_cockpit/js/pages/universe.js:10321"
           ]
         },
         {
@@ -5010,9 +5010,9 @@
           "line": 2465,
           "text": "Dismiss",
           "js_refs": [
-            "web_cockpit/js/pages/universe.js:9039",
-            "web_cockpit/js/pages/universe.js:9040",
-            "web_cockpit/js/pages/universe.js:9040"
+            "web_cockpit/js/pages/universe.js:9041",
+            "web_cockpit/js/pages/universe.js:9042",
+            "web_cockpit/js/pages/universe.js:9042"
           ]
         },
         {
@@ -16996,7 +16996,7 @@
     {
       "surface": "cockpit/orbital_transfer_panel.gd",
       "kind": "godot_desktop",
-      "line_count": 8241,
+      "line_count": 8242,
       "control_count": 153,
       "mapped_control_count": 131,
       "controls": [
@@ -17005,9 +17005,9 @@
           "widget": "OptionButton",
           "text": "",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 59,
+          "line": 60,
           "handlers": [
-            "item_selected->func(index: int@3947"
+            "item_selected->func(index: int@3948"
           ]
         },
         {
@@ -17015,9 +17015,9 @@
           "widget": "Button",
           "text": "RE-SYNC LOCAL TOKENS",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 116,
+          "line": 117,
           "handlers": [
-            "pressed->func(@1853"
+            "pressed->func(@1854"
           ]
         },
         {
@@ -17025,9 +17025,9 @@
           "widget": "Button",
           "text": "PREVIEW FREEZE",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 119,
+          "line": 120,
           "handlers": [
-            "pressed->func(@1881"
+            "pressed->func(@1882"
           ]
         },
         {
@@ -17035,9 +17035,9 @@
           "widget": "Button",
           "text": "PREVIEW ADVANCE 60s",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 120,
+          "line": 121,
           "handlers": [
-            "pressed->func(@1885"
+            "pressed->func(@1886"
           ]
         },
         {
@@ -17045,9 +17045,9 @@
           "widget": "Button",
           "text": "COMMIT RECOVERY",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 121,
+          "line": 122,
           "handlers": [
-            "pressed->func(@1891"
+            "pressed->func(@1892"
           ]
         },
         {
@@ -17055,9 +17055,9 @@
           "widget": "OptionButton",
           "text": "",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 130,
+          "line": 131,
           "handlers": [
-            "item_selected->func(idx: int@2091"
+            "item_selected->func(idx: int@2092"
           ]
         },
         {
@@ -17065,9 +17065,9 @@
           "widget": "OptionButton",
           "text": "",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 132,
+          "line": 133,
           "handlers": [
-            "item_selected->func(idx: int@2108"
+            "item_selected->func(idx: int@2109"
           ]
         },
         {
@@ -17075,69 +17075,69 @@
           "widget": "OptionButton",
           "text": "",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 133,
+          "line": 134,
           "handlers": [
-            "item_selected->func(idx: int@1518"
+            "item_selected->func(idx: int@1519"
           ]
         },
         {
           "var": "_plot_btn",
           "widget": "Button",
-          "text": "COMPUTE TRANSFER PLANS",
+          "text": "",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 135,
+          "line": 136,
           "handlers": [
-            "pressed->func(@2145"
+            "pressed->func(@2146"
           ]
         },
         {
           "var": "_approve_btn",
           "widget": "Button",
-          "text": "APPROVE AUTONOMOUS PLAN",
+          "text": "",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 139,
+          "line": 140,
           "handlers": [
-            "pressed->func(@2162"
+            "pressed->func(@2163"
           ]
         },
         {
           "var": "_hold_btn",
           "widget": "Button",
-          "text": "HOLD PLAN",
+          "text": "",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 140,
+          "line": 141,
           "handlers": [
-            "pressed->func(@2176"
+            "pressed->func(@2177"
           ]
         },
         {
           "var": "_resume_btn",
           "widget": "Button",
-          "text": "RESUME",
+          "text": "",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 141,
+          "line": 142,
           "handlers": [
-            "pressed->func(@2182"
+            "pressed->func(@2183"
           ]
         },
         {
           "var": "_abort_btn",
           "widget": "Button",
-          "text": "ABORT",
+          "text": "",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 142,
+          "line": 143,
           "handlers": [
-            "pressed->func(@2193"
+            "pressed->func(@2194"
           ]
         },
         {
           "var": "_take_helm_btn",
           "widget": "Button",
-          "text": "TAKE HELM (CUT)",
+          "text": "",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 143,
+          "line": 144,
           "handlers": [
-            "pressed->func(@2188"
+            "pressed->func(@2189"
           ]
         },
         {
@@ -17145,10 +17145,10 @@
           "widget": "Button",
           "text": "FLY 3D BRIDGE [F1]",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 144,
+          "line": 145,
           "handlers": [
-            "pressed->func(@2200",
-            "pressed->func(@4047"
+            "pressed->func(@2201",
+            "pressed->func(@4048"
           ]
         },
         {
@@ -17156,9 +17156,9 @@
           "widget": "Button",
           "text": "SKIP TO FLIP",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 145,
+          "line": 146,
           "handlers": [
-            "pressed->func(@2209"
+            "pressed->func(@2210"
           ]
         },
         {
@@ -17166,59 +17166,59 @@
           "widget": "Button",
           "text": "SKIP TO APPROACH",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 146,
+          "line": 147,
           "handlers": [
-            "pressed->func(@2218"
+            "pressed->func(@2219"
           ]
         },
         {
           "var": "_refuel_btn",
           "widget": "Button",
-          "text": "STATION REFUEL (+150 kg)",
+          "text": "",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 147,
+          "line": 148,
           "handlers": [
-            "pressed->func(@2250"
+            "pressed->func(@2251"
           ]
         },
         {
           "var": "_refuel_full_btn",
           "widget": "Button",
-          "text": "FILL TANK (FULL)",
+          "text": "",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 148,
+          "line": 149,
           "handlers": [
-            "pressed->func(@2258"
+            "pressed->func(@2259"
           ]
         },
         {
           "var": "_rcs_btn",
           "widget": "Button",
-          "text": "REFUEL RCS (+30 kg)",
+          "text": "",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 149,
+          "line": 150,
           "handlers": [
-            "pressed->func(@2263"
+            "pressed->func(@2264"
           ]
         },
         {
           "var": "_repair_btn",
           "widget": "Button",
-          "text": "REPAIR ALL",
+          "text": "",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 150,
+          "line": 151,
           "handlers": [
-            "pressed->func(@2269"
+            "pressed->func(@2270"
           ]
         },
         {
           "var": "_rearm_btn",
           "widget": "Button",
-          "text": "REARM AMMO",
+          "text": "",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 151,
+          "line": 152,
           "handlers": [
-            "pressed->func(@2277"
+            "pressed->func(@2278"
           ]
         },
         {
@@ -17226,9 +17226,9 @@
           "widget": "Button",
           "text": "COMMISSION MK2 (1,500 Cr)",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 152,
+          "line": 153,
           "handlers": [
-            "pressed->func(@2287"
+            "pressed->func(@2288"
           ]
         },
         {
@@ -17236,17 +17236,17 @@
           "widget": "OptionButton",
           "text": "",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 153,
+          "line": 154,
           "handlers": []
         },
         {
           "var": "_refit_drive_btn",
           "widget": "Button",
-          "text": "REFIT DRIVE (250 Cr)",
+          "text": "",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 154,
+          "line": 155,
           "handlers": [
-            "pressed->func(@2308"
+            "pressed->func(@2309"
           ]
         },
         {
@@ -17254,9 +17254,9 @@
           "widget": "OptionButton",
           "text": "",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 159,
+          "line": 160,
           "handlers": [
-            "item_selected->func(idx: int@2340"
+            "item_selected->func(idx: int@2341"
           ]
         },
         {
@@ -17264,7 +17264,7 @@
           "widget": "OptionButton",
           "text": "",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 160,
+          "line": 161,
           "handlers": []
         },
         {
@@ -17272,9 +17272,9 @@
           "widget": "Button",
           "text": "INSPECT",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 161,
+          "line": 162,
           "handlers": [
-            "pressed->func(@2347"
+            "pressed->func(@2348"
           ]
         },
         {
@@ -17282,9 +17282,9 @@
           "widget": "Button",
           "text": "PROVISIONS",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 162,
+          "line": 163,
           "handlers": [
-            "pressed->func(@2351"
+            "pressed->func(@2352"
           ]
         },
         {
@@ -17292,9 +17292,9 @@
           "widget": "Button",
           "text": "OVERHAUL",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 163,
+          "line": 164,
           "handlers": [
-            "pressed->func(@2369"
+            "pressed->func(@2370"
           ]
         },
         {
@@ -17302,9 +17302,9 @@
           "widget": "Button",
           "text": "RESUME WORK",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 164,
+          "line": 165,
           "handlers": [
-            "pressed->func(@2379"
+            "pressed->func(@2380"
           ]
         },
         {
@@ -17312,9 +17312,9 @@
           "widget": "Button",
           "text": "CANCEL PAUSED",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 165,
+          "line": 166,
           "handlers": [
-            "pressed->func(@2391"
+            "pressed->func(@2392"
           ]
         },
         {
@@ -17322,9 +17322,9 @@
           "widget": "OptionButton",
           "text": "",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 167,
+          "line": 168,
           "handlers": [
-            "item_selected->func(_idx: int@2407"
+            "item_selected->func(_idx: int@2408"
           ]
         },
         {
@@ -17332,9 +17332,9 @@
           "widget": "Button",
           "text": "CREW ACTION",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 168,
+          "line": 169,
           "handlers": [
-            "pressed->func(@2413"
+            "pressed->func(@2414"
           ]
         },
         {
@@ -17342,7 +17342,7 @@
           "widget": "LineEdit",
           "text": "",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 174,
+          "line": 175,
           "handlers": []
         },
         {
@@ -17350,7 +17350,7 @@
           "widget": "LineEdit",
           "text": "2500",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 175,
+          "line": 176,
           "handlers": []
         },
         {
@@ -17358,9 +17358,9 @@
           "widget": "Button",
           "text": "FOUND COMPANY (2500 Cr)",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 176,
+          "line": 177,
           "handlers": [
-            "pressed->func(@2755"
+            "pressed->func(@2756"
           ]
         },
         {
@@ -17368,9 +17368,9 @@
           "widget": "Button",
           "text": "ASSIGN SHIP",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 177,
+          "line": 178,
           "handlers": [
-            "pressed->func(@2768"
+            "pressed->func(@2769"
           ]
         },
         {
@@ -17378,7 +17378,7 @@
           "widget": "OptionButton",
           "text": "",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 178,
+          "line": 179,
           "handlers": []
         },
         {
@@ -17386,7 +17386,7 @@
           "widget": "OptionButton",
           "text": "",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 179,
+          "line": 180,
           "handlers": []
         },
         {
@@ -17394,7 +17394,7 @@
           "widget": "OptionButton",
           "text": "",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 180,
+          "line": 181,
           "handlers": []
         },
         {
@@ -17402,7 +17402,7 @@
           "widget": "LineEdit",
           "text": "150",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 181,
+          "line": 182,
           "handlers": []
         },
         {
@@ -17410,9 +17410,9 @@
           "widget": "Button",
           "text": "START ROUTE",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 182,
+          "line": 183,
           "handlers": [
-            "pressed->func(@2824"
+            "pressed->func(@2825"
           ]
         },
         {
@@ -17420,9 +17420,9 @@
           "widget": "Button",
           "text": "RESUME ROUTE",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 183,
+          "line": 184,
           "handlers": [
-            "pressed->func(@2860"
+            "pressed->func(@2861"
           ]
         },
         {
@@ -17430,9 +17430,9 @@
           "widget": "OptionButton",
           "text": "",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 188,
+          "line": 189,
           "handlers": [
-            "item_selected->func(_idx: int@3384"
+            "item_selected->func(_idx: int@3385"
           ]
         },
         {
@@ -17440,9 +17440,9 @@
           "widget": "Button",
           "text": "ACCEPT PAX",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 189,
+          "line": 190,
           "handlers": [
-            "pressed->func(@3391"
+            "pressed->func(@3392"
           ]
         },
         {
@@ -17450,9 +17450,9 @@
           "widget": "Button",
           "text": "DIVERT HERE",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 190,
+          "line": 191,
           "handlers": [
-            "pressed->func(@3408"
+            "pressed->func(@3409"
           ]
         },
         {
@@ -17460,9 +17460,9 @@
           "widget": "Button",
           "text": "CANCEL PAX",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 191,
+          "line": 192,
           "handlers": [
-            "pressed->func(@3503"
+            "pressed->func(@3504"
           ]
         },
         {
@@ -17470,7 +17470,7 @@
           "widget": "OptionButton",
           "text": "",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 197,
+          "line": 198,
           "handlers": []
         },
         {
@@ -17478,9 +17478,9 @@
           "widget": "Button",
           "text": "REFIT LOADOUT",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 198,
+          "line": 199,
           "handlers": [
-            "pressed->func(@2437"
+            "pressed->func(@2438"
           ]
         },
         {
@@ -17488,7 +17488,7 @@
           "widget": "OptionButton",
           "text": "",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 199,
+          "line": 200,
           "handlers": []
         },
         {
@@ -17496,9 +17496,9 @@
           "widget": "Button",
           "text": "BUY SHIP",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 200,
+          "line": 201,
           "handlers": [
-            "pressed->func(@2461"
+            "pressed->func(@2462"
           ]
         },
         {
@@ -17506,7 +17506,7 @@
           "widget": "OptionButton",
           "text": "",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 205,
+          "line": 206,
           "handlers": []
         },
         {
@@ -17514,7 +17514,7 @@
           "widget": "LineEdit",
           "text": "100",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 206,
+          "line": 207,
           "handlers": []
         },
         {
@@ -17522,9 +17522,9 @@
           "widget": "Button",
           "text": "STASH",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 207,
+          "line": 208,
           "handlers": [
-            "pressed->func(@2592"
+            "pressed->func(@2593"
           ]
         },
         {
@@ -17532,9 +17532,9 @@
           "widget": "Button",
           "text": "PULL",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 208,
+          "line": 209,
           "handlers": [
-            "pressed->func(@2604"
+            "pressed->func(@2605"
           ]
         },
         {
@@ -17542,9 +17542,9 @@
           "widget": "Button",
           "text": "PUMP TANK",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 209,
+          "line": 210,
           "handlers": [
-            "pressed->func(@2617"
+            "pressed->func(@2618"
           ]
         },
         {
@@ -17552,7 +17552,7 @@
           "widget": "OptionButton",
           "text": "",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 210,
+          "line": 211,
           "handlers": []
         },
         {
@@ -17560,9 +17560,9 @@
           "widget": "OptionButton",
           "text": "",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 211,
+          "line": 212,
           "handlers": [
-            "item_selected->func(idx: int@2642"
+            "item_selected->func(idx: int@2643"
           ]
         },
         {
@@ -17570,9 +17570,9 @@
           "widget": "Button",
           "text": "REFINE x1",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 212,
+          "line": 213,
           "handlers": [
-            "pressed->func(@2653"
+            "pressed->func(@2654"
           ]
         },
         {
@@ -17580,9 +17580,9 @@
           "widget": "Button",
           "text": "CANCEL JOB",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 213,
+          "line": 214,
           "handlers": [
-            "pressed->func(@2667"
+            "pressed->func(@2668"
           ]
         },
         {
@@ -17590,7 +17590,7 @@
           "widget": "LineEdit",
           "text": "",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 219,
+          "line": 220,
           "handlers": []
         },
         {
@@ -17598,7 +17598,7 @@
           "widget": "LineEdit",
           "text": "250",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 220,
+          "line": 221,
           "handlers": []
         },
         {
@@ -17606,7 +17606,7 @@
           "widget": "LineEdit",
           "text": "",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 221,
+          "line": 222,
           "handlers": []
         },
         {
@@ -17614,9 +17614,9 @@
           "widget": "Button",
           "text": "SEND CREDITS",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 222,
+          "line": 223,
           "handlers": [
-            "pressed->func(@2704"
+            "pressed->func(@2705"
           ]
         },
         {
@@ -17624,9 +17624,9 @@
           "widget": "OptionButton",
           "text": "",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 238,
+          "line": 239,
           "handlers": [
-            "item_selected->func(_idx: int@3434"
+            "item_selected->func(_idx: int@3435"
           ]
         },
         {
@@ -17634,9 +17634,9 @@
           "widget": "Button",
           "text": "RUN ROLE OP",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 239,
+          "line": 240,
           "handlers": [
-            "pressed->func(@3441"
+            "pressed->func(@3442"
           ]
         },
         {
@@ -17644,9 +17644,9 @@
           "widget": "Button",
           "text": "FLY TO TARGET",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 240,
+          "line": 241,
           "handlers": [
-            "pressed->func(@3454"
+            "pressed->func(@3455"
           ]
         },
         {
@@ -17654,9 +17654,9 @@
           "widget": "Button",
           "text": "REFUEL HE-3",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 241,
+          "line": 242,
           "handlers": [
-            "pressed->func(@3465"
+            "pressed->func(@3466"
           ]
         },
         {
@@ -17664,9 +17664,9 @@
           "widget": "Button",
           "text": "TENDER REFUEL",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 242,
+          "line": 243,
           "handlers": [
-            "pressed->func(@3473"
+            "pressed->func(@3474"
           ]
         },
         {
@@ -17674,9 +17674,9 @@
           "widget": "Button",
           "text": "TENDER OFFLOAD",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 243,
+          "line": 244,
           "handlers": [
-            "pressed->func(@3483"
+            "pressed->func(@3484"
           ]
         },
         {
@@ -17684,9 +17684,9 @@
           "widget": "Button",
           "text": "RAD TREATMENT",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 244,
+          "line": 245,
           "handlers": [
-            "pressed->func(@3494"
+            "pressed->func(@3495"
           ]
         },
         {
@@ -17694,7 +17694,7 @@
           "widget": "OptionButton",
           "text": "",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 247,
+          "line": 248,
           "handlers": []
         },
         {
@@ -17702,7 +17702,7 @@
           "widget": "OptionButton",
           "text": "",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 248,
+          "line": 249,
           "handlers": []
         },
         {
@@ -17710,7 +17710,7 @@
           "widget": "OptionButton",
           "text": "",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 249,
+          "line": 250,
           "handlers": []
         },
         {
@@ -17718,9 +17718,9 @@
           "widget": "Button",
           "text": "START CHARTER",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 250,
+          "line": 251,
           "handlers": [
-            "pressed->func(@3098"
+            "pressed->func(@3099"
           ]
         },
         {
@@ -17728,9 +17728,9 @@
           "widget": "Button",
           "text": "STOP CHARTER",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 251,
+          "line": 252,
           "handlers": [
-            "pressed->func(@3129"
+            "pressed->func(@3130"
           ]
         },
         {
@@ -17738,9 +17738,9 @@
           "widget": "Button",
           "text": "PAUSE EVENTS",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 254,
+          "line": 255,
           "handlers": [
-            "pressed->func(@3222"
+            "pressed->func(@3223"
           ]
         },
         {
@@ -17748,9 +17748,9 @@
           "widget": "OptionButton",
           "text": "",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 255,
+          "line": 256,
           "handlers": [
-            "item_selected->func(idx: int@3235"
+            "item_selected->func(idx: int@3236"
           ]
         },
         {
@@ -17758,9 +17758,9 @@
           "widget": "Button",
           "text": "TRIGGER EVENT",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 257,
+          "line": 258,
           "handlers": [
-            "pressed->func(@3244"
+            "pressed->func(@3245"
           ]
         },
         {
@@ -17768,7 +17768,7 @@
           "widget": "OptionButton",
           "text": "",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 259,
+          "line": 260,
           "handlers": []
         },
         {
@@ -17776,9 +17776,9 @@
           "widget": "Button",
           "text": "FLY TO RESCUE",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 260,
+          "line": 261,
           "handlers": [
-            "pressed->func(@3268"
+            "pressed->func(@3269"
           ]
         },
         {
@@ -17786,9 +17786,9 @@
           "widget": "Button",
           "text": "LAUNCH EVENT",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 262,
+          "line": 263,
           "handlers": [
-            "pressed->func(@3292"
+            "pressed->func(@3293"
           ]
         },
         {
@@ -17796,9 +17796,9 @@
           "widget": "Button",
           "text": "DECODE BLACK BOX %s (+2 STANDING)",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 270,
+          "line": 271,
           "handlers": [
-            "pressed->func(@3189"
+            "pressed->func(@3190"
           ]
         },
         {
@@ -17806,9 +17806,9 @@
           "widget": "Button",
           "text": "Open Journal",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 276,
+          "line": 277,
           "handlers": [
-            "pressed->func(@4015"
+            "pressed->func(@4016"
           ]
         },
         {
@@ -17816,9 +17816,9 @@
           "widget": "Button",
           "text": "MAX TEMP: %.0f K",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 279,
+          "line": 280,
           "handlers": [
-            "pressed->func(@3867"
+            "pressed->func(@3868"
           ]
         },
         {
@@ -17826,37 +17826,37 @@
           "widget": "LineEdit",
           "text": "50",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 281,
+          "line": 282,
           "handlers": []
         },
         {
           "var": "_web_btn",
           "widget": "Button",
-          "text": "WEB UI",
+          "text": "",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 286,
+          "line": 287,
           "handlers": [
-            "pressed->func(@1550"
+            "pressed->func(@1551"
           ]
         },
         {
           "var": "_menu_btn",
           "widget": "Button",
-          "text": "MAIN MENU",
+          "text": "",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 287,
+          "line": 288,
           "handlers": [
-            "pressed->func(@1573"
+            "pressed->func(@1574"
           ]
         },
         {
           "var": "_feedback_btn",
           "widget": "Button",
-          "text": "BUG / PIN",
+          "text": "Report bug",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 288,
+          "line": 289,
           "handlers": [
-            "pressed->func(@1566"
+            "pressed->func(@1567"
           ]
         },
         {
@@ -17864,9 +17864,9 @@
           "widget": "Button",
           "text": "UAT",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 289,
+          "line": 290,
           "handlers": [
-            "pressed->func(@1558"
+            "pressed->func(@1559"
           ]
         },
         {
@@ -17874,9 +17874,9 @@
           "widget": "Button",
           "text": "AUTO-DOCK: %s",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 290,
+          "line": 291,
           "handlers": [
-            "pressed->func(@3841"
+            "pressed->func(@3842"
           ]
         },
         {
@@ -17884,9 +17884,9 @@
           "widget": "Button",
           "text": "FUEL RESERVE: %.0f kg",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 291,
+          "line": 292,
           "handlers": [
-            "pressed->func(@3850"
+            "pressed->func(@3851"
           ]
         },
         {
@@ -17894,9 +17894,9 @@
           "widget": "Button",
           "text": "CLAIM HELM",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 292,
+          "line": 293,
           "handlers": [
-            "pressed->func(@3881"
+            "pressed->func(@3882"
           ]
         },
         {
@@ -17904,9 +17904,9 @@
           "widget": "Button",
           "text": "MAP: ",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 293,
+          "line": 294,
           "handlers": [
-            "pressed->func(@1988"
+            "pressed->func(@1989"
           ]
         },
         {
@@ -17914,9 +17914,9 @@
           "widget": "Button",
           "text": "MOONS: ",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 294,
+          "line": 295,
           "handlers": [
-            "pressed->func(@1996"
+            "pressed->func(@1997"
           ]
         },
         {
@@ -17924,9 +17924,9 @@
           "widget": "Button",
           "text": "-",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 296,
+          "line": 297,
           "handlers": [
-            "pressed->func(@2004"
+            "pressed->func(@2005"
           ]
         },
         {
@@ -17934,9 +17934,9 @@
           "widget": "Button",
           "text": "+",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 297,
+          "line": 298,
           "handlers": [
-            "pressed->func(@2009"
+            "pressed->func(@2010"
           ]
         },
         {
@@ -17944,9 +17944,9 @@
           "widget": "Button",
           "text": "RECENTER",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 298,
+          "line": 299,
           "handlers": [
-            "pressed->func(@2015"
+            "pressed->func(@2016"
           ]
         },
         {
@@ -17954,9 +17954,9 @@
           "widget": "OptionButton",
           "text": "",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 300,
+          "line": 301,
           "handlers": [
-            "item_selected->func(idx: int@2129"
+            "item_selected->func(idx: int@2130"
           ]
         },
         {
@@ -17964,7 +17964,7 @@
           "widget": "LineEdit",
           "text": "STATUS HAIL",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 303,
+          "line": 304,
           "handlers": []
         },
         {
@@ -17972,9 +17972,9 @@
           "widget": "Button",
           "text": "HAIL TARGET",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 304,
+          "line": 305,
           "handlers": [
-            "pressed->func(@3905"
+            "pressed->func(@3906"
           ]
         },
         {
@@ -17982,9 +17982,9 @@
           "widget": "OptionButton",
           "text": "",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 307,
+          "line": 308,
           "handlers": [
-            "item_selected->func(_i: int@3588"
+            "item_selected->func(_i: int@3589"
           ]
         },
         {
@@ -17992,9 +17992,9 @@
           "widget": "Button",
           "text": "ACCEPT CTR",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 310,
+          "line": 311,
           "handlers": [
-            "pressed->func(@3598"
+            "pressed->func(@3599"
           ]
         },
         {
@@ -18002,9 +18002,9 @@
           "widget": "Button",
           "text": "LOAD CARGO",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 311,
+          "line": 312,
           "handlers": [
-            "pressed->func(@3607"
+            "pressed->func(@3608"
           ]
         },
         {
@@ -18012,9 +18012,9 @@
           "widget": "Button",
           "text": "DELIVER",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 312,
+          "line": 313,
           "handlers": [
-            "pressed->func(@3616"
+            "pressed->func(@3617"
           ]
         },
         {
@@ -18022,9 +18022,9 @@
           "widget": "Button",
           "text": "CANCEL CTR",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 313,
+          "line": 314,
           "handlers": [
-            "pressed->func(@3632"
+            "pressed->func(@3633"
           ]
         },
         {
@@ -18032,9 +18032,9 @@
           "widget": "OptionButton",
           "text": "",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 314,
+          "line": 315,
           "handlers": [
-            "item_selected->func(_i: int@3783"
+            "item_selected->func(_i: int@3784"
           ]
         },
         {
@@ -18042,9 +18042,9 @@
           "widget": "Button",
           "text": "BUY 50 kg",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 327,
+          "line": 328,
           "handlers": [
-            "pressed->func(@3802"
+            "pressed->func(@3803"
           ]
         },
         {
@@ -18052,9 +18052,9 @@
           "widget": "Button",
           "text": "SELL 50 kg",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 328,
+          "line": 329,
           "handlers": [
-            "pressed->func(@3809"
+            "pressed->func(@3810"
           ]
         },
         {
@@ -18062,9 +18062,9 @@
           "widget": "Button",
           "text": "STOP XFER",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 329,
+          "line": 330,
           "handlers": [
-            "pressed->func(@3816"
+            "pressed->func(@3817"
           ]
         },
         {
@@ -18072,9 +18072,9 @@
           "widget": "OptionButton",
           "text": "",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 335,
+          "line": 336,
           "handlers": [
-            "item_selected->func(_i: int@3696"
+            "item_selected->func(_i: int@3697"
           ]
         },
         {
@@ -18082,9 +18082,9 @@
           "widget": "Button",
           "text": "ENROLL STANDING",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 338,
+          "line": 339,
           "handlers": [
-            "pressed->func(@3703"
+            "pressed->func(@3704"
           ]
         },
         {
@@ -18092,9 +18092,9 @@
           "widget": "OptionButton",
           "text": "",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 339,
+          "line": 340,
           "handlers": [
-            "item_selected->func(_i: int@3721"
+            "item_selected->func(_i: int@3722"
           ]
         },
         {
@@ -18102,9 +18102,9 @@
           "widget": "Button",
           "text": "ACCEPT BOUNTY",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 342,
+          "line": 343,
           "handlers": [
-            "pressed->func(@3729"
+            "pressed->func(@3730"
           ]
         },
         {
@@ -18112,9 +18112,9 @@
           "widget": "Button",
           "text": "CANCEL BTY",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 343,
+          "line": 344,
           "handlers": [
-            "pressed->func(@3740"
+            "pressed->func(@3741"
           ]
         },
         {
@@ -18122,9 +18122,9 @@
           "widget": "Button",
           "text": "SELECT RETURN LOAD",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 347,
+          "line": 348,
           "handlers": [
-            "pressed->func(@3680"
+            "pressed->func(@3681"
           ]
         },
         {
@@ -18132,9 +18132,9 @@
           "widget": "Button",
           "text": "SPLIT BRIDGE",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 357,
+          "line": 358,
           "handlers": [
-            "pressed->func(@1650"
+            "pressed->func(@1651"
           ]
         },
         {
@@ -18142,9 +18142,9 @@
           "widget": "Button",
           "text": "FULL ROUTE PLANNER",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 358,
+          "line": 359,
           "handlers": [
-            "pressed->func(@1655"
+            "pressed->func(@1656"
           ]
         },
         {
@@ -18152,9 +18152,9 @@
           "widget": "Button",
           "text": "FULL MARKET & FREIGHT",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 359,
+          "line": 360,
           "handlers": [
-            "pressed->func(@1660"
+            "pressed->func(@1661"
           ]
         },
         {
@@ -18162,9 +18162,9 @@
           "widget": "Button",
           "text": "▸ ORBITAL TELEMETRY, VOYAGE LOG & SOL LOGISTICS DETAIL",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 364,
+          "line": 365,
           "handlers": [
-            "pressed->func(@2029"
+            "pressed->func(@2030"
           ]
         },
         {
@@ -18172,29 +18172,29 @@
           "widget": "Button",
           "text": "SET ROUTE",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 366,
+          "line": 367,
           "handlers": [
-            "pressed->_apply_selected_contract_route@3627"
+            "pressed->_apply_selected_contract_route@3628"
           ]
         },
         {
           "var": "_ui_simple_btn",
           "widget": "Button",
-          "text": "SIMPLE",
+          "text": "",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 371,
+          "line": 372,
           "handlers": [
-            "pressed->func(@1582"
+            "pressed->func(@1583"
           ]
         },
         {
           "var": "_ui_advanced_btn",
           "widget": "Button",
-          "text": "ADVANCED",
+          "text": "",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 372,
+          "line": 373,
           "handlers": [
-            "pressed->func(@1591"
+            "pressed->func(@1592"
           ]
         },
         {
@@ -18202,9 +18202,9 @@
           "widget": "OptionButton",
           "text": "",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 375,
+          "line": 376,
           "handlers": [
-            "item_selected->func(_choice: int@3573"
+            "item_selected->func(_choice: int@3574"
           ]
         },
         {
@@ -18212,9 +18212,9 @@
           "widget": "OptionButton",
           "text": "",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 377,
+          "line": 378,
           "handlers": [
-            "item_selected->func(idx: int@1540"
+            "item_selected->func(idx: int@1541"
           ]
         },
         {
@@ -18222,9 +18222,9 @@
           "widget": "Button",
           "text": "LOCAL JOBS (%d)",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 379,
+          "line": 380,
           "handlers": [
-            "pressed->func(@3556"
+            "pressed->func(@3557"
           ]
         },
         {
@@ -18232,9 +18232,9 @@
           "widget": "Button",
           "text": "ALL SOL (%d)",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 380,
+          "line": 381,
           "handlers": [
-            "pressed->func(@3564"
+            "pressed->func(@3565"
           ]
         },
         {
@@ -18242,9 +18242,9 @@
           "widget": "Button",
           "text": "PLOT COURSE TO DROPOFF",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 393,
+          "line": 394,
           "handlers": [
-            "pressed->_on_mission_primary_pressed@1792"
+            "pressed->_on_mission_primary_pressed@1793"
           ]
         },
         {
@@ -18252,9 +18252,9 @@
           "widget": "Button",
           "text": "CANCEL JOB",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 394,
+          "line": 395,
           "handlers": [
-            "pressed->func(@1800"
+            "pressed->func(@1801"
           ]
         },
         {
@@ -18262,9 +18262,9 @@
           "widget": "Button",
           "text": "ACCEPT RETURN LOAD",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 397,
+          "line": 398,
           "handlers": [
-            "pressed->func(@1824"
+            "pressed->func(@1825"
           ]
         },
         {
@@ -18272,19 +18272,19 @@
           "widget": "Button",
           "text": "SPOT MARKET — Buy & Sell With Your Credits [%s]",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 403,
+          "line": 404,
           "handlers": [
-            "pressed->func(@3760"
+            "pressed->func(@3761"
           ]
         },
         {
           "var": "_sound_toggle_btn",
           "widget": "Button",
-          "text": "SOUND: ON",
+          "text": "",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 406,
+          "line": 407,
           "handlers": [
-            "pressed->func(@1602"
+            "pressed->func(@1603"
           ]
         },
         {
@@ -18292,9 +18292,9 @@
           "widget": "Button",
           "text": "MY FLEET OVERVIEW [%s]",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 427,
+          "line": 428,
           "handlers": [
-            "pressed->func(@2882"
+            "pressed->func(@2883"
           ]
         },
         {
@@ -18302,9 +18302,9 @@
           "widget": "Button",
           "text": "SHIPYARD, UPGRADES & RANGE CALCULATOR [%s]",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 433,
+          "line": 434,
           "handlers": [
-            "pressed->func(@2476"
+            "pressed->func(@2477"
           ]
         },
         {
@@ -18312,9 +18312,9 @@
           "widget": "OptionButton",
           "text": "",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 436,
+          "line": 437,
           "handlers": [
-            "item_selected->func(_i: int@2509"
+            "item_selected->func(_i: int@2510"
           ]
         },
         {
@@ -18322,9 +18322,9 @@
           "widget": "Button",
           "text": "DRIVE INSTALLED",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 437,
+          "line": 438,
           "handlers": [
-            "pressed->func(@2520"
+            "pressed->func(@2521"
           ]
         },
         {
@@ -18332,9 +18332,9 @@
           "widget": "Button",
           "text": "CLAIM +500 Cr",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 446,
+          "line": 447,
           "handlers": [
-            "pressed->func(@2927"
+            "pressed->func(@2928"
           ]
         },
         {
@@ -18342,9 +18342,9 @@
           "widget": "Button",
           "text": "SKIP",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 447,
+          "line": 448,
           "handlers": [
-            "pressed->func(@2935"
+            "pressed->func(@2936"
           ]
         },
         {
@@ -18352,9 +18352,9 @@
           "widget": "Button",
           "text": "DISMISS",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 452,
+          "line": 453,
           "handlers": [
-            "pressed->func(@2972"
+            "pressed->func(@2973"
           ]
         },
         {
@@ -18362,9 +18362,9 @@
           "widget": "Button",
           "text": "FACTION STORY ARCS (%d arcs%s) [%s]",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 456,
+          "line": 457,
           "handlers": [
-            "pressed->func(@2994"
+            "pressed->func(@2995"
           ]
         },
         {
@@ -18372,9 +18372,9 @@
           "widget": "Button",
           "text": "PAUSE",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 1527,
+          "line": 1528,
           "handlers": [
-            "pressed->func(@1530"
+            "pressed->func(@1531"
           ]
         },
         {
@@ -18382,9 +18382,9 @@
           "widget": "Button",
           "text": "",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 3172,
+          "line": 3173,
           "handlers": [
-            "pressed->func(@3177"
+            "pressed->func(@3178"
           ]
         },
         {
@@ -18392,10 +18392,10 @@
           "widget": "Button",
           "text": "",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 3346,
+          "line": 3347,
           "handlers": [
-            "pressed->func(@3350",
-            "pressed->func(@4701"
+            "pressed->func(@3351",
+            "pressed->func(@4702"
           ]
         },
         {
@@ -18403,9 +18403,9 @@
           "widget": "Button",
           "text": "Plan route",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 3937,
+          "line": 3938,
           "handlers": [
-            "pressed->func(@3940"
+            "pressed->func(@3941"
           ]
         },
         {
@@ -18413,9 +18413,9 @@
           "widget": "Button",
           "text": "[%d] %s",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 4298,
+          "line": 4299,
           "handlers": [
-            "pressed->func(@6791"
+            "pressed->func(@6792"
           ]
         },
         {
@@ -18423,9 +18423,9 @@
           "widget": "Button",
           "text": "ON BRIDGE",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 5272,
+          "line": 5273,
           "handlers": [
-            "pressed->func(@5278"
+            "pressed->func(@5279"
           ]
         },
         {
@@ -18433,9 +18433,9 @@
           "widget": "Button",
           "text": "CHARTER",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 5281,
+          "line": 5282,
           "handlers": [
-            "pressed->func(@5287"
+            "pressed->func(@5288"
           ]
         },
         {
@@ -18443,9 +18443,9 @@
           "widget": "Button",
           "text": "",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 7857,
+          "line": 7858,
           "handlers": [
-            "pressed->func(@7864"
+            "pressed->func(@7865"
           ]
         },
         {
@@ -18453,9 +18453,9 @@
           "widget": "Button",
           "text": "Resume journey",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 8058,
+          "line": 8059,
           "handlers": [
-            "pressed->func(@8060"
+            "pressed->func(@8061"
           ]
         },
         {
@@ -18463,9 +18463,9 @@
           "widget": "Button",
           "text": "",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 8168,
+          "line": 8169,
           "handlers": [
-            "pressed->func(@8175"
+            "pressed->func(@8176"
           ]
         },
         {
@@ -18473,9 +18473,9 @@
           "widget": "Button",
           "text": "CLAIM CHAPTER REWARD",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 8184,
+          "line": 8185,
           "handlers": [
-            "pressed->func(@8190"
+            "pressed->func(@8191"
           ]
         },
         {
@@ -18483,9 +18483,9 @@
           "widget": "Button",
           "text": "START STORY ARC",
           "file": "cockpit/orbital_transfer_panel.gd",
-          "line": 8196,
+          "line": 8197,
           "handlers": [
-            "pressed->func(@8201"
+            "pressed->func(@8202"
           ]
         }
       ]
@@ -20048,16 +20048,16 @@
     {
       "surface": "cockpit/mobile_pu_hud.gd",
       "kind": "godot_mobile",
-      "line_count": 1381,
+      "line_count": 1382,
       "control_count": 38,
       "mapped_control_count": 22,
       "controls": [
         {
           "var": "_helm_btn",
           "widget": "Button",
-          "text": "ARMED",
+          "text": "",
           "file": "cockpit/mobile_pu_hud.gd",
-          "line": 36,
+          "line": 37,
           "handlers": []
         },
         {
@@ -20065,17 +20065,17 @@
           "widget": "Button",
           "text": "Pages · ",
           "file": "cockpit/mobile_pu_hud.gd",
-          "line": 40,
+          "line": 41,
           "handlers": [
-            "pressed->func(@519"
+            "pressed->func(@520"
           ]
         },
         {
           "var": "_flight_btn",
           "widget": "Button",
-          "text": "CAM VIEW",
+          "text": "Camera view",
           "file": "cockpit/mobile_pu_hud.gd",
-          "line": 44,
+          "line": 45,
           "handlers": []
         },
         {
@@ -20083,7 +20083,7 @@
           "widget": "Button",
           "text": "",
           "file": "cockpit/mobile_pu_hud.gd",
-          "line": 45,
+          "line": 46,
           "handlers": []
         },
         {
@@ -20091,7 +20091,7 @@
           "widget": "Button",
           "text": "",
           "file": "cockpit/mobile_pu_hud.gd",
-          "line": 46,
+          "line": 47,
           "handlers": []
         },
         {
@@ -20099,7 +20099,7 @@
           "widget": "Button",
           "text": "",
           "file": "cockpit/mobile_pu_hud.gd",
-          "line": 47,
+          "line": 48,
           "handlers": []
         },
         {
@@ -20107,9 +20107,9 @@
           "widget": "CheckButton",
           "text": "Roll / lift",
           "file": "cockpit/mobile_pu_hud.gd",
-          "line": 51,
+          "line": 52,
           "handlers": [
-            "toggled->func(alternate: bool@1209"
+            "toggled->func(alternate: bool@1210"
           ]
         },
         {
@@ -20117,9 +20117,9 @@
           "widget": "OptionButton",
           "text": "",
           "file": "cockpit/mobile_pu_hud.gd",
-          "line": 52,
+          "line": 53,
           "handlers": [
-            "item_selected->func(_index: int@1221"
+            "item_selected->func(_index: int@1222"
           ]
         },
         {
@@ -20127,9 +20127,9 @@
           "widget": "OptionButton",
           "text": "",
           "file": "cockpit/mobile_pu_hud.gd",
-          "line": 53,
+          "line": 54,
           "handlers": [
-            "item_selected->func(_index: int@1231"
+            "item_selected->func(_index: int@1232"
           ]
         },
         {
@@ -20137,9 +20137,9 @@
           "widget": "OptionButton",
           "text": "",
           "file": "cockpit/mobile_pu_hud.gd",
-          "line": 62,
+          "line": 63,
           "handlers": [
-            "item_selected->func(_index: int@650"
+            "item_selected->func(_index: int@651"
           ]
         },
         {
@@ -20147,9 +20147,9 @@
           "widget": "Button",
           "text": "",
           "file": "cockpit/mobile_pu_hud.gd",
-          "line": 64,
+          "line": 65,
           "handlers": [
-            "pressed->func(@681"
+            "pressed->func(@682"
           ]
         },
         {
@@ -20157,9 +20157,9 @@
           "widget": "OptionButton",
           "text": "",
           "file": "cockpit/mobile_pu_hud.gd",
-          "line": 65,
+          "line": 66,
           "handlers": [
-            "item_selected->func(idx: int@663"
+            "item_selected->func(idx: int@664"
           ]
         },
         {
@@ -20167,7 +20167,7 @@
           "widget": "LineEdit",
           "text": "60",
           "file": "cockpit/mobile_pu_hud.gd",
-          "line": 66,
+          "line": 67,
           "handlers": []
         },
         {
@@ -20175,9 +20175,9 @@
           "widget": "Button",
           "text": "Extract %.0f kg",
           "file": "cockpit/mobile_pu_hud.gd",
-          "line": 67,
+          "line": 68,
           "handlers": [
-            "pressed->func(@686"
+            "pressed->func(@687"
           ]
         },
         {
@@ -20185,9 +20185,9 @@
           "widget": "Button",
           "text": "",
           "file": "cockpit/mobile_pu_hud.gd",
-          "line": 68,
+          "line": 69,
           "handlers": [
-            "pressed->func(@691"
+            "pressed->func(@692"
           ]
         },
         {
@@ -20195,9 +20195,9 @@
           "widget": "Button",
           "text": "",
           "file": "cockpit/mobile_pu_hud.gd",
-          "line": 69,
+          "line": 70,
           "handlers": [
-            "pressed->func(@700"
+            "pressed->func(@701"
           ]
         },
         {
@@ -20205,7 +20205,7 @@
           "widget": "LineEdit",
           "text": "",
           "file": "cockpit/mobile_pu_hud.gd",
-          "line": 72,
+          "line": 73,
           "handlers": []
         },
         {
@@ -20213,17 +20213,17 @@
           "widget": "LineEdit",
           "text": "",
           "file": "cockpit/mobile_pu_hud.gd",
-          "line": 73,
+          "line": 74,
           "handlers": []
         },
         {
           "var": "_tok_toggle_btn",
           "widget": "Button",
-          "text": "SHOW",
+          "text": "Show",
           "file": "cockpit/mobile_pu_hud.gd",
-          "line": 74,
+          "line": 75,
           "handlers": [
-            "pressed->func(@762"
+            "pressed->func(@763"
           ]
         },
         {
@@ -20231,7 +20231,7 @@
           "widget": "LineEdit",
           "text": "hesper_01",
           "file": "cockpit/mobile_pu_hud.gd",
-          "line": 75,
+          "line": 76,
           "handlers": []
         },
         {
@@ -20239,7 +20239,7 @@
           "widget": "LineEdit",
           "text": "",
           "file": "cockpit/mobile_pu_hud.gd",
-          "line": 76,
+          "line": 77,
           "handlers": []
         },
         {
@@ -20247,7 +20247,7 @@
           "widget": "LineEdit",
           "text": "",
           "file": "cockpit/mobile_pu_hud.gd",
-          "line": 77,
+          "line": 78,
           "handlers": []
         },
         {
@@ -20255,9 +20255,9 @@
           "widget": "Button",
           "text": "",
           "file": "cockpit/mobile_pu_hud.gd",
-          "line": 78,
+          "line": 79,
           "handlers": [
-            "pressed->_on_redeem_invite_pressed@820"
+            "pressed->_on_redeem_invite_pressed@821"
           ]
         },
         {
@@ -20265,19 +20265,19 @@
           "widget": "Button",
           "text": "",
           "file": "cockpit/mobile_pu_hud.gd",
-          "line": 79,
+          "line": 80,
           "handlers": [
-            "pressed->func(@824"
+            "pressed->func(@825"
           ]
         },
         {
           "var": "_sound_toggle_btn",
           "widget": "Button",
-          "text": "Sound: On",
+          "text": "",
           "file": "cockpit/mobile_pu_hud.gd",
-          "line": 81,
+          "line": 82,
           "handlers": [
-            "pressed->func(@544"
+            "pressed->func(@545"
           ]
         },
         {
@@ -20285,7 +20285,7 @@
           "widget": "Button",
           "text": "",
           "file": "cockpit/mobile_pu_hud.gd",
-          "line": 293,
+          "line": 294,
           "handlers": []
         },
         {
@@ -20293,7 +20293,7 @@
           "widget": "Button",
           "text": "",
           "file": "cockpit/mobile_pu_hud.gd",
-          "line": 296,
+          "line": 297,
           "handlers": []
         },
         {
@@ -20301,7 +20301,7 @@
           "widget": "Button",
           "text": "",
           "file": "cockpit/mobile_pu_hud.gd",
-          "line": 300,
+          "line": 301,
           "handlers": []
         },
         {
@@ -20309,7 +20309,7 @@
           "widget": "Button",
           "text": "",
           "file": "cockpit/mobile_pu_hud.gd",
-          "line": 303,
+          "line": 304,
           "handlers": []
         },
         {
@@ -20317,9 +20317,9 @@
           "widget": "SignalControl",
           "text": "",
           "file": "cockpit/mobile_pu_hud.gd",
-          "line": 506,
+          "line": 507,
           "handlers": [
-            "pressed->func(@506"
+            "pressed->func(@507"
           ]
         },
         {
@@ -20327,9 +20327,9 @@
           "widget": "SignalControl",
           "text": "",
           "file": "cockpit/mobile_pu_hud.gd",
-          "line": 524,
+          "line": 525,
           "handlers": [
-            "pressed->func(@524"
+            "pressed->func(@525"
           ]
         },
         {
@@ -20337,9 +20337,9 @@
           "widget": "SignalControl",
           "text": "",
           "file": "cockpit/mobile_pu_hud.gd",
-          "line": 533,
+          "line": 534,
           "handlers": [
-            "pressed->func(@533"
+            "pressed->func(@534"
           ]
         },
         {
@@ -20347,9 +20347,9 @@
           "widget": "SignalControl",
           "text": "",
           "file": "cockpit/mobile_pu_hud.gd",
-          "line": 607,
+          "line": 608,
           "handlers": [
-            "pressed->func(@607"
+            "pressed->func(@608"
           ]
         },
         {
@@ -20357,9 +20357,9 @@
           "widget": "SignalControl",
           "text": "",
           "file": "cockpit/mobile_pu_hud.gd",
-          "line": 809,
+          "line": 810,
           "handlers": [
-            "pressed->func(@809"
+            "pressed->func(@810"
           ]
         },
         {
@@ -20367,9 +20367,9 @@
           "widget": "SignalControl",
           "text": "",
           "file": "cockpit/mobile_pu_hud.gd",
-          "line": 839,
+          "line": 840,
           "handlers": [
-            "pressed->func(@839"
+            "pressed->func(@840"
           ]
         },
         {
@@ -20377,9 +20377,9 @@
           "widget": "SignalControl",
           "text": "",
           "file": "cockpit/mobile_pu_hud.gd",
-          "line": 844,
+          "line": 845,
           "handlers": [
-            "pressed->func(@844"
+            "pressed->func(@845"
           ]
         },
         {
@@ -20387,9 +20387,9 @@
           "widget": "Button",
           "text": "",
           "file": "cockpit/mobile_pu_hud.gd",
-          "line": 849,
+          "line": 850,
           "handlers": [
-            "pressed->func(@573"
+            "pressed->func(@574"
           ]
         },
         {
@@ -20397,7 +20397,7 @@
           "widget": "Button",
           "text": "",
           "file": "cockpit/mobile_pu_hud.gd",
-          "line": 1371,
+          "line": 1372,
           "handlers": []
         }
       ]

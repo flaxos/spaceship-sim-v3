@@ -189,7 +189,7 @@ func _build_ui() -> void:
 	var th_btns := HFlowContainer.new()
 	th_btns.add_theme_constant_override("h_separation", 6)
 	p_th.add_child(th_btns)
-	th_btns.add_child(UI.mk_btn("LOAD MCRN AMBER THEME", func() -> void: load_theme_preset("mcrn_amber_glass"), "ffb275"))
+	th_btns.add_child(UI.mk_btn("Load Amber tactical theme", func() -> void: load_theme_preset("mcrn_amber_glass"), "ffb275"))
 	th_btns.add_child(UI.mk_btn("SAVE THEME (WCAG >= 4.5:1)", func() -> void: save_theme_json(), "62f5a8"))
 	th_btns.add_child(UI.mk_btn("LOAD DUAL-VKB HOTAS", func() -> void: load_hotas_preset("dual_vkb_precision"), "7ce8ff"))
 	th_btns.add_child(UI.mk_btn("SAVE HOTAS PROFILE", func() -> void: save_hotas_json(), "62f5a8"))

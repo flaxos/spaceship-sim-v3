@@ -45,7 +45,7 @@ func _run() -> void:
 				and int(job.get("delivered_minor", -1)) == 0 \
 				and str(state.get("docked_station_id", "")).is_empty() \
 				and not client.is_helm_holder() and not client.is_armed() \
-				and hud._helm_btn.text == "CLAIM HELM"
+				and hud._helm_btn.text == "Claim Helm"
 			hud._drawer_btns["VOYAGE"].pressed.emit()
 			valid = valid and hud._workspace._phase_lbl.is_visible_in_tree()
 			hud._drawer_btns["ORBITAL"].pressed.emit()

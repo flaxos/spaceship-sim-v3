@@ -43,10 +43,10 @@ func _run() -> void:
 		return
 	var clock_before := float(hud._last_orbital["sim_time_s"])
 	var session_before := client.session_id()
-	if not _require(not client.is_helm_holder() and hud._helm_btn.text == "CLAIM HELM", "Connect must start as observer"):
+	if not _require(not client.is_helm_holder() and hud._helm_btn.text == "Claim Helm", "Connect must start as observer"):
 		return
 	hud._helm_btn.pressed.emit()
-	if not _require(await _until(func() -> bool: return client.is_helm_holder() and hud._helm_btn.text == "ARM"),
+	if not _require(await _until(func() -> bool: return client.is_helm_holder() and hud._helm_btn.text == "Arm drive"),
 		"First tap must claim Helm and offer a separate arm action"):
 		return
 	if not _require(not client.is_armed(), "Claim must leave Helm disarmed"):
@@ -57,7 +57,7 @@ func _run() -> void:
 	hud.show_connect_screen(true)
 	var disconnect_button: Button = hud._root.find_child("DisconnectPuButton", true, false)
 	disconnect_button.pressed.emit()
-	if not _require(not client.active and "OFFLINE" in hud._conn_lbl.text and hud._helm_btn.disabled,
+	if not _require(not client.active and "Offline" in hud._conn_lbl.text and hud._helm_btn.disabled,
 		"Disconnect must show offline and disable Helm"):
 		return
 
@@ -86,11 +86,11 @@ func _run() -> void:
 	if not _require(clock_after > clock_before, "Clock must advance while disconnected (%s → %s)" % [clock_before, clock_after]):
 		return
 	if not _require(client.session_id() != session_before and not client.is_helm_holder()
-		and not client.is_armed() and hud._helm_btn.text == "CLAIM HELM",
+		and not client.is_armed() and hud._helm_btn.text == "Claim Helm",
 		"Rejoin must require an explicit reclaim"):
 		return
 	hud._helm_btn.pressed.emit()
-	if not _require(await _until(func() -> bool: return client.is_helm_holder() and hud._helm_btn.text == "ARM"),
+	if not _require(await _until(func() -> bool: return client.is_helm_holder() and hud._helm_btn.text == "Arm drive"),
 		"Reclaim must work"):
 		return
 	if not _require(not client.is_armed(), "Reclaim must leave Helm disarmed"):

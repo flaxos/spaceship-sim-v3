@@ -5,6 +5,7 @@ class_name MobilePuHud
 
 const DEFAULT_CFG_PATH := "user://pu_mobile.cfg"
 const ReadoutLabels = preload("res://readout_labels.gd")
+const ShiposMessages = preload("res://shipos_messages.gd")
 const ExpanseTheme = preload("res://theme/expanse_theme.gd")
 const FlightPad = preload("res://mobile_flight_pad.gd")
 const Pilot = preload("res://pilot_input.gd")
@@ -272,7 +273,7 @@ func update_orbital_state(orb_snap: Dictionary) -> void:
 func _update_voyage_status(connected: bool) -> void:
 	var sid := str(_last_orbital.get("ship_id", _ship_edit.text))
 	var active := _pu_client != null and bool(_pu_client.active)
-	var link := "LIVE" if connected else ("RECONNECTING" if active else "OFFLINE")
+	var link := ShiposMessages.msg("conn.live", "Live") if connected else (ShiposMessages.msg("conn.reconnecting", "Reconnecting") if active else ShiposMessages.msg("conn.offline", "Offline"))
 	var controls_ready: bool = connected and active and _pu_client.is_ws_subscribed()
 	var can_command := bool(_last_orbital.get("can_command_ship", true))
 	var can_helm := bool(_last_orbital.get("can_helm_ship", can_command))
@@ -306,7 +307,7 @@ func _update_voyage_status(connected: bool) -> void:
 	_flight_info.text = _flight_readout(dock)
 	if _workspace != null:
 		_workspace.set_mobile_link_status(link)
-	_helm_btn.text = "ARMED" if armed else ("ARM" if holds_helm else ("VIEW ONLY" if (controls_ready and not can_helm) else "CLAIM HELM"))
+	_helm_btn.text = ShiposMessages.msg("helm.armed", "Drive armed") if armed else (ShiposMessages.msg("helm.arm", "Arm drive") if holds_helm else (ShiposMessages.msg("helm.view_only", "View only") if (controls_ready and not can_helm) else ShiposMessages.msg("helm.claim", "Claim Helm")))
 	_helm_btn.disabled = not controls_ready or not can_helm or armed or (occupied and not holds_helm)
 	if _principal_lbl != null:
 		var pname := str(_last_orbital.get("principal_name", ""))
@@ -321,8 +322,8 @@ func _update_voyage_status(connected: bool) -> void:
 		_reconnect_btn.disabled = _url_edit == null or _url_edit.text.strip_edges().is_empty()
 	var next := "Waiting for ship telemetry" if active else "Open Connect to return to your ship"
 	if active and not str(_last_orbital.get("auth_error", "")).is_empty():
-		link = "SIGN IN"
-		next = "Open Connect to check your token"
+		link = ShiposMessages.msg("conn.sign_in", "Sign in")
+		next = "Open Connection settings to check your token"
 	if connected and not _last_orbital.is_empty():
 		var seconds := int(_last_orbital.get("sim_time_s", 0.0))
 		var rate := float(_last_orbital.get("rate_num", 1)) / maxf(1.0, float(_last_orbital.get("rate_den", 1)))
@@ -449,7 +450,7 @@ func _build_ui() -> void:
 
 	_conn_lbl = Label.new()
 	_conn_lbl.name = "MobileConnLabel"
-	_conn_lbl.text = "OFFLINE · HESPER_01"
+	_conn_lbl.text = "%s · HESPER_01" % ShiposMessages.msg("conn.offline", "Offline")
 	_conn_lbl.add_theme_font_override("font", ExpanseTheme.mono_bold())
 	_conn_lbl.add_theme_font_size_override("font_size", 14)
 	_conn_lbl.add_theme_color_override("font_color", Color("ffb275"))
@@ -497,7 +498,7 @@ func _build_ui() -> void:
 		["Events", "CRISES"],
 		["Connect", "CONNECT"],
 	]:
-		var btn := _mk_touch_btn(pair[0], Color("8de4dd"), Vector2(58, 44))
+		var btn := _mk_touch_btn(pair[0], Color("8de4dd"), Vector2(58, 48))
 		btn.add_theme_font_size_override("font_size", 14)
 		btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		btn.toggle_mode = true
@@ -511,7 +512,7 @@ func _build_ui() -> void:
 			_page_grid.add_child(btn)
 		_drawer_btns[deck] = btn
 
-	_pages_btn = _mk_touch_btn("Pages", Color("8de4dd"), Vector2(100, 44))
+	_pages_btn = _mk_touch_btn("Pages", Color("8de4dd"), Vector2(100, 48))
 	_pages_btn.name = "MobilePagesButton"
 	_pages_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_pages_btn.add_theme_font_size_override("font_size", 14)
@@ -519,7 +520,7 @@ func _build_ui() -> void:
 	_pages_btn.pressed.connect(func() -> void: _select_page("" if _open_drawer == "PAGES" else "PAGES"))
 	_top_bar.add_child(_pages_btn)
 
-	var menu_btn := _mk_touch_btn("MENU", Color("cbd5e1"), Vector2(56, 44))
+	var menu_btn := _mk_touch_btn("Menu", Color("cbd5e1"), Vector2(56, 48))
 	menu_btn.add_theme_font_size_override("font_size", 14)
 	menu_btn.pressed.connect(func() -> void:
 		_select_page("")
@@ -527,7 +528,7 @@ func _build_ui() -> void:
 	)
 	_page_grid.add_child(menu_btn)
 
-	var uat_btn := _mk_touch_btn("Report Bug / UAT", Color("ffb275"), Vector2(100, 44))
+	var uat_btn := _mk_touch_btn("Report bug / UAT", Color("ffb275"), Vector2(100, 48))
 	uat_btn.name = "MobileUatFeedbackBtn"
 	uat_btn.add_theme_font_size_override("font_size", 14)
 	uat_btn.pressed.connect(func() -> void:
@@ -536,38 +537,40 @@ func _build_ui() -> void:
 	)
 	_page_grid.add_child(uat_btn)
 
-	_sound_toggle_btn = _mk_touch_btn("Sound: On", Color("8de4dd"), Vector2(96, 44))
+	_sound_toggle_btn = _mk_touch_btn(ShiposMessages.msg("ui.sound_on", "Sound: On"), Color("8de4dd"), Vector2(96, 48))
 	_sound_toggle_btn.name = "MobileSoundToggleBtn"
 	_sound_toggle_btn.add_theme_font_size_override("font_size", 14)
 	_sound_toggle_btn.toggle_mode = true
 	_sound_toggle_btn.button_pressed = true
 	_sound_toggle_btn.pressed.connect(func() -> void:
 		var en := _sound_toggle_btn.button_pressed
-		_sound_toggle_btn.text = "Sound: On" if en else "Sound: Off"
+		_sound_toggle_btn.text = ShiposMessages.msg("ui.sound_on", "Sound: On") if en else ShiposMessages.msg("ui.sound_off", "Sound: Off")
 		if _workspace != null and _workspace.has_method("set_pu_audio_enabled"):
 			_workspace.set_pu_audio_enabled(en)
 	)
 	_page_grid.add_child(_sound_toggle_btn)
 
-	# Left flight thumb cluster (2×4 grid, >= 44×44 px)
+	# Left flight thumb cluster (2×4 grid, >= 48×48 dp)
 	_left_cluster = GridContainer.new()
 	_left_cluster.name = "MobileLeftThumbCluster"
 	_left_cluster.columns = 4
-	_left_cluster.add_theme_constant_override("h_separation", 4)
-	_left_cluster.add_theme_constant_override("v_separation", 4)
+	_left_cluster.add_theme_constant_override("h_separation", 6)
+	_left_cluster.add_theme_constant_override("v_separation", 6)
 	_root.add_child(_left_cluster)
 
 	for spec in [
-		["ARM", "arm", Color("ffb275")],
-		["UNDOCK", "undock", Color("8de4dd")],
-		["KILL VEL", "kill_vel", Color("8de4dd")],
-		["HARD FLIP", "hard_flip", Color("ff8066")],
-		["ALIGN TGT", "align_target", Color("8de4dd")],
-		["DOCK ALIGN", "dock_align", Color("8de4dd")],
-		["LATCH", "dock_latch", Color("62f5a8")],
-		["CAM", "cycle_cam", Color("cbd5e1")],
+		[ShiposMessages.msg("helm.arm", "Arm drive"), "arm", Color("ffb275")],
+		["Undock", "undock", Color("8de4dd")],
+		["Zero drift", "kill_vel", Color("8de4dd")],
+		["Flip burn", "hard_flip", Color("ff8066")],
+		["Align", "align_target", Color("8de4dd")],
+		["Dock align", "dock_align", Color("8de4dd")],
+		["Latch", "dock_latch", Color("62f5a8")],
+		["Camera", "cycle_cam", Color("cbd5e1")],
 	]:
-		var b := _mk_touch_btn(str(spec[0]), spec[2] as Color, Vector2(64, 46))
+		var b := _mk_touch_btn(str(spec[0]), spec[2] as Color, Vector2(64, 48))
+		b.clip_text = true
+		b.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 		b.name = "Thumb_%s" % str(spec[1])
 		var aid := str(spec[1])
 		b.pressed.connect(func() -> void: _dispatch_thumb(aid))
@@ -579,25 +582,27 @@ func _build_ui() -> void:
 		_left_cluster.add_child(b)
 		_thumb_buttons.push_back(b)
 
-	# Right tactical & safety thumb cluster (2×4 grid, >= 44×44 px)
+	# Right tactical & safety thumb cluster (2×4 grid, >= 48×48 dp)
 	_right_cluster = GridContainer.new()
 	_right_cluster.name = "MobileRightThumbCluster"
 	_right_cluster.columns = 4
-	_right_cluster.add_theme_constant_override("h_separation", 4)
-	_right_cluster.add_theme_constant_override("v_separation", 4)
+	_right_cluster.add_theme_constant_override("h_separation", 6)
+	_right_cluster.add_theme_constant_override("v_separation", 6)
 	_root.add_child(_right_cluster)
 
 	for spec in [
-		["HARD CUT", "hard_cut", Color("ff4d4d")],
-		["FIRE", "fire", Color("ffb275")],
-		["TORP", "torp", Color("ff8066")],
+		[ShiposMessages.msg("helm.cut_thrust", "Cut thrust"), "hard_cut", Color("ff4d4d")],
+		["Fire", "fire", Color("ffb275")],
+		["Torpedo", "torp", Color("ff8066")],
 		["PDC", "pdc_cycle", Color("8de4dd")],
-		["SALVAGE", "salvage", Color("62f5a8")],
-		["ZERO", "touch_zero", Color("cbd5e1")],
-		["RELEASE", "touch_release", Color("ffb275")],
-		["FLY", "touch_mode", Color("62f5a8")],
+		["Salvage", "salvage", Color("62f5a8")],
+		["Zero", "touch_zero", Color("cbd5e1")],
+		["Release", "touch_release", Color("ffb275")],
+		["Fly", "touch_mode", Color("62f5a8")],
 	]:
-		var b2 := _mk_touch_btn(str(spec[0]), spec[2] as Color, Vector2(64, 46))
+		var b2 := _mk_touch_btn(str(spec[0]), spec[2] as Color, Vector2(64, 48))
+		b2.clip_text = true
+		b2.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 		b2.name = "Thumb_%s" % str(spec[1])
 		var aid2 := str(spec[1])
 		if aid2 == "touch_mode":
@@ -643,7 +648,7 @@ func _build_ui() -> void:
 	_mining_page.add_child(_mining_detail)
 	_deposit_select = OptionButton.new()
 	_deposit_select.clip_text = true
-	_deposit_select.custom_minimum_size = Vector2(44, 44)
+	_deposit_select.custom_minimum_size = Vector2(48, 48)
 	_deposit_select.add_theme_font_size_override("font_size", 16)
 	_deposit_select.get_popup().add_theme_constant_override("v_separation", 24)
 	_deposit_select.get_popup().add_theme_font_size_override("font_size", 16)
@@ -655,7 +660,7 @@ func _build_ui() -> void:
 	_mining_page.add_child(mining_actions)
 	_extract_qty_opt = OptionButton.new()
 	_extract_qty_opt.name = "MobileMiningQtyPreset"
-	_extract_qty_opt.custom_minimum_size = Vector2(96, 44)
+	_extract_qty_opt.custom_minimum_size = Vector2(96, 48)
 	_extract_qty_opt.add_theme_font_size_override("font_size", 14)
 	for qkg in [60, 120, 240, 480]:
 		_extract_qty_opt.add_item("%d kg" % qkg, qkg)
@@ -671,21 +676,21 @@ func _build_ui() -> void:
 	_extract_qty_edit.name = "MobileMiningQtyInput"
 	_extract_qty_edit.text = "60"
 	_extract_qty_edit.placeholder_text = "kg"
-	_extract_qty_edit.custom_minimum_size = Vector2(78, 44)
+	_extract_qty_edit.custom_minimum_size = Vector2(78, 48)
 	_extract_qty_edit.add_theme_font_size_override("font_size", 14)
 	_extract_qty_edit.text_changed.connect(func(_t: String) -> void: _sync_extract_button_label())
 	mining_actions.add_child(_extract_qty_edit)
-	_prospect_btn = _mk_touch_btn("Prospect deposit", Color("8de4dd"), Vector2(140, 44))
+	_prospect_btn = _mk_touch_btn("Prospect deposit", Color("8de4dd"), Vector2(140, 48))
 	_prospect_btn.name = "MobileProspectBtn"
 	_prospect_btn.add_theme_font_size_override("font_size", 14)
 	_prospect_btn.pressed.connect(func() -> void: _pu_client.send_prospect_deposit(_selected_deposit()))
 	mining_actions.add_child(_prospect_btn)
-	_extract_btn = _mk_touch_btn("Extract 60 kg", Color("62f5a8"), Vector2(136, 44))
+	_extract_btn = _mk_touch_btn("Extract 60 kg", Color("62f5a8"), Vector2(136, 48))
 	_extract_btn.name = "MobileExtractBtn"
 	_extract_btn.add_theme_font_size_override("font_size", 14)
 	_extract_btn.pressed.connect(func() -> void: _pu_client.send_extract_deposit(_selected_deposit(), _selected_extract_kg()))
 	mining_actions.add_child(_extract_btn)
-	_fly_deposit_btn = _mk_touch_btn("Fly to asteroid", Color("8de4dd"), Vector2(140, 44))
+	_fly_deposit_btn = _mk_touch_btn("Fly to asteroid", Color("8de4dd"), Vector2(140, 48))
 	_fly_deposit_btn.name = "MobileFlyAsteroidBtn"
 	_fly_deposit_btn.add_theme_font_size_override("font_size", 14)
 	_fly_deposit_btn.pressed.connect(func() -> void:
@@ -694,7 +699,7 @@ func _build_ui() -> void:
 			_pu_client.request_rendezvous(dep_id, true, false)
 	)
 	mining_actions.add_child(_fly_deposit_btn)
-	_skip_deposit_btn = _mk_touch_btn("Skip rendezvous", Color("ffb275"), Vector2(144, 44))
+	_skip_deposit_btn = _mk_touch_btn("Skip rendezvous", Color("ffb275"), Vector2(144, 48))
 	_skip_deposit_btn.name = "MobileSkipRendezvousBtn"
 	_skip_deposit_btn.add_theme_font_size_override("font_size", 14)
 	_skip_deposit_btn.pressed.connect(func() -> void:
@@ -729,46 +734,46 @@ func _build_ui() -> void:
 	cscroll.add_child(cv)
 
 	var ctitle := Label.new()
-	ctitle.text = "PERSISTENT UNIVERSE · CONNECT · " + _build_lbl.text
+	ctitle.text = "%s · %s" % [ShiposMessages.msg("conn.settings", "Connection settings"), _build_lbl.text]
 	ctitle.add_theme_font_override("font", ExpanseTheme.mono_bold())
-	ctitle.add_theme_font_size_override("font_size", 13)
+	ctitle.add_theme_font_size_override("font_size", 14)
 	ctitle.add_theme_color_override("font_color", Color("62f5a8"))
 	cv.add_child(ctitle)
 
 	_principal_lbl = Label.new()
 	_principal_lbl.name = "MobilePrincipalLabel"
-	_principal_lbl.text = "Not connected — enter server URL & token or redeem an invite."
+	_principal_lbl.text = "Not connected — enter server URL and token, or redeem an invite."
 	_principal_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-	_principal_lbl.add_theme_font_size_override("font_size", 11)
+	_principal_lbl.add_theme_font_size_override("font_size", 12)
 	_principal_lbl.add_theme_color_override("font_color", Color("8de4dd"))
 	cv.add_child(_principal_lbl)
 
 	_url_edit = LineEdit.new()
 	_url_edit.placeholder_text = "http://192.168.193.11:8770"
-	_url_edit.custom_minimum_size = Vector2(0, 44)
+	_url_edit.custom_minimum_size = Vector2(0, 48)
 	cv.add_child(_url_edit)
 
 	var tok_row := HBoxContainer.new()
 	tok_row.add_theme_constant_override("separation", 6)
 	cv.add_child(tok_row)
 	_tok_edit = LineEdit.new()
-	_tok_edit.placeholder_text = "Account Bearer Token"
+	_tok_edit.placeholder_text = "Account bearer token"
 	_tok_edit.secret = true
 	_tok_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_tok_edit.custom_minimum_size = Vector2(0, 44)
+	_tok_edit.custom_minimum_size = Vector2(0, 48)
 	tok_row.add_child(_tok_edit)
-	_tok_toggle_btn = _mk_touch_btn("SHOW", Color("8de4dd"), Vector2(64, 44))
+	_tok_toggle_btn = _mk_touch_btn("Show", Color("8de4dd"), Vector2(64, 48))
 	_tok_toggle_btn.name = "MobileToggleTokenBtn"
 	_tok_toggle_btn.pressed.connect(func() -> void:
 		_tok_edit.secret = not _tok_edit.secret
-		_tok_toggle_btn.text = "SHOW" if _tok_edit.secret else "HIDE"
+		_tok_toggle_btn.text = "Show" if _tok_edit.secret else "Hide"
 	)
 	tok_row.add_child(_tok_toggle_btn)
 
 	_ship_edit = LineEdit.new()
 	_ship_edit.placeholder_text = "Ship ID (hesper_01)"
 	_ship_edit.text = "hesper_01"
-	_ship_edit.custom_minimum_size = Vector2(0, 44)
+	_ship_edit.custom_minimum_size = Vector2(0, 48)
 	cv.add_child(_ship_edit)
 
 	var inv_row := HBoxContainer.new()
@@ -776,15 +781,15 @@ func _build_ui() -> void:
 	cv.add_child(inv_row)
 	_invite_edit = LineEdit.new()
 	_invite_edit.name = "MobileInviteCodeInput"
-	_invite_edit.placeholder_text = "Optional Invite Code"
+	_invite_edit.placeholder_text = "Optional invite code"
 	_invite_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_invite_edit.custom_minimum_size = Vector2(0, 44)
+	_invite_edit.custom_minimum_size = Vector2(0, 48)
 	inv_row.add_child(_invite_edit)
 	_callsign_edit = LineEdit.new()
 	_callsign_edit.name = "MobileInviteCallsignInput"
 	_callsign_edit.placeholder_text = "Callsign (for invite)"
 	_callsign_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_callsign_edit.custom_minimum_size = Vector2(0, 44)
+	_callsign_edit.custom_minimum_size = Vector2(0, 48)
 	inv_row.add_child(_callsign_edit)
 
 	_invite_http = HTTPRequest.new()
@@ -794,9 +799,9 @@ func _build_ui() -> void:
 	add_child(_invite_http)
 
 	_connect_status = Label.new()
-	_connect_status.text = "Enter ZeroTier server URL & token (or redeem an invite code), then tap CONNECT."
+	_connect_status.text = "Enter server URL and token (or redeem an invite code), then select Connect."
 	_connect_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_connect_status.add_theme_font_size_override("font_size", 11)
+	_connect_status.add_theme_font_size_override("font_size", 12)
 	_connect_status.add_theme_color_override("font_color", Color("b8d7ee"))
 	cv.add_child(_connect_status)
 
@@ -804,7 +809,7 @@ func _build_ui() -> void:
 	crow.add_theme_constant_override("h_separation", 6)
 	crow.add_theme_constant_override("v_separation", 6)
 	cv.add_child(crow)
-	var go_btn := _mk_touch_btn("CONNECT PU", Color("62f5a8"), Vector2(116, 44))
+	var go_btn := _mk_touch_btn(ShiposMessages.msg("conn.connect", "Connect"), Color("62f5a8"), Vector2(116, 48))
 	go_btn.name = "ConnectPuButton"
 	go_btn.pressed.connect(func() -> void:
 		var u := _url_edit.text.strip_edges().trim_suffix("/")
@@ -815,11 +820,11 @@ func _build_ui() -> void:
 		connect_requested.emit(u, t, s if not s.is_empty() else "hesper_01")
 	)
 	crow.add_child(go_btn)
-	_redeem_invite_btn = _mk_touch_btn("REDEEM INVITE", Color("8de4dd"), Vector2(124, 44))
+	_redeem_invite_btn = _mk_touch_btn(ShiposMessages.msg("conn.redeem_invite", "Redeem invite"), Color("8de4dd"), Vector2(124, 48))
 	_redeem_invite_btn.name = "RedeemInviteButton"
 	_redeem_invite_btn.pressed.connect(_on_redeem_invite_pressed)
 	crow.add_child(_redeem_invite_btn)
-	_reconnect_btn = _mk_touch_btn("RECONNECT", Color("8de4dd"), Vector2(102, 44))
+	_reconnect_btn = _mk_touch_btn(ShiposMessages.msg("conn.reconnect", "Reconnect"), Color("8de4dd"), Vector2(102, 48))
 	_reconnect_btn.name = "ReconnectPuButton"
 	_reconnect_btn.pressed.connect(func() -> void:
 		if _pu_client != null and bool(_pu_client.active) and _pu_client.has_method("reconnect_stream"):
@@ -834,13 +839,13 @@ func _build_ui() -> void:
 			connect_requested.emit(u, t, s if not s.is_empty() else "hesper_01")
 	)
 	crow.add_child(_reconnect_btn)
-	var disc_btn := _mk_touch_btn("DISCONNECT", Color("ffb275"), Vector2(100, 44))
+	var disc_btn := _mk_touch_btn(ShiposMessages.msg("conn.disconnect", "Disconnect"), Color("ffb275"), Vector2(100, 48))
 	disc_btn.name = "DisconnectPuButton"
 	disc_btn.pressed.connect(func() -> void:
 		disconnect_requested.emit()
 	)
 	crow.add_child(disc_btn)
-	var close_btn := _mk_touch_btn("CLOSE", Color("cbd5e1"), Vector2(72, 44))
+	var close_btn := _mk_touch_btn(ShiposMessages.msg("conn.close", "Close"), Color("cbd5e1"), Vector2(72, 48))
 	close_btn.pressed.connect(func() -> void: show_connect_screen(false))
 	crow.add_child(close_btn)
 
@@ -848,9 +853,9 @@ func _build_ui() -> void:
 func _mk_touch_btn(txt: String, col: Color, min_sz: Vector2) -> Button:
 	var b := Button.new()
 	b.text = txt
-	b.custom_minimum_size = Vector2(maxf(44.0, min_sz.x), maxf(44.0, min_sz.y))
+	b.custom_minimum_size = Vector2(maxf(48.0, min_sz.x), maxf(48.0, min_sz.y))
 	b.add_theme_font_override("font", ExpanseTheme.mono_bold())
-	b.add_theme_font_size_override("font_size", 10)
+	b.add_theme_font_size_override("font_size", 11)
 	b.add_theme_color_override("font_color", col)
 	return b
 
@@ -877,32 +882,32 @@ func _relayout() -> void:
 	var inner_w := maxf(0.0, vp_sz.x - l - r)
 	var inner_h := maxf(0.0, vp_sz.y - t - b)
 
-	# Top bar pinned inside safe top
+	# Top bar pinned inside safe top (>= 48 dp touch floor)
 	if _top_bar != null:
 		_top_bar.position = Vector2(l, t)
-		_top_bar.size = Vector2(inner_w, 44.0)
+		_top_bar.size = Vector2(inner_w, 48.0)
 	_page_grid.columns = 2 if inner_w >= 400.0 else 1
-	_page_picker.position = Vector2(l, t + 48.0)
-	_page_picker.size = Vector2(inner_w, maxf(0.0, inner_h - 52.0))
-	_voyage_lbl.position = Vector2(l + 4.0, t + 71.0)
+	_page_picker.position = Vector2(l, t + 52.0)
+	_page_picker.size = Vector2(inner_w, maxf(0.0, inner_h - 56.0))
+	_voyage_lbl.position = Vector2(l + 4.0, t + 74.0)
 	_voyage_lbl.size.x = inner_w * 0.54 - 8.0
-	_conn_lbl.position = Vector2(l + 4.0, t + 46.0) if _open_drawer.is_empty() else Vector2(l + 4.0, vp_sz.y - b - 22.0)
+	_conn_lbl.position = Vector2(l + 4.0, t + 50.0) if _open_drawer.is_empty() else Vector2(l + 4.0, vp_sz.y - b - 22.0)
 	_conn_lbl.size = Vector2(164, 22.0)
-	_build_lbl.position = Vector2(l + 172.0, t + 46.0)
+	_build_lbl.position = Vector2(l + 172.0, t + 50.0)
 	_build_lbl.visible = _open_drawer.is_empty()
 	_voyage_lbl.visible = _open_drawer.is_empty()
 	_page_status.position = Vector2(l + 172.0, vp_sz.y - b - 22.0)
 	_page_status.size = Vector2(maxf(60.0, inner_w - 176.0), 22.0)
 
-	# Dynamically size 2×4 thumb clusters so left + right NEVER overlap inside narrow 844×390 w/ notches
-	var max_cluster_w := maxf(188.0, floorf((inner_w - 20.0) * 0.5))
-	var cell_w := clampf(floorf((max_cluster_w - 12.0) / 4.0), 44.0, 82.0)
-	var cell_h := clampf(floorf((inner_h - 80.0) * 0.22), 44.0, 56.0)
+	# Dynamically size 2×4 thumb clusters so left + right NEVER overlap inside narrow 844×390 w/ notches (>= 48×48 dp)
+	var max_cluster_w := maxf(210.0, floorf((inner_w - 18.0) * 0.5))
+	var cell_w := clampf(floorf((max_cluster_w - 18.0) / 4.0), 48.0, 82.0)
+	var cell_h := clampf(floorf((inner_h - 84.0) * 0.22), 48.0, 52.0)
 	for btn in _thumb_buttons:
 		btn.custom_minimum_size = Vector2(cell_w, cell_h)
 		btn.size = Vector2(cell_w, cell_h)
-	var cluster_w := cell_w * 4.0 + 12.0
-	var cluster_h := cell_h * 2.0 + 4.0
+	var cluster_w := cell_w * 4.0 + 18.0
+	var cluster_h := cell_h * 2.0 + 6.0
 	if _left_cluster != null:
 		_left_cluster.position = Vector2(l, vp_sz.y - b - cluster_h)
 		_left_cluster.size = Vector2(cluster_w, cluster_h)
@@ -914,12 +919,12 @@ func _relayout() -> void:
 	_layout_touch_flight(Vector2(l, t), Vector2(inner_w, inner_h), cluster_h)
 
 	if _drawer_panel != null:
-		_drawer_panel.position = Vector2(l, t + 48.0)
-		_drawer_panel.size = Vector2(inner_w, maxf(0.0, inner_h - 72.0))
+		_drawer_panel.position = Vector2(l, t + 52.0)
+		_drawer_panel.size = Vector2(inner_w, maxf(0.0, inner_h - 76.0))
 
 	if _connect_modal != null:
-		_connect_modal.position = Vector2(l, t + 48.0)
-		_connect_modal.size = Vector2(inner_w, maxf(0.0, inner_h - 72.0))
+		_connect_modal.position = Vector2(l, t + 52.0)
+		_connect_modal.size = Vector2(inner_w, maxf(0.0, inner_h - 76.0))
 
 
 func _dispatch_thumb(action_id: String) -> void:
@@ -1205,7 +1210,7 @@ func _build_touch_flight() -> void:
 	_root.add_child(_flight_tools)
 	_aux_axes = CheckButton.new()
 	_aux_axes.text = "Roll / lift"
-	_aux_axes.custom_minimum_size.y = 44
+	_aux_axes.custom_minimum_size.y = 48
 	_aux_axes.toggled.connect(func(alternate: bool) -> void:
 		_reset_pads()
 		_pads[0].caption = "Roll / pitch" if alternate else "Yaw / pitch"
@@ -1214,7 +1219,7 @@ func _build_touch_flight() -> void:
 	_flight_tools.add_child(_aux_axes)
 	_sensitivity = OptionButton.new()
 	_sensitivity.name = "MobileTouchGainSelect"
-	_sensitivity.custom_minimum_size = Vector2(44, 44)
+	_sensitivity.custom_minimum_size = Vector2(48, 48)
 	for label in ["Low gain", "Normal gain", "High gain"]:
 		_sensitivity.add_item(label)
 	_sensitivity.select(1)
@@ -1225,7 +1230,7 @@ func _build_touch_flight() -> void:
 	_flight_tools.add_child(_sensitivity)
 	_deadzone = OptionButton.new()
 	_deadzone.name = "MobileTouchDeadzoneSelect"
-	_deadzone.custom_minimum_size = Vector2(44, 44)
+	_deadzone.custom_minimum_size = Vector2(48, 48)
 	for label in ["8% zone", "16% zone", "24% zone"]:
 		_deadzone.add_item(label)
 	_deadzone.item_selected.connect(func(_index: int) -> void:
@@ -1237,13 +1242,13 @@ func _build_touch_flight() -> void:
 
 
 func _layout_touch_flight(origin: Vector2, safe_size: Vector2, cluster_h: float) -> void:
-	_flight_info.position = origin + Vector2(4.0, 116.0)
+	_flight_info.position = origin + Vector2(4.0, 118.0)
 	_flight_info.size.x = maxf(0.0, safe_size.x - 8.0)
-	var pad_h := clampf(safe_size.y - cluster_h - 191.0, 44.0, 112.0)
+	var pad_h := clampf(safe_size.y - cluster_h - 194.0, 48.0, 112.0)
 	var pad_w := clampf(safe_size.x * 0.21, 70.0, 154.0)
-	var pad_top := maxf(184.0, safe_size.y - cluster_h - pad_h - 4.0)
-	_flight_tools.position = origin + Vector2(0.0, maxf(138.0, pad_top - 46.0))
-	_flight_tools.size = Vector2(safe_size.x, 44.0)
+	var pad_top := maxf(188.0, safe_size.y - cluster_h - pad_h - 4.0)
+	_flight_tools.position = origin + Vector2(0.0, maxf(138.0, pad_top - 50.0))
+	_flight_tools.size = Vector2(safe_size.x, 48.0)
 	_pads[0].position = origin + Vector2(0.0, pad_top)
 	_pads[1].position = origin + Vector2(safe_size.x - pad_w, pad_top)
 	_pads[2].position = origin + Vector2(safe_size.x - pad_w * 2.0 - 4.0, pad_top)
@@ -1273,7 +1278,7 @@ func _flight_readout(dock: Dictionary) -> String:
 
 
 func _sync_touch_flight_visibility() -> void:
-	_flight_btn.text = "CAM VIEW" if _flight_mode else "FLY"
+	_flight_btn.text = "Camera view" if _flight_mode else "Fly"
 	_flight_info.visible = _open_drawer.is_empty()
 	_flight_tools.visible = _flight_mode and _open_drawer.is_empty()
 	for pad in _pads:
