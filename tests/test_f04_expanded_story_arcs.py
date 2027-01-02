@@ -223,7 +223,7 @@ class TestF04ExpandedStoryArcs(unittest.TestCase):
                             self.assertNotIn("exceptionDetails", ev, ev)
                             info = ev["result"].get("value") or {}
                             self.assertEqual(info["arcCount"], 6, info)
-                            self.assertIn("Tycho Shipwright Voucher", info["unlockText"], info)
+                            self.assertIn("Wick Yard Shipwright Voucher", info["unlockText"], info)
                             self.assertTrue(info["hasLabels"], info)
                             self.assertEqual(getattr(browser, "page_errors", []), [])
 

@@ -53,7 +53,7 @@ _HUB_THEMES: dict[str, dict[str, Any]] = {
     "tycho": {
         "hub_id": "tycho",
         "hub_theme": "tycho_cyan",
-        "hub_name": "Tycho-Hygiea Shipworks",
+        "hub_name": "Wick-Hygiea Shipworks",
         "tagline": "Heavy drydock slipways, precision spares foundry, and engineering outfitting.",
         "accent_hex": "#6ce8ff",
         "window_hex": "#b7f4ff",
