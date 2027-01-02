@@ -202,14 +202,14 @@ class TestG02UnifiedRemoteStations(unittest.TestCase):
                             # Navigate to /hub and verify seamless token reuse from pu_ceres_bearer_token!
                             await browser.evaluate("location.href = document.getElementById('puOpenStationHubBtn').href")
                             await browser.wait(
-                                "location.pathname === '/hub' && document.body.textContent.includes('HESPER_01') && document.body.textContent.includes('LIVE')",
+                                "location.pathname === '/hub' && document.body.textContent.includes('HESPER_01') && document.body.textContent.includes('Live ·')",
                                 "/hub loaded HESPER_01 via unified /api/v1 & /ws/v1/stream",
                                 timeout=12.0,
                             )
                             for route in ("/helm", "/ops", "/engineering", "/tactical", "/command", "/studio", "/term"):
                                 await browser.navigate(f"{gw.url}{route}")
                                 await browser.wait(
-                                    f"location.pathname === '{route}' && document.body.textContent.includes('LIVE') && document.body.textContent.includes('HESPER_01')",
+                                    f"location.pathname === '{route}' && document.body.textContent.includes('Live ·') && document.body.textContent.includes('HESPER_01')",
                                     f"{route} connected live to HESPER_01 on :8770",
                                     timeout=12.0,
                                 )
