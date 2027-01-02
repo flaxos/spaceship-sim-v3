@@ -207,7 +207,7 @@ class A4VoyageLifeCompleteTests(unittest.IsolatedAsyncioTestCase):
                         browser.touch = True
                         url = f"{base}/universe#token={token}&ship={SHIP}"
                         await browser.navigate(url)
-                        await browser.text("#puStreamPill", "WS v4 LIVE")
+                        await browser.text("#puStreamPill", "Live")
                         title = f"Watch officer brief · {SATURN.title}"
                         await browser.button(title, "#puPassengerWatchTitle")
                         await browser.text("#puPassengerWatchReturn", "Return brief")

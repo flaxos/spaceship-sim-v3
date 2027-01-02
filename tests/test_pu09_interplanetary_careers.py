@@ -517,7 +517,7 @@ class PU09InterplanetaryCareersTests(unittest.TestCase):
                                 s.dispatchEvent(new Event('change', {bubbles: true}));
                             })()""")
                             await browser.text("#puCrossBodyNotice", "INTERPLANETARY")
-                            await browser.button("COMPUTE TRANSFER PLANS")
+                            await browser.button("Calculate route")
                             await browser.text("#puCandMeta", "Sol Inertial")
                             await browser.text("#puCandMeta", "Syrtis Orbit Yard")
                             await browser.evaluate("""(() => {

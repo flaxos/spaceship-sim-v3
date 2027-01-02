@@ -445,7 +445,7 @@ class PassengerWatchTests(unittest.IsolatedAsyncioTestCase):
                                deviceScaleFactor=1, mobile=False)
             url = f"{base}/universe#token={token}&ship={SHIP}"
             await browser.navigate(url)
-            await browser.text("#puStreamPill", "WS v4 LIVE")
+            await browser.text("#puStreamPill", "Live")
             title = f"Watch officer brief · {voyage_title}"
             await browser.button(title, "#puPassengerWatchTitle")
             await browser.text("#puPassengerWatchReadout", "Peak crew fatigue")
@@ -474,7 +474,7 @@ class PassengerWatchTests(unittest.IsolatedAsyncioTestCase):
                 await browser.navigate("about:blank")
                 await browser.wait("location.href === 'about:blank'", "the previous cockpit to unload")
                 await browser.navigate(url)
-                await browser.text("#puStreamPill", "WS v4 LIVE")
+                await browser.text("#puStreamPill", "Live")
                 await browser.button(title, "#puPassengerWatchTitle")
                 await browser.text("#puPassengerWatchLog", receipt)
                 self.assertTrue(await browser.evaluate(

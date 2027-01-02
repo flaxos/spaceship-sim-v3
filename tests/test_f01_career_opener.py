@@ -196,7 +196,7 @@ class TestF01CareerOpener(unittest.TestCase):
                             })()""")
                             self.assertIn("OPENER", res["badge"], res)
                             self.assertEqual(res["beatCount"], 5, res)
-                            self.assertIn("NO ACTIVE MISSION", res["missionBadge"], res)
+                            self.assertIn("NO ACTIVE MISSION", str(res["missionBadge"]).upper(), res)
                             self.assertTrue(res["hiddenAfterSkip"], res)
                             self.assertTrue(res["resumeReady"], res)
                             self.assertTrue(res["shownAfterResume"], res)

@@ -199,7 +199,7 @@ class A5DistinctiveSolTests(unittest.IsolatedAsyncioTestCase):
                     async with chrome(chrome_bin, folder, "a5-hub-phone") as browser:
                         await browser.call("Emulation.setDeviceMetricsOverride", width=390, height=844, deviceScaleFactor=1, mobile=True)
                         await browser.navigate(f"{base}/universe#token={cap_tok}&ship={SHIP}")
-                        await browser.text("#puStreamPill", "WS v4 LIVE")
+                        await browser.text("#puStreamPill", "Live")
                         await browser.text("#puHubBulletin", "Ceres High Depot")
                         await browser.text("#puHubBulletin", "Ceres Belt Exchange")
                         await browser.text("#puHubBulletin", "Ceres High Cargo Gantry")

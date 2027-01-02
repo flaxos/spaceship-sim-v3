@@ -477,7 +477,7 @@ class LivingSolA8ReleaseShakedownTests(unittest.IsolatedAsyncioTestCase):
                     self.assertIsNotNone(chrome_bin)
                     async with chrome(chrome_bin, folder, "a8-shakedown-chrome") as browser:
                         await browser.navigate(f"{base}/universe#token={cap}&ship={SHIP}")
-                        await browser.text("#puStreamPill", "WS v4 LIVE")
+                        await browser.text("#puStreamPill", "Live")
                         await browser.text("#puHubBulletin", "Ceres")
                         await browser.wait("document.getElementById('puCareerProfileSelect')?.value === 'STANDARD'", "career profile synced")
                         # Confirm booked refuel via live Chrome button!

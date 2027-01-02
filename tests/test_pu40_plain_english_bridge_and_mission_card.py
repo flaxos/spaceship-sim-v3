@@ -117,7 +117,7 @@ class TestPu40PlainEnglishBridgeAndMissionCard(unittest.TestCase):
                 self.assertEqual(copy_res.get("simpleJargon"), [], f"Jargon found in Simple Mode: {copy_res.get('simpleJargon')}")
                 self.assertEqual(copy_res.get("advJargon"), [], f"Jargon found in Advanced Mode: {copy_res.get('advJargon')}")
                 self.assertEqual(copy_res["idleState"]["state"], "idle", copy_res["idleState"])
-                self.assertIn("NO ACTIVE MISSION", copy_res["idleState"]["badge"])
+                self.assertIn("NO ACTIVE MISSION", str(copy_res["idleState"]["badge"]).upper())
                 self.assertIn("free", copy_res["idleState"]["title"].lower())
                 self.assertTrue(copy_res["idleState"]["cancelHidden"])
                 self.assertTrue(copy_res["idleState"]["spotWasClosed"])
@@ -177,7 +177,7 @@ class TestPu40PlainEnglishBridgeAndMissionCard(unittest.TestCase):
                             const act = document.getElementById('puMissionPrimaryBtn')?.dataset.missionAction;
                             const lbl = document.getElementById('puMissionPrimaryBtn')?.textContent || '';
                             const s3 = document.getElementById('puMissionStep3')?.dataset.stepState;
-                            return (s3 === 'done' && act === 'plot_dropoff') || (act === 'none' && lbl.includes('TRANSFER IN PROGRESS'));
+                            return (s3 === 'done' && act === 'plot_dropoff') || (act === 'none' && (lbl.includes('Loading ·') || lbl.includes('TRANSFER IN PROGRESS')));
                         }, 8000);
                         const afterLoad = {
                             okLoaded,
@@ -234,10 +234,10 @@ class TestPu40PlainEnglishBridgeAndMissionCard(unittest.TestCase):
                 if al["primaryAction"] == "plot_dropoff":
                     self.assertEqual(al["step3State"], "done")
                     self.assertEqual(al["step4State"], "active")
-                    self.assertIn("DROPOFF", al["primaryLabel"])
+                    self.assertIn("dropoff", al["primaryLabel"].lower())
                 else:
                     self.assertEqual(al["primaryAction"], "none")
-                    self.assertIn("TRANSFER IN PROGRESS", al["primaryLabel"])
+                    self.assertIn("loading", al["primaryLabel"].lower())
                 self.assertTrue(flow_res["okCancel"], flow_res)
 
                 rw = flow_res["remoteWarn"]

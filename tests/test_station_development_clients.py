@@ -83,7 +83,7 @@ class StationDevelopmentClients(unittest.IsolatedAsyncioTestCase):
             await browser.text("#puMissionPrimaryBtn", "LOAD")
             await click(browser, "#puMissionPrimaryBtn")
             await wait_for_state(lambda s: s["cargo_summary"]["cargo_mass_kg"] == mass)
-            await browser.text("#puMissionPrimaryBtn", "PLOT COURSE TO DROPOFF")
+            await browser.text("#puMissionPrimaryBtn", "Plot route to dropoff")
             await click(browser, "#puMissionPrimaryBtn")
             await click(browser, "#puPlanBtn")
             await browser.wait(
@@ -149,7 +149,7 @@ class StationDevelopmentClients(unittest.IsolatedAsyncioTestCase):
                 await load_and_fly(browser, WATER, 450, HIGH)
                 await browser.text("#puStationProjects", "50 kg/s (was 25 kg/s)")
                 await native("revisit")
-                await browser.text("#puMissionPrimaryBtn", "DELIVER CARGO")
+                await browser.text("#puMissionPrimaryBtn", "Deliver cargo")
                 await click(browser, "#puMissionPrimaryBtn")
                 await wait_for_state(lambda s: s["cargo_summary"]["cargo_mass_kg"] == 0)
 

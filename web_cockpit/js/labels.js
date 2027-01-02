@@ -20,7 +20,7 @@ export const CONTACT_LABELS = {
   belt_nav_relay: "Belt Nav Relay",
   prospect_barge_01: "Prospector Barge 01",
   ceres_berth: "Ceres Berth",
-  tycho_dock: "Tycho Dock",
+  tycho_dock: "Wick Yard Dock",
   cryo_hauler_09: "Cryo-Hauler 09",
   ceres_station_dock: "Ceres Station Dock",
   pallas_drop: "Pallas Drop",
@@ -44,7 +44,7 @@ export const CONTACT_LABELS = {
   salvage_pod_01: "Salvage Pod 01",
   freight_pod_08: "Freight Pod 08",
   ceres_north_collar: "Ceres North Collar",
-  tycho_south_collar: "Tycho South Collar",
+  tycho_south_collar: "Wick Yard South Collar",
   salvage_ice_core_01: "Ice Core Recovery",
   resolute: "Resolute",
   nav_beacon: "Training Beacon",
@@ -103,7 +103,7 @@ export const HULL_LABELS = {
 };
 
 export const FACTION_LABELS = {
-  tycho_union: "Tycho Union",
+  tycho_union: "Belt Yard Union",
   ceres_combine: "Ceres Combine",
   pallas_syndicate: "Pallas Syndicate",
   coalition_navy: "Coalition Navy",

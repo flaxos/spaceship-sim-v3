@@ -213,7 +213,7 @@ class A6MM2CivilianParityTests(unittest.IsolatedAsyncioTestCase):
                 if CHROME_BIN and os.environ.get("SOL_A6M_CHROME", "1") == "1":
                     async with chrome(CHROME_BIN, folder, "a6m-m2-chrome") as browser:
                         await browser.navigate(f"{url}/universe#token={cap_tok}&ship=hesper_01")
-                        await browser.text("#puStreamPill", "WS v4 LIVE")
+                        await browser.text("#puStreamPill", "Live")
                         await browser.text("#puCompanyDetails", "Belt Touch Co")
                         self.assertFalse(browser.errors, browser.errors)
 

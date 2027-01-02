@@ -227,8 +227,8 @@ class A6CivilianCareersTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNotNone(chrome_bin)
             async with chrome(chrome_bin, folder, "a6-freight") as browser:
                 await browser.navigate(f"{base}/universe#token={token}&ship={SHIP}")
-                await browser.text("#puStreamPill", "WS v4 LIVE")
-                await browser.button("FULL MARKET & FREIGHT", "#puModeMarketBtn")
+                await browser.text("#puStreamPill", "Live")
+                await browser.button("Trade & cargo", "#puModeMarketBtn")
                 await browser.wait(
                     f"Array.from(document.getElementById('puContractSelect').options).some(o => o.value === '{ICE}')",
                     "starter freight available",

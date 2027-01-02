@@ -429,16 +429,16 @@ class PU07CeresTransferE2ETests(unittest.TestCase):
                         await browser.navigate(f"{base}/universe#token={cap_tok}&ship=hesper_01&admin_token={adm_tok}&ui=advanced")
                         await browser.text("#puPrincipalPill", "CAPTAIN")
                         await browser.text("#puAbsenceHeadline", "HESPER 01")
-                        await browser.text("#puStreamPill", "WS v4 LIVE")
+                        await browser.text("#puStreamPill", "Live")
                         alert_hidden = await browser.evaluate("Boolean(document.querySelector('#puAuthAlert').hidden)")
                         self.assertTrue(alert_hidden)
                         clean_url = await browser.evaluate("({hash: location.hash, search: location.search})")
                         self.assertEqual(clean_url, {"hash": "", "search": ""})
 
                         # 3. Interactive clicks: compute plans -> approve -> switch clock 8x -> claim helm -> save standing orders -> sign out!
-                        await browser.button("COMPUTE TRANSFER PLANS")
+                        await browser.button("Calculate route")
                         await browser.text("#puCandList", "BALANCED")
-                        await browser.button("APPROVE AUTONOMOUS PLAN")
+                        await browser.button("Approve flight plan")
                         await browser.text("#puAdminMsg", "APPROVED")
 
                         await browser.button("ADVANCED")

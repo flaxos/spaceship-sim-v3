@@ -322,7 +322,7 @@ class LS01ReadableBridgeAndTradeTests(unittest.TestCase):
                         await br.button("SET ROUTE")
 
                         # Exercise Full-Panel Modes: FULL MARKET & FREIGHT -> FULL ROUTE PLANNER -> SPLIT BRIDGE
-                        await br.button("FULL MARKET & FREIGHT")
+                        await br.button("Trade & cargo")
                         mkt_vis = await br.evaluate(
                             """(() => ({
                               mode: document.getElementById('puWorkspaceGrid')?.dataset.puView,
@@ -334,7 +334,7 @@ class LS01ReadableBridgeAndTradeTests(unittest.TestCase):
                         self.assertEqual(mkt_vis["mode"], "market")
                         self.assertTrue(mkt_vis["mapHidden"] and mkt_vis["plannerHidden"] and mkt_vis["marketShown"])
 
-                        await br.button("FULL ROUTE PLANNER")
+                        await br.button("Sol navigation")
                         pln_vis = await br.evaluate(
                             """(() => ({
                               mode: document.getElementById('puWorkspaceGrid')?.dataset.puView,
@@ -346,7 +346,7 @@ class LS01ReadableBridgeAndTradeTests(unittest.TestCase):
                         self.assertEqual(pln_vis["mode"], "planner")
                         self.assertTrue(pln_vis["mapShown"] and pln_vis["plannerShown"] and pln_vis["marketHidden"])
 
-                        await br.button("SPLIT BRIDGE")
+                        await br.button("Split bridge")
 
                         # Exercise <details> progressive disclosure & sequential Tab :focus-visible outline
                         det_toggled = await br.evaluate(

@@ -505,7 +505,7 @@ class PU08SolarSystemTests(unittest.TestCase):
                             web_x_km, web_y_km = [float(v.strip()) for v in xy_part.split(",")]
                             self.assertIn("1280.00 km", readout2)
 
-                            await browser.button("COMPUTE TRANSFER PLANS")
+                            await browser.button("Calculate route")
                             await browser.text("#puCandList", "BALANCED")
                             unexpected = [e for e in browser.errors if "/ready" not in e or "503" not in e]
                             self.assertEqual(unexpected, [], msg=f"Unexpected Web UI errors: {unexpected}")
