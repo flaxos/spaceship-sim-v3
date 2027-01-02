@@ -2262,6 +2262,15 @@
               <button id="puPrevAdvBtn" class="btn amber" type="button">PREVIEW ADVANCE (60s)</button>
               <button id="puCommitRecBtn" class="btn green" type="button" disabled>COMMIT RECOVERY</button>
             </div>
+            <div class="pu-input-row" style="margin-top:8px;flex-wrap:wrap;align-items:center;">
+              <label for="puCareerProfileSelect" style="font-size:11px;color:#8de4dd;font-weight:700;letter-spacing:0.05em;">CAREER PROFILE</label>
+              <select id="puCareerProfileSelect" class="pu-input" aria-label="Universe career pacing profile">
+                <option value="RELAXED">Relaxed (+40% windows)</option>
+                <option value="STANDARD" selected>Standard (Baseline)</option>
+                <option value="DEMANDING">Demanding (-22% windows)</option>
+              </select>
+              <span id="puCareerProfileNote" class="mono" style="font-size:11px;color:#9ab6d1;">Standard · Baseline Sol pacing</span>
+            </div>
             <div id="puAdminMsg" class="mono" role="status" aria-live="polite" style="font-size:12px;color:#8de4dd;margin-top:8px;"></div>
             <div id="puAdminMetricsReadout" class="mono" style="font-size:11px;color:#9ab6d1;margin-top:4px;" hidden></div>
             <div id="puAdminWipeBox" style="margin-top:10px;padding-top:8px;border-top:1px solid rgba(255,110,90,0.28);" hidden>

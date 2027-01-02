@@ -2961,6 +2961,16 @@ class PersistentCombatEngine:
             if not dock_res.get("ok"):
                 return dock_res
             trec = self.runtime.registry.get(tid)
+            # Only pay port rescue stipend/standing for genuinely distressed/disabled ships (prevents healthy-ship farming).
+            t_eng = tnode_d.engineering
+            is_distressed_ship = bool(
+                (float(t_eng.main_fuel_kg) <= 0.5 and float(t_eng.rcs_fuel_kg) <= 0.5)
+                or bool(t_eng.thermal_tripped)
+                or float(getattr(t_eng, "hull_integrity", 1.0)) < 0.70
+                or float(getattr(t_eng, "reactor_health", 1.0)) < 0.65
+                or float(getattr(t_eng, "drive_health", 1.0)) < 0.65
+                or (trec is not None and bool(trec.manifest.get("crisis_id")))
+            )
             if trec is not None and isinstance(trec.actor, ShipActor):
                 trec.actor.pilot.latch(int(self.runtime.clock.tick_index), "tow_rescue_docked")
                 trec.actor.assist.abort("tow_rescue_docked")
@@ -2975,6 +2985,7 @@ class PersistentCombatEngine:
                     berth_id=open_berth,
                     principal_id=principal_id,
                     epoch_ns=now_ns,
+                    eligible_for_stipend=is_distressed_ship,
                 )
             self._emit_fx(ship_id, "docked_latched", now_ns)
             ev = self.runtime._record_event(

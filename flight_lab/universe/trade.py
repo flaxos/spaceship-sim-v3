@@ -1044,7 +1044,22 @@ class PhysicalTradeEngine:
             (
                 "ctr_tycho_ceres_spares_01",
                 "Tycho-Hygiea → Ceres Precision Spares Express",
-                "hygiea_shipyard", "ceres_low_depot", "machine_parts_kg", 180.0, 365_000, 30.0 * 86_400.0,
+                "hygiea_shipyard", "ceres_low_depot", "machine_parts_kg", 180.0, 880_000, 30.0 * 86_400.0,
+            ),
+            (
+                "ctr_ceres_bulk_ice_01",
+                "Ceres Low → Ceres High Bulk Water-Ice Consignment (Heavy Hold)",
+                "ceres_low_depot", "ceres_high_depot", "water_ice_kg", 2_400.0, 720_000, 14.0 * 86_400.0,
+            ),
+            (
+                "ctr_ceres_canton_ice_01",
+                "Ceres Low → Ceres High Capital Ice-Hauler Bulk Delivery",
+                "ceres_low_depot", "ceres_high_depot", "water_ice_kg", 4_000.0, 1_250_000, 14.0 * 86_400.0,
+            ),
+            (
+                "ctr_belt_hygiea_bulk_ore_01",
+                "Tycho-Hygiea → Ceres Heavy Refined Ore Bulk Haul",
+                "hygiea_shipyard", "ceres_low_depot", "refined_ore_kg", 2_200.0, 1_450_000, 35.0 * 86_400.0,
             ),
         )
         stock_backed_ids = {offer[0] for offer in stock_backed_specs}
@@ -2137,8 +2152,8 @@ class PhysicalTradeEngine:
                     p1 = self.catalogue.station_state_bci(src_st.station_id, t_ns).position_m
                     p2 = self.catalogue.station_state_bci(dst_st.station_id, t_ns).position_m
                 else:
-                    p1 = self.catalogue.station_state_icrf(src_st.station_id, t_ns).position_m
-                    p2 = self.catalogue.station_state_icrf(dst_st.station_id, t_ns).position_m
+                    p1 = self.catalogue.body_state_sol(src_st.parent_body_id, t_ns).position_m
+                    p2 = self.catalogue.body_state_sol(dst_st.parent_body_id, t_ns).position_m
                 dist_m = max(1_000.0, math.hypot(p2[0] - p1[0], p2[1] - p1[1], p2[2] - p1[2]))
         except Exception:
             dist_m = 2_400_000.0
@@ -2177,11 +2192,12 @@ class PhysicalTradeEngine:
         # 2. Fuel under load allowance (covers loaded burn + explicit mass penalty)
         fuel_under_load_minor = max(1_200, int(round(est_fuel_cost_minor * 1.25 + cargo_fuel_delta_minor * 0.75)))
 
-        # 3. Transit time & live berth queue delay compensation
+        # 3. Transit time & live berth queue delay compensation (including multi-day wages/provisions for deep-Sol)
         src_q = self.station_berth_queue(source_station_id, epoch_ns=t_ns)
         dst_q = self.station_berth_queue(dest_station_id, epoch_ns=t_ns)
         total_wait_s = float(src_q["est_wait_s"]) + float(dst_q["est_wait_s"])
-        transit_time_minor = max(800, min(85_000, int(round((tof_est_s / 3_600.0) * 650.0))))
+        transit_cap_minor = 85_000 if same_body else 450_000
+        transit_time_minor = max(800, min(transit_cap_minor, int(round((tof_est_s / 3_600.0) * 650.0))))
         berth_delay_minor = int(round((total_wait_s / 900.0) * 1_800.0))
         time_and_berth_delay_minor = transit_time_minor + berth_delay_minor
 
@@ -2249,6 +2265,7 @@ class PhysicalTradeEngine:
             "est_fuel_cost_minor": int(est_fuel_cost_minor),
             "dv_est_mps": round(dv_est_mps, 1),
             "tof_est_s": round(tof_est_s, 1),
+            "distance_km": round(dist_m / 1000.0, 1),
             "source_wait_s": float(src_q["est_wait_s"]),
             "dest_wait_s": float(dst_q["est_wait_s"]),
             "has_return_load": bool(has_return),
@@ -4388,6 +4405,7 @@ class PhysicalTradeEngine:
         berth_id: str,
         principal_id: str,
         epoch_ns: int,
+        eligible_for_stipend: bool = True,
     ) -> dict[str, Any]:
         """Record an immutable zero-sum port-authority receipt for towing a disabled friendly ship into berth (PU-29)."""
         sid = str(station_id or "").strip()
@@ -4396,7 +4414,25 @@ class PhysicalTradeEngine:
         self.ensure_wallet(st_wid)
         payee_wid = self.account_wallet_id(acct_id)
         self.ensure_wallet(payee_wid, owner_account_id=acct_id)
-        stipend_minor = min(150 * CURRENCY_MINOR_PER_CR, max(0, int(self.wallets[st_wid]["balance_minor"])))
+        cooldown_ns = 6 * 3600 * NS_PER_SECOND
+        recent_same_ship = any(
+            r.get("kind") == "TOW_RESCUE_DOCK"
+            and str(r.get("rescued_ship_id", "")) == str(rescued_ship_id)
+            and int(r.get("payout_minor", 0)) > 0
+            and abs(int(epoch_ns) - int(r.get("epoch_ns", 0))) < cooldown_ns
+            for r in self.custody_receipts.values()
+        )
+        pay_allowed = bool(eligible_for_stipend) and not recent_same_ship
+        stipend_reason = (
+            "distressed_ship_rescue"
+            if pay_allowed
+            else ("rescue_stipend_cooldown" if recent_same_ship else "healthy_ship_harbor_assist")
+        )
+        stipend_minor = (
+            min(150 * CURRENCY_MINOR_PER_CR, max(0, int(self.wallets[st_wid]["balance_minor"])))
+            if pay_allowed
+            else 0
+        )
         seq = self._next_seq()
         sref = f"tow_rescue_dock:{self.universe_id}:{rescued_ship_id}:{sid}:{seq}"
         paid_minor = 0
@@ -4412,6 +4448,7 @@ class PhysicalTradeEngine:
             if ok_p:
                 paid_minor = stipend_minor
         rcpt_id = f"rrcpt_{rescued_ship_id}_{seq}"
+        standing_awarded = 6 if pay_allowed else 0
         receipt = {
             "receipt_id": rcpt_id,
             "settlement_ref": sref,
@@ -4423,10 +4460,13 @@ class PhysicalTradeEngine:
             "account_id": acct_id,
             "payout_minor": int(paid_minor),
             "payout_cr": round(paid_minor / float(CURRENCY_MINOR_PER_CR), 2),
+            "standing_delta": standing_awarded,
+            "stipend_reason": stipend_reason,
             "epoch_ns": int(epoch_ns),
         }
         self.custody_receipts[sref] = receipt
-        self.award_standing(acct_id, station_faction_id(sid, self.catalogue), 6)
+        if standing_awarded > 0:
+            self.award_standing(acct_id, station_faction_id(sid, self.catalogue), standing_awarded)
         self._dirty_sql = True
         if self.on_trade_mutated is not None:
             self.on_trade_mutated(tug_ship_id, True)
@@ -6147,13 +6187,24 @@ class PhysicalTradeEngine:
                     reason="refit_drive",
                     epoch_ns=now_ns,
                 )
-            specs = starter_engineering_specs_for_drive(target_drive)
+            refit_hull_doc = None
+            refit_rec = self.registry.get(ship_id) if self.registry is not None else None
+            if refit_rec is not None and getattr(refit_rec, "actor", None) is not None:
+                refit_hid = str(getattr(refit_rec.actor.systems, "hull_id", "") or "").strip()
+                if refit_hid:
+                    try:
+                        refit_hull_doc = load_hull(refit_hid)
+                    except Exception:
+                        refit_hull_doc = None
+            specs = starter_engineering_specs_for_drive(target_drive, hull_spec=refit_hull_doc)
             node.profile = get_propulsion_profile(target_drive)
             node.engineering.dry_mass_kg = float(specs["dry_mass_kg"])
             node.engineering.main_fuel_cap_kg = float(specs["main_fuel_cap_kg"])
             node.engineering.rcs_fuel_cap_kg = float(specs["rcs_fuel_cap_kg"])
             node.engineering.reactor_power_w = float(specs["reactor_power_w"])
             node.engineering.radiator_area_m2 = float(specs["radiator_area_m2"])
+            if "max_safe_g" in specs:
+                node.engineering.max_safe_g = float(specs["max_safe_g"])
             # Conservation: never mint phantom reaction mass on refit; clamp to new cap only if downsizing
             node.engineering.main_fuel_kg = round(min(node.engineering.main_fuel_kg, node.engineering.main_fuel_cap_kg), 6)
             node.engineering.rcs_fuel_kg = round(min(node.engineering.rcs_fuel_kg, node.engineering.rcs_fuel_cap_kg), 6)

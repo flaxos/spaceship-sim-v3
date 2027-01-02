@@ -373,7 +373,20 @@ def compute_pu_local_assist(
         thermal_derate=node.engineering.thermal_derate(),
     )
     a_main_max = max(1e-4, f_main_max / mass_kg)
+    ref = _resolve_reference_target(
+        node, catalogue, now_ns,
+        target_id=target_id, berth_id=berth_id, scheduler_nodes=scheduler_nodes,
+        registry_records=registry_records, mining=mining, phase_b=phase_b,
+    )
     eff_crew_g = resolve_crew_g_cap(crew_g_band=crew_g_band, max_crew_g=max_crew_g)
+    if (
+        mode_u == "RENDEZVOUS_TARGET"
+        and ref is not None
+        and str(ref.get("entity_kind") or ref.get("kind") or "") == "race_gate"
+    ):
+        # Dedicated racing/high-G hulls may pull up to their rated structural envelope through race gates (A6).
+        hull_g = max(1.0, float(getattr(node.engineering, "max_safe_g", 1.0)))
+        eff_crew_g = max(eff_crew_g, min(hull_g, 4.5))
     if bool(getattr(node.engineering, "g_loc_active", False)):
         eff_crew_g = min(eff_crew_g, max(0.1, float(getattr(node.engineering, "max_safe_g", 1.0))) * 0.25)
     a_crew_max = min(a_main_max, eff_crew_g * G0_MPS2)
@@ -385,12 +398,6 @@ def compute_pu_local_assist(
         q_ref = hold_q_wxyz if hold_q_wxyz is not None else q_cur
         omega_b, err_deg = _slew_to_quat_body_omega(q_cur, q_ref)
         return AssistCommand(omega_body=omega_b, phase="HOLD" if err_deg <= 1.5 else "SLEW")
-
-    ref = _resolve_reference_target(
-        node, catalogue, now_ns,
-        target_id=target_id, berth_id=berth_id, scheduler_nodes=scheduler_nodes,
-        registry_records=registry_records, mining=mining, phase_b=phase_b,
-    )
 
     if mode_u == "ALIGN_TARGET":
         if ref is None:
@@ -567,7 +574,9 @@ def compute_pu_local_assist(
         # Newtonian flip-and-burn closing speed profile with safe crew-G braking margin
         a_brake = max(0.15, 0.35 * a_crew_max)
         if ent_kind == "race_gate":
-            v_cap = clamp(max(120.0, 0.55 * err_d), 0.0, 2_200.0)
+            race_v_max = min(5_500.0, max(1_800.0, 1_400.0 * eff_crew_g))
+            a_race_turn = max(0.35, 0.55 * a_crew_max)
+            v_cap = clamp(max(95.0, math.sqrt(max(0.0, 2.0 * a_race_turn * err_d))), 95.0, race_v_max)
         else:
             v_max_close = min(650.0, max(12.0, 0.30 * err_d))
             v_cap = clamp(math.sqrt(max(0.0, 2.0 * a_brake * err_d)), 0.0, v_max_close)

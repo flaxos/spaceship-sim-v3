@@ -83,6 +83,34 @@ COMBAT_CONFIG_KEY = "_pu_combat_state"
 MINING_CONFIG_KEY = "_pu_mining_state"
 CHARTER_CONFIG_KEY = "_pu_fleet_charters"
 CATALOGUE_PARAMS_KEY = "_pu_catalogue_params"
+CAREER_PROFILE_CONFIG_KEY = "_pu_career_profile"
+
+CAREER_PROFILES: dict[str, dict[str, Any]] = {
+    "RELAXED": {
+        "profile_id": "RELAXED",
+        "label": "Relaxed",
+        "window_mult": 1.40,
+        "cooldown_mult": 0.65,
+        "default_coaching": "conservative",
+        "summary": "Generous contract & passenger windows (+40%) and faster survey/race board refresh; identical Newtonian physics and economy conservation.",
+    },
+    "STANDARD": {
+        "profile_id": "STANDARD",
+        "label": "Standard",
+        "window_mult": 1.00,
+        "cooldown_mult": 1.00,
+        "default_coaching": "conservative",
+        "summary": "Baseline Living Sol contract windows, cooldowns, and conservative arrival-reserve coaching.",
+    },
+    "DEMANDING": {
+        "profile_id": "DEMANDING",
+        "label": "Demanding",
+        "window_mult": 0.78,
+        "cooldown_mult": 1.25,
+        "default_coaching": "demanding",
+        "summary": "Tighter commercial deadlines (-22%), longer purse cooldowns, and tight-margin planning guidance.",
+    },
+}
 
 def _resolve_starter_station_and_berth(
     cat: CelestialCatalogue,
@@ -524,6 +552,9 @@ class CeresPersistentWorld:
         self.runtime._stealth_get_fn = self.get_ship_stealth
         self.runtime._amnesty_pay_fn = self.pay_faction_amnesty
         self.runtime._sol_markets_fn = self.get_sol_market_intelligence
+        self.runtime._career_profile_get_fn = self.get_career_profile
+        self.runtime._career_profile_set_fn = self.set_career_profile
+        self.logistics.career_window_mult_fn = lambda: float(self.career_profile_multipliers()["window_mult"])
         self.runtime._shipos_handler = self.execute_shipos
         self.runtime._chat_handler = self.post_crew_chat
         self.combat.catalogue = self.catalogue
@@ -1425,25 +1456,51 @@ class CeresPersistentWorld:
             return {"ok": False, "reason": "unknown_ship", "http_status": 404}
         if old_node.fidelity != "DESTROYED" and old_rec.lifecycle != "DESTROYED":
             return {"ok": False, "reason": "ship_not_destroyed", "http_status": 409}
+        prev_rep = str(old_rec.manifest.get("replaced_by_ship_id", "") or "").strip()
+        if prev_rep:
+            return {
+                "ok": False,
+                "reason": "ship_already_replaced",
+                "replaced_by_ship_id": prev_rep,
+                "http_status": 409,
+            }
+        old_hull = str(old_rec.actor.systems.hull_id) if isinstance(old_rec.actor, ShipActor) else "lab_courier"
+        if not is_valid_hull(old_hull):
+            old_hull = "lab_courier"
+        use_hull = str(hull_id or "").strip().lower() or old_hull
+        if not is_valid_hull(use_hull):
+            return {"ok": False, "reason": f"unknown_hull:{use_hull}", "http_status": 400}
+        if use_hull != old_hull:
+            return {
+                "ok": False,
+                "reason": "replacement_must_match_lost_hull",
+                "lost_hull_id": old_hull,
+                "requested_hull_id": use_hull,
+                "http_status": 400,
+            }
         # Pick public station (default to starter depot or first public station on same body)
         st_id = str(station_id or "").strip()
         if not st_id or st_id not in self.catalogue.stations:
             st_id, _, _ = _resolve_starter_station_and_berth(self.catalogue)
         now_ns = int(self.runtime.clock.sim_time_ns)
+        from .trade import SHIPYARD_HULL_PRICING
+        hull_price_m, hull_parts_kg, hull_ru, _min_st = SHIPYARD_HULL_PRICING.get(old_hull, (150_000, 40.0, 10.0, 0))
+        # Starter lab_courier stays exact 1,500 Cr / 40 kg parts / 10 RU; pricier hulls pay a 50% insurance deductible.
+        rep_cost_minor = 150_000 if old_hull == "lab_courier" else max(150_000, int(round(hull_price_m * 0.50)))
+        rep_parts_kg = 40.0 if old_hull == "lab_courier" else max(40.0, round(hull_parts_kg * 0.50, 1))
+        rep_ru = 10.0 if old_hull == "lab_courier" else max(10.0, round(hull_ru * 0.60, 1))
         charge = self.trade.charge_replacement_commission(
             destroyed_ship_id=old_sid,
             station_id=st_id,
             principal_id=str(principal_id),
             epoch_ns=now_ns,
+            cost_minor=rep_cost_minor,
+            parts_kg=rep_parts_kg,
+            repair_units=rep_ru,
         )
         if not charge.get("ok"):
             charge.setdefault("http_status", 400)
             return charge
-        use_hull = str(hull_id or "").strip()
-        if not use_hull and isinstance(old_rec.actor, ShipActor):
-            use_hull = str(old_rec.actor.systems.hull_id)
-        if not is_valid_hull(use_hull):
-            use_hull = "lab_courier"
         use_drive = str(drive_profile or old_node.profile.profile_id or "epstein_torch").strip()
         if not is_valid_propulsion_profile(use_drive):
             use_drive = "epstein_torch"
@@ -1460,10 +1517,13 @@ class CeresPersistentWorld:
             drive_profile=use_drive,
             owner_account_id=owner_aid,
             admin_principal_id=str(principal_id),
-            persist_now=True,
+            persist_now=False,
         )
         if not sp.get("ok"):
             return {"ok": False, "reason": str(sp.get("reason", "spawn_failed")), "http_status": 400}
+        old_rec.manifest["replaced_by_ship_id"] = new_sid
+        old_rec.revision += 1
+        self.persist(clean_shutdown=False, create_checkpoint=False)
         return {
             "ok": True,
             "replaced_ship_id": old_sid,
@@ -1476,6 +1536,57 @@ class CeresPersistentWorld:
             "machine_parts_consumed_kg": charge["machine_parts_consumed_kg"],
             "repair_units_consumed": charge["repair_units_consumed"],
             "wallet_balance_minor": charge["wallet_balance_minor"],
+        }
+
+    def career_profile_multipliers(self) -> dict[str, Any]:
+        raw = str(self.runtime.config.get(CAREER_PROFILE_CONFIG_KEY, "STANDARD") or "STANDARD").strip().upper()
+        return dict(CAREER_PROFILES.get(raw, CAREER_PROFILES["STANDARD"]))
+
+    def get_career_profile(self) -> dict[str, Any]:
+        cur = self.career_profile_multipliers()
+        return {
+            **cur,
+            "available_profiles": [
+                {
+                    "profile_id": k,
+                    "label": v["label"],
+                    "window_mult": v["window_mult"],
+                    "cooldown_mult": v["cooldown_mult"],
+                    "default_coaching": v["default_coaching"],
+                    "summary": v["summary"],
+                }
+                for k, v in CAREER_PROFILES.items()
+            ],
+        }
+
+    def set_career_profile(self, profile_id: str, *, principal_id: str) -> dict[str, Any]:
+        if not self.auth.is_admin(str(principal_id)):
+            return {"ok": False, "http_status": 403, "reason": "admin_required"}
+        pid = str(profile_id or "").strip().upper()
+        if pid not in CAREER_PROFILES:
+            return {
+                "ok": False,
+                "http_status": 400,
+                "reason": f"invalid_career_profile:{pid}",
+                "valid_profiles": sorted(CAREER_PROFILES.keys()),
+            }
+        prev = str(self.runtime.config.get(CAREER_PROFILE_CONFIG_KEY, "STANDARD") or "STANDARD").strip().upper()
+        self.runtime.config[CAREER_PROFILE_CONFIG_KEY] = pid
+        self.runtime.revision += 1
+        ev = self.runtime._record_event(
+            kind="pu_career_profile_updated",
+            priority=15,
+            entity_id=None,
+            principal_id=str(principal_id),
+            payload={"previous_profile": prev, "profile": pid},
+        )
+        self._persist_or_defer()
+        return {
+            "ok": True,
+            "http_status": 200,
+            "previous_profile": prev,
+            "career_profile": self.get_career_profile(),
+            "event_seq": ev["event_seq"],
         }
 
     def get_ship_drydock(self, ship_id: str, *, account_id: str) -> dict[str, Any]:
@@ -2892,6 +3003,14 @@ class CeresPersistentWorld:
             self.companies.on_ship_destroyed(ship_id, epoch_ns, reason)
         if hasattr(self, "passengers"):
             self.passengers.on_ship_destroyed(ship_id, epoch_ns, reason)
+        if hasattr(self, "phase_b") and hasattr(self.phase_b, "on_ship_destroyed"):
+            for pbev in self.phase_b.on_ship_destroyed(ship_id, epoch_ns, reason):
+                self.runtime._record_event(
+                    kind=str(pbev.get("kind", "phase_b_ship_lost")),
+                    priority=10,
+                    entity_id=ship_id,
+                    payload=pbev,
+                )
         if hasattr(self, "crises"):
             killer_aid = None
             att_sid = None

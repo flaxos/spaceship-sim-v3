@@ -1225,33 +1225,62 @@ class NpcLogisticsDirector:
                 candidates.append((prio, sid, comm, mkind, ctype))
 
         candidates.sort(key=lambda item: (-item[0], item[1], item[2]))
+        win_mult = 1.0
+        if hasattr(self, "career_window_mult_fn") and callable(self.career_window_mult_fn):
+            try:
+                win_mult = max(0.5, float(self.career_window_mult_fn()))
+            except Exception:
+                win_mult = 1.0
         created_budget = max(0, 90 - active_offer_count)
-        for _prio, dst_sid, comm, mkind, ctype in candidates[: min(24, created_budget)]:
+        for idx_cand, (_prio, dst_sid, comm, mkind, ctype) in enumerate(candidates[: min(24, created_budget)]):
             spec = comm_specs[comm]
             if comm == "repair_units":
                 qty_m = 5_000
             elif comm == "hab_upgrades_lot":
                 qty_m = 4_000
             else:
-                qty_m = 400_000
+                # Mix starter-sized 400 kg lots with heavy-hauler 1,600 kg bulk consignments when deficits support it (A6).
+                deficit_m = max(0, int(spec.target_stock_minor) - self.trade.available_stock_minor(dst_sid, comm))
+                if idx_cand % 3 == 2 and deficit_m >= 1_600_000 and comm in ("water_ice_kg", "refined_ore_kg", "raw_ore_kg", "main_fuel_kg", "volatiles_kg"):
+                    qty_m = 1_600_000
+                else:
+                    qty_m = 400_000
             cap_m = self.trade.available_capacity_minor(dst_sid, comm)
             qty_m = min(qty_m, (cap_m // MINOR_PER_UNIT) * MINOR_PER_UNIT)
             if qty_m < 2_000:
                 continue
             src_sid = self._find_supplier_for(dst_sid, comm, min_qty_minor=qty_m)
+            if src_sid is None and qty_m > 400_000:
+                qty_m = min(400_000, (cap_m // MINOR_PER_UNIT) * MINOR_PER_UNIT)
+                src_sid = self._find_supplier_for(dst_sid, comm, min_qty_minor=qty_m)
             if src_sid is None:
                 continue
             leg = self._plan_leg(src_sid, dst_sid, "fusion_torch", now_ns)
             base_days = 10 if (leg and leg.same_region) else max(28, int(math.ceil((leg.tof_s * 3.4) / 86_400.0)) if leg else 35)
-            deadline_ns = int(now_ns) + base_days * 86_400 * NS_PER_SECOND
+            eff_days = max(3, int(round(base_days * win_mult)))
+            deadline_ns = int(now_ns) + eff_days * 86_400 * NS_PER_SECOND
             dist_bonus = int(round((leg.dv_mps if leg else 2_000.0) * 0.25))
             goods_val = ((qty_m * spec.base_price_minor) // MINOR_PER_UNIT) // 5
-            base_rew = max(2_500, min(400_000, goods_val + dist_bonus))
+            base_rew = max(2_500, min(1_800_000, goods_val + dist_bonus))
+            if hasattr(self.trade, "compute_contract_pricing"):
+                try:
+                    pricing = self.trade.compute_contract_pricing(
+                        src_sid,
+                        dst_sid,
+                        comm,
+                        qty_m,
+                        now_ns=now_ns,
+                        deadline_ns=deadline_ns,
+                        contract_type=ctype,
+                    )
+                    base_rew = max(base_rew, int(pricing.get("recommended_reward_minor", 0)))
+                except Exception:
+                    pass
             dst_p = self.trade.unit_price_minor(dst_sid, comm, now_ns=now_ns)
             scarcity_mult = max(1.0, min(1.85, float(dst_p) / float(max(1, spec.base_price_minor))))
             if ctype == "SHORTAGE_RUN":
                 scarcity_mult = max(scarcity_mult, 1.25)
-            reward_minor = max(2_500, min(400_000, int(round(base_rew * scarcity_mult))))
+            reward_minor = max(2_500, min(1_800_000, int(round(base_rew * scarcity_mult))))
             self._ensure_station_liquidity(dst_sid, needed_minor=reward_minor + 10_000, epoch_ns=now_ns)
             title_prefix = "SHORTAGE RUN" if ctype == "SHORTAGE_RUN" else mkind
             ctr = self.trade.create_dynamic_contract(

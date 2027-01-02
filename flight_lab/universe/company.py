@@ -40,9 +40,10 @@ VALID_PNL_CATEGORIES = (
     "SPARES",
     "PASSENGER_REVENUE",
     "PASSENGER_REFUND",
+    "OTHER_REVENUE",
     "OTHER",
 )
-REVENUE_CATEGORIES = frozenset(("FREIGHT_REVENUE", "CARGO_SALE", "PASSENGER_REVENUE"))
+REVENUE_CATEGORIES = frozenset(("FREIGHT_REVENUE", "CARGO_SALE", "PASSENGER_REVENUE", "OTHER_REVENUE"))
 EXPENSE_CATEGORIES = frozenset(("CARGO_PURCHASE", "FUEL", "WAGES", "MAINTENANCE", "PROVISIONS", "SPARES", "PASSENGER_REFUND", "OTHER"))
 
 
@@ -284,6 +285,13 @@ class CompanyLogisticsDirector:
         sid = str(ship_id)
         for co in self.companies.values():
             if sid in co.ship_ids:
+                return co
+        return None
+
+    def company_for_wallet(self, wallet_id: str) -> ShippingCompany | None:
+        wid = str(wallet_id or "")
+        for co in self.companies.values():
+            if co.wallet_id == wid:
                 return co
         return None
 

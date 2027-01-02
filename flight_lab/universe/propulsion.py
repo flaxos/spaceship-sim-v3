@@ -272,24 +272,59 @@ def starter_engineering_specs_for_drive(
     if prof is not None and prof.max_power_w > 0.0:
         specs["reactor_power_w"] = max(specs["reactor_power_w"], round(float(prof.max_power_w) * 1.05, 1))
 
-    if isinstance(hull_spec, dict) and not hull_spec.get("is_stock", True):
-        # Apply custom Shipyard Studio hull capacities cleanly for Persistent Universe spawns
-        h_dry = float(hull_spec.get("dry_mass_kg", specs["dry_mass_kg"]))
-        h_fuel_cap = max(float(hull_spec.get("main_fuel_cap_kg", 0.0)), specs["main_fuel_cap_kg"])
-        h_rcs_cap = max(float(hull_spec.get("rcs_fuel_cap_kg", 0.0)), specs["rcs_fuel_cap_kg"])
-        h_reac_w = max(specs["reactor_power_w"], float(hull_spec.get("reactor_max_mw", 10.0)) * 1_000_000.0)
-        h_rad = max(specs["radiator_area_m2"], float(hull_spec.get("radiator_area_m2", 40.0)))
-        h_cargo = max(2_000.0, float(hull_spec.get("cargo_cap_kg", 2_000.0)))
-        specs.update({
-            "dry_mass_kg": round(h_dry, 2),
-            "main_fuel_kg": round(h_fuel_cap, 2),
-            "main_fuel_cap_kg": round(h_fuel_cap, 2),
-            "rcs_fuel_kg": round(h_rcs_cap, 2),
-            "rcs_fuel_cap_kg": round(h_rcs_cap, 2),
-            "reactor_power_w": round(h_reac_w, 1),
-            "radiator_area_m2": round(h_rad, 2),
-            "cargo_cap_kg": round(h_cargo, 2),
-        })
+    if isinstance(hull_spec, dict):
+        hull_id = str(hull_spec.get("hull_id", "") or "").strip().lower()
+        is_custom = not bool(hull_spec.get("is_stock", True))
+        if is_custom:
+            # Apply custom Shipyard Studio hull capacities cleanly for Persistent Universe spawns
+            h_dry = float(hull_spec.get("dry_mass_kg", specs["dry_mass_kg"]))
+            h_fuel_cap = max(float(hull_spec.get("main_fuel_cap_kg", 0.0)), specs["main_fuel_cap_kg"])
+            h_rcs_cap = max(float(hull_spec.get("rcs_fuel_cap_kg", 0.0)), specs["rcs_fuel_cap_kg"])
+            h_reac_w = max(specs["reactor_power_w"], float(hull_spec.get("reactor_max_mw", 10.0)) * 1_000_000.0)
+            h_rad = max(specs["radiator_area_m2"], float(hull_spec.get("radiator_area_m2", 40.0)))
+            h_cargo = max(2_000.0, float(hull_spec.get("cargo_cap_kg", 2_000.0)))
+            specs.update({
+                "dry_mass_kg": round(h_dry, 2),
+                "main_fuel_kg": round(h_fuel_cap, 2),
+                "main_fuel_cap_kg": round(h_fuel_cap, 2),
+                "rcs_fuel_kg": round(h_rcs_cap, 2),
+                "rcs_fuel_cap_kg": round(h_rcs_cap, 2),
+                "reactor_power_w": round(h_reac_w, 1),
+                "radiator_area_m2": round(h_rad, 2),
+                "cargo_cap_kg": round(h_cargo, 2),
+            })
+            if hull_spec.get("max_safe_g") is not None:
+                specs["max_safe_g"] = round(max(0.25, float(hull_spec["max_safe_g"])), 3)
+        elif hull_id and hull_id != "lab_courier":
+            # Honor real stock hull mass, cargo hold, structural G envelope, and role-scaled tanks (A6).
+            h_dry = max(250.0, float(hull_spec.get("dry_mass_kg", specs["dry_mass_kg"])))
+            h_cargo = max(40.0, float(hull_spec.get("cargo_cap_kg") if hull_spec.get("cargo_cap_kg") is not None else 2_000.0))
+            role_cls = str(hull_spec.get("role_class", "") or "").strip().lower()
+            is_torch = (pid in ("epstein_torch", "fusion_torch")) or (fam in ("EPSTEIN_TORCH", "FUSION_TORCH"))
+            raw_fuel_cap = float(hull_spec.get("main_fuel_cap_kg", 0.0) or 0.0)
+            raw_rcs_cap = float(hull_spec.get("rcs_fuel_cap_kg", 0.0) or 0.0)
+            if role_cls in ("racing", "recon", "patrol") and h_dry < 900.0:
+                # Keep light high-G racers/interceptors agile without bolting 2.8 t of courier ballast onto a 540 kg frame.
+                h_fuel_cap = max(raw_fuel_cap, round(h_dry * (1.20 if is_torch else 0.70), 1))
+                h_rcs_cap = max(raw_rcs_cap, 55.0)
+            else:
+                mass_scaled = round(h_dry * (0.75 if is_torch else 0.35) + h_cargo * (0.12 if is_torch else 0.06), 1)
+                h_fuel_cap = min(9_000.0, max(specs["main_fuel_cap_kg"], raw_fuel_cap, mass_scaled))
+                h_rcs_cap = max(specs["rcs_fuel_cap_kg"], raw_rcs_cap)
+            h_reac_w = max(specs["reactor_power_w"], float(hull_spec.get("reactor_max_mw", 10.0)) * 1_000_000.0)
+            h_rad = max(specs["radiator_area_m2"], float(hull_spec.get("radiator_area_m2", 40.0)))
+            specs.update({
+                "dry_mass_kg": round(h_dry, 2),
+                "main_fuel_kg": round(h_fuel_cap, 2),
+                "main_fuel_cap_kg": round(h_fuel_cap, 2),
+                "rcs_fuel_kg": round(h_rcs_cap, 2),
+                "rcs_fuel_cap_kg": round(h_rcs_cap, 2),
+                "reactor_power_w": round(h_reac_w, 1),
+                "radiator_area_m2": round(h_rad, 2),
+                "cargo_cap_kg": round(h_cargo, 2),
+            })
+            if hull_spec.get("max_safe_g") is not None:
+                specs["max_safe_g"] = round(max(0.25, float(hull_spec["max_safe_g"])), 3)
     return specs
 
 

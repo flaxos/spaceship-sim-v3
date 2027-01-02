@@ -674,7 +674,7 @@ class CrewAndMaintenanceDirector:
                 r_dist = math.sqrt(sum(float(x) * float(x) for x in node.position_m))
                 raw_rate = ambient_radiation_msv_per_hr(node.primary_body_id, r_dist)
                 lab_tier = self.ship_science_lab_tier(sid)
-                shield_mult = max(0.35, 1.0 - 0.275 * min(2, lab_tier))
+                shield_mult = max(0.35, 1.0 - 0.275 * min(3, lab_tier))
                 eng.radiation_dose_msv = round(
                     max(0.0, float(getattr(eng, "radiation_dose_msv", 0.0)) + raw_rate * shield_mult * dt_hours),
                     3,

@@ -611,6 +611,8 @@ func _ready() -> void:
 		if op.has_signal("crisis_trigger_requested"):
 			op.crisis_trigger_requested.connect(func(kind: String) -> void: _pu_client.trigger_crisis(kind))
 		op.clock_rate_requested.connect(func(rate: int) -> void: _pu_client.set_clock_rate(rate))
+		if op.has_signal("career_profile_requested"):
+			op.career_profile_requested.connect(func(profile_id: String) -> void: _pu_client.set_career_profile(profile_id))
 		op.recovery_preview_requested.connect(func(mode: String) -> void: _pu_client.preview_recovery(mode, 60.0))
 		op.recovery_commit_requested.connect(func() -> void: _pu_client.commit_recovery())
 		op.resync_tokens_requested.connect(func() -> void: _pu_client.resync_local_tokens())

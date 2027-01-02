@@ -853,6 +853,28 @@ class CommsRelayService:
 
         payout_cr = 0.0
         payout_minor = int(chosen.get("payout_minor", 0) or 0) if gate_passed else 0
+        if payout_minor > 0 and str(chosen.get("id", "")) == "salvage_vulture":
+            # Prevent zero-travel docked salvage farming: enforce 6h per-account fence cooldown and hostile-port block (A6).
+            salvage_cooldown_ns = 6 * 3600 * NS_PER_SECOND
+            recent_vulture = any(
+                h.status == "RESOLVED"
+                and h.resolved_choice_id == "salvage_vulture"
+                and h.resolved_ns is not None
+                and (int(now_ns) - int(h.resolved_ns)) < salvage_cooldown_ns
+                and (h.principal_id == str(principal_id) or h.ship_id == sid)
+                for h in self.hails
+                if h.hail_id != target_hail.hail_id
+            )
+            hostile_fence = (
+                trade is not None
+                and hasattr(trade, "get_faction_heat")
+                and int(trade.get_faction_heat(str(principal_id), "ceres_combine")) >= 60
+            )
+            if recent_vulture or hostile_fence:
+                payout_minor = 0
+                trap_outcome_override = (
+                    "Salvage fence denied payout — patrols are already watching your transponder after recent claims."
+                )
         if payout_minor > 0 and trade is not None and hasattr(trade, "_transfer_money"):
             src_wid = "wallet_treasury_sol" if "wallet_treasury_sol" in trade.wallets else ""
             if not src_wid:

@@ -1246,6 +1246,7 @@ func _emit_combined_snapshot() -> void:
 		"ship_visible": not latest_raw_state.is_empty(),
 		"drive_profile": str(orb.get("profile_id", latest_raw_state.get("drive_profile", ""))),
 		"server_capabilities": latest_universe.get("server_capabilities", {}),
+		"career_profile": latest_universe.get("career_profile", {}),
 		"server_outdated_warning": build_outdated_server_warning(latest_universe),
 		"available_ships": available_ships,
 		"frame_id": str(orb.get("frame_id", "BCI:ceres")),
@@ -3585,6 +3586,17 @@ func set_clock_rate(rate: int) -> void:
 	_enqueue_action(
 		"clock",
 		server_url + "/api/v2/admin/clock",
+		true,
+		HTTPClient.METHOD_POST,
+		JSON.stringify(payload)
+	)
+
+
+func set_career_profile(profile_id: String) -> void:
+	var payload := {"profile": profile_id.strip_edges().to_upper()}
+	_enqueue_action(
+		"career_profile",
+		server_url + "/api/v2/admin/career-profile",
 		true,
 		HTTPClient.METHOD_POST,
 		JSON.stringify(payload)
