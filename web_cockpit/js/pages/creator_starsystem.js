@@ -724,7 +724,7 @@ function renderTransferMatrixTable(matrix) {
   const legs = matrix?.legs || [];
   if (legs.length === 0) {
     const tr = document.createElement("tr");
-    setSafeMarkup(tr, `<th scope="row" colspan="5" style="color:var(--muted);">Author at least 2 public stations to compute the NTR &amp; Epstein Δv reachability matrix.</th>`);
+    setSafeMarkup(tr, `<th scope="row" colspan="5" style="color:var(--muted);">Author at least 2 public stations to compute the NTR &amp; Longburn Δv reachability matrix.</th>`);
     tbody.appendChild(tr);
     return;
   }

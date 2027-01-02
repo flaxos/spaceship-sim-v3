@@ -10,7 +10,7 @@ const AUDIO_SLOTS = [
   { id: "railgun_fired", label: "Railgun Electromagnetic Thump", defaultSrc: "railgun_thump.wav", testFreqs: [140, 70, 220] },
   { id: "pdc_strafe", label: "Rotary PDC Burst", defaultSrc: "pdc_burst.wav", testFreqs: [420, 310, 110] },
   { id: "torpedo_launched", label: "Torpedo Cold-Gas Eject", defaultSrc: "torp_launch.wav", testFreqs: [260, 180, 240] },
-  { id: "epstein_hum", label: "Epstein Magnetic Nozzle Hum", defaultSrc: "epstein_hum.wav", testFreqs: [110, 112, 320] },
+  { id: "epstein_hum", label: "Longburn Magnetic Nozzle Hum", defaultSrc: "epstein_hum.wav", testFreqs: [110, 112, 320] },
 ];
 
 const STOCK_WAV_OPTIONS = [

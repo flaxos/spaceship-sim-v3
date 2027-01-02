@@ -216,8 +216,8 @@ const topDeckPanel = el("section", { className: "panel accent-teal" },
   cutaway,
   el("div", { className: "btn-row", style: "margin:10px 0;" },
     ventAllGuard,
-    el("button", { type: "button", className: "btn green", textContent: "PRESSURIZE ALL", onClick: () => runEng("Pressurize all decks", "vent_comp", { target: "all", vent: false }) }),
-    el("button", { type: "button", className: "btn amber", textContent: "INJECT G-JUICE", onClick: () => runEng("Inject G-Juice", "inject_juice", {}) })
+    el("button", { type: "button", className: "btn green", textContent: "Pressurize all", onClick: () => runEng("Pressurize all decks", "vent_comp", { target: "all", vent: false }) }),
+    el("button", { type: "button", className: "btn amber", textContent: "Use acceleration aid", onClick: () => runEng("Use acceleration aid", "inject_juice", {}) })
   ),
   deckCards
 );

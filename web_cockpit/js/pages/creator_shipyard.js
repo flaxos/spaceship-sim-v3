@@ -21,7 +21,7 @@ const ROADMAP_MODULES = {
   },
   cs05: {
     title: "CS-05 · ATTRIBUTE, ECONOMY & DOCTRINE TUNER",
-    desc: "Spreadsheet & curve-preview tuning tables for G-stress/G-Juice physiology, sensor/EW constants, AI combat profiles, and Persistent Universe station commodity stocks & industrial recipes.",
+    desc: "Spreadsheet & curve-preview tuning tables for G-stress/acceleration-aid physiology, sensor/EW constants, AI combat profiles, and Persistent Universe station commodity stocks & industrial recipes.",
   },
   cs06: {
     title: "CS-06 · STAR SYSTEM, ORBIT & STATION ARCHITECT",

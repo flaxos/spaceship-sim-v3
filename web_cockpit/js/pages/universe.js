@@ -3893,6 +3893,7 @@ function renderState() {
   renderTradeSummary();
   renderPilotSummary();
   renderCandidates();
+  renderHullSchematic();
   drawCeresMap();
 }
 
@@ -8033,6 +8034,169 @@ function renderCrewMaint() {
     ));
     if (prevVal && cands.some((c) => c.candidate_id === prevVal)) poolSel.value = prevVal;
     hireBtn.disabled = !dockSt || !cands.length;
+  }
+  renderHullSchematic();
+}
+
+const HULL_SUBSYS_META = [
+  ["drive_a", "Drive A", "drive"],
+  ["drive_b", "Drive B", "drive"],
+  ["reactor", "Reactor", "reactor"],
+  ["radiators", "Radiators", ""],
+  ["sensors", "Sensors", ""],
+  ["pd_turret", "PDC turret", ""],
+  ["rcs_quad", "RCS quad", "rcs"],
+];
+
+function renderHullSchematic() {
+  const pillEl = $("puHullSchematicPill");
+  const svgWrap = $("puHullSchematicSvgWrap");
+  const subGrid = $("puHullSubsysGrid");
+  const deckStrip = $("puHullDeckStrip");
+  if (!pillEl || !svgWrap || !subGrid || !deckStrip) return;
+
+  const st = latestState || {};
+  const orb = st.orbital_state || {};
+  const eng = orb.engineering || st.engineering || {};
+  const bv = st.bridge_view || {};
+  const cbt = bv.combat || st.combat || {};
+  const subs = (cbt.subsystems && typeof cbt.subsystems === "object") ? cbt.subsystems : {};
+  const comps = (cbt.compartments && typeof cbt.compartments === "object") ? cbt.compartments : {};
+  const decks = Array.isArray(comps.decks) ? comps.decks : [];
+  const co = (latestCrewOps && latestCrewOps.ok) ? latestCrewOps : null;
+  const wear = (co && co.wear && typeof co.wear === "object") ? co.wear : {};
+  const activeOrders = Array.isArray(co?.work_orders)
+    ? co.work_orders.filter((w) => w.status === "IN_PROGRESS" || w.status === "PAUSED")
+    : [];
+
+  const hullPct = Math.round(Math.max(0, Math.min(1, Number(eng.hull_integrity ?? st.hull_integrity ?? 1))) * 100);
+  const radExt = cbt.radiator_deployed !== false;
+  const tempK = Math.round(Number(eng.temp_k ?? st.drive_temp_k ?? 300));
+  const overhaulTag = activeOrders.length ? ` · Overhaul ${activeOrders.length}` : "";
+  pillEl.textContent = `Hull ${hullPct}% · ${tempK}\u00a0K${overhaulTag} · [ACTUAL]`;
+  pillEl.className = `pill mono ${hullPct < 60 ? "danger" : (hullPct < 85 || activeOrders.length ? "warn" : "ok")}`;
+
+  // Build pure-DOM schematic SVG representing real hull, radiator deployment, and live subsystem health.
+  const ns = "http://www.w3.org/2000/svg";
+  const svgEl = (tag, attrs = {}) => {
+    const node = document.createElementNS(ns, tag);
+    for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, String(v));
+    return node;
+  };
+  const healthColor = (h, status) => {
+    const s = String(status || "NOMINAL").toUpperCase();
+    if (s === "DESTROYED" || s === "OFFLINE" || h < 0.5) return "#ef4444";
+    if (s === "DEGRADED" || h < 0.85) return "#f59e0b";
+    return "#2dd4bf";
+  };
+  const subHealth = (k) => Number(subs[k]?.health ?? 1.0);
+  const subStatus = (k) => String(subs[k]?.status || "NOMINAL");
+
+  const svg = svgEl("svg", { viewBox: "0 0 360 72", width: "100%", height: "64", role: "img", "aria-label": "Ship hull and subsystem schematic" });
+  // Tapered spacecraft profile (bow left -> drive bell right)
+  svg.append(
+    svgEl("polygon", {
+      points: "18,36 74,18 286,18 308,26 308,46 286,54 74,54",
+      fill: "rgba(38, 198, 218, 0.08)",
+      stroke: hullPct < 60 ? "#ef4444" : (hullPct < 85 ? "#f59e0b" : "#26c6da"),
+      "stroke-width": "1.6",
+    }),
+    // Main drive bell
+    svgEl("polygon", {
+      points: "308,24 342,16 342,56 308,48",
+      fill: "rgba(245, 158, 11, 0.14)",
+      stroke: healthColor(Math.min(subHealth("drive_a"), subHealth("drive_b")), subStatus("drive_a")),
+      "stroke-width": "1.6",
+    }),
+    // Radiators (extended vs retracted stealth)
+    svgEl("rect", {
+      x: "176", y: radExt ? "4" : "15", width: "74", height: radExt ? "10" : "3", rx: "1",
+      fill: radExt ? "rgba(38, 198, 218, 0.28)" : "rgba(148, 163, 184, 0.25)",
+      stroke: healthColor(subHealth("radiators"), subStatus("radiators")),
+      "stroke-width": "1.2",
+    }),
+    svgEl("rect", {
+      x: "176", y: radExt ? "58" : "54", width: "74", height: radExt ? "10" : "3", rx: "1",
+      fill: radExt ? "rgba(38, 198, 218, 0.28)" : "rgba(148, 163, 184, 0.25)",
+      stroke: healthColor(subHealth("radiators"), subStatus("radiators")),
+      "stroke-width": "1.2",
+    })
+  );
+  // Real subsystem node markers along the spine
+  const nodeCoords = [
+    ["sensors", 54, 36, "SNS"],
+    ["rcs_quad", 98, 36, "RCS"],
+    ["pd_turret", 148, 36, "PDC"],
+    ["reactor", 204, 36, "RCT"],
+    ["drive_a", 256, 29, "DA"],
+    ["drive_b", 256, 43, "DB"],
+  ];
+  for (const [k, cx, cy, shortLbl] of nodeCoords) {
+    const col = healthColor(subHealth(k), subStatus(k));
+    svg.append(
+      svgEl("circle", { cx, cy, r: "6", fill: "rgba(10, 12, 16, 0.9)", stroke: col, "stroke-width": "1.8" })
+    );
+    const t = svgEl("text", { x: cx, y: cy + 16, "text-anchor": "middle", fill: "#94a3b8", "font-size": "8", "font-family": "monospace" });
+    t.textContent = shortLbl;
+    svg.append(t);
+  }
+  svgWrap.replaceChildren(svg);
+
+  // Subsystem + wear cards driven strictly by server telemetry
+  const cards = [];
+  for (const [key, label, wearKey] of HULL_SUBSYS_META) {
+    const sNode = subs[key];
+    const hVal = sNode ? Number(sNode.health ?? 1) : 1;
+    const hPct = Math.round(Math.max(0, Math.min(1, hVal)) * 100);
+    const sStat = sNode ? prettyToken(sNode.status || "NOMINAL") : "Ready";
+    const wPct = wearKey && wear[wearKey] != null ? Math.round(Number(wear[wearKey]) * 100) : null;
+    const cls = hPct < 50 ? "danger" : (hPct < 85 || (wPct != null && wPct >= 50) ? "warn" : "");
+    const wearTxt = wPct != null ? ` · Wear ${wPct}%` : "";
+    const card = mkEl("div", { className: "pu-subsys-chip" },
+      mkEl("div", { style: "display:flex;justify-content:space-between;gap:4px;" },
+        mkEl("strong", { textContent: label }),
+        mkEl("span", { textContent: `${hPct}%` })
+      ),
+      mkEl("div", { style: "font-size:11px;color:var(--muted);", textContent: `${sStat}${wearTxt}` }),
+      mkEl("div", { className: "pu-subsys-bar" },
+        mkEl("div", { className: `pu-subsys-fill ${cls}`, style: `width:${hPct}%;` })
+      )
+    );
+    cards.push(card);
+  }
+  if (wear.life_support != null) {
+    const lsWear = Math.round(Number(wear.life_support) * 100);
+    const lsHealth = Math.max(0, 100 - lsWear);
+    const cls = lsWear >= 60 ? "danger" : (lsWear >= 30 ? "warn" : "");
+    cards.push(mkEl("div", { className: "pu-subsys-chip" },
+      mkEl("div", { style: "display:flex;justify-content:space-between;gap:4px;" },
+        mkEl("strong", { textContent: "Life support" }),
+        mkEl("span", { textContent: `Wear ${lsWear}%` })
+      ),
+      mkEl("div", { style: "font-size:11px;color:var(--muted);", textContent: `O2 ${Number(eng.o2_kg ?? 80).toFixed(1)}\u00a0kg` }),
+      mkEl("div", { className: "pu-subsys-bar" },
+        mkEl("div", { className: `pu-subsys-fill ${cls}`, style: `width:${lsHealth}%;` })
+      )
+    ));
+  }
+  subGrid.replaceChildren(...cards);
+
+  // Real 6-deck atmospheric & damage strip
+  if (decks.length) {
+    deckStrip.replaceChildren(...decks.map((d) => {
+      const stName = String(d.state || "NOMINAL").toUpperCase();
+      const tone = (stName === "FIRE" || stName === "BREACH") ? "danger" : ((stName === "VACUUM" || d.hatch_sealed || d.dc_team) ? "warn" : "ok");
+      const dcTag = d.dc_team ? " · DC" : "";
+      return mkEl("span", {
+        className: `pu-deck-badge ${tone}`,
+        textContent: `${prettyToken(d.label || d.id)}: ${Math.round(Number(d.pressure_kpa ?? 101))}\u00a0kPa${dcTag}`,
+      });
+    }));
+  } else {
+    deckStrip.replaceChildren(mkEl("span", {
+      className: "pu-deck-badge ok",
+      textContent: `Atmosphere: ${prettyToken(comps.atmo_status || "PRESSURIZED")} · ${Math.round(Number(comps.mean_pressure_kpa ?? 101))}\u00a0kPa`,
+    }));
   }
 }
 

@@ -86,7 +86,15 @@ def _format_pu_status(
         for k, v in wos.items()
         if isinstance(v, dict)
     ) or "OFF"
+    fuel_pct = (100.0 * eng.main_fuel_kg / max(1.0, eng.main_fuel_cap_kg))
+    hull_pct = eng.hull_integrity * 100.0
+    state_label = f"Docked at {node.docked_station_id}" if node.docked_station_id else ("Powered burn" if str(node.fidelity) == "POWERED" else "Coasting")
+    summary_line = (
+        f"SUMMARY {ship_id} · {state_label} · Fuel {fuel_pct:.0f}% ({eng.main_fuel_kg:.0f} kg) · "
+        f"Hull {hull_pct:.0f}% · Drive {eng.temp_k:.0f} K · Condition {str(cbt.get('alert_condition', 'GREEN')).capitalize()}"
+    )
     lines = [
+        summary_line,
         f"SHIP {ship_id} ({actor.systems.hull_id} / FIT {getattr(actor.systems, 'loadout_id', 'standard')}) · {dock_s} · FRAME {node.frame_id} · COND {cbt.get('alert_condition', 'GREEN')} · HUD {'ONLINE' if hud_ok else 'TRIPPED [run: breaker hud reset]'}",
         f"NAV  SPD {float(tel.get('speed_mps', 0.0)):.1f} m/s ({tel.get('velocity_frame', 'BODY_ORBIT')}) · ALT {float(tel.get('altitude_m', 0.0))/1000.0:.1f} km · ASSIST {actor.assist.mode}/{actor.assist.phase} · TGT {bv.get('selected_target_id') or 'NONE'} · TETH {str((cbt.get('tether') or {}).get('state', 'FREE'))}",
         f"ENG  FUEL {eng.main_fuel_kg:.0f}/{eng.main_fuel_cap_kg:.0f} kg · RCS {eng.rcs_fuel_kg:.0f} kg · BAT {eng.battery_j/1e6:.1f}/{eng.battery_cap_j/1e6:.0f} MJ · TEMP {eng.temp_k:.0f} K · RAD {'EXT' if eng.radiator_deployed else 'STEALTH'} · HULL {eng.hull_integrity*100.0:.0f}%",
