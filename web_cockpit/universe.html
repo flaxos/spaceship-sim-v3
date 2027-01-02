@@ -344,7 +344,8 @@
       color: #b8d7ee;
     }
     #puSimpleAdvancedFooter .btn {
-      min-height: 36px;
+      min-height: 48px;
+      font-size: 14px;
     }
     /* PU-40 Active Mission Card & Local-First Job Filter */
     .pu-mission-card {
@@ -491,13 +492,14 @@
       min-width: 0;
     }
     .pu-mission-actions .btn {
-      min-height: 36px;
+      min-height: 48px;
+      font-size: 14px;
       max-width: 100%;
     }
-    #puCeresCareer .btn { min-height: 44px; white-space: normal; }
+    #puCeresCareer .btn { min-height: 48px; font-size: 14px; white-space: normal; }
     #puCeresCareerMessage { margin: 0 0 8px; color: #dce8f5; }
     #puPassengerWatch [hidden] { display: none; }
-    #puPassengerWatch .btn { min-height: 44px; white-space: normal; }
+    #puPassengerWatch .btn { min-height: 48px; font-size: 14px; white-space: normal; }
     .pu-watch-section {
       margin: 6px 0;
       padding: 8px 10px;
@@ -543,7 +545,7 @@
       padding-top: 8px;
       overflow-wrap: anywhere;
     }
-    .pu-mission-return .btn { min-height: 44px; }
+    .pu-mission-return .btn { min-height: 48px; font-size: 14px; }
     .pu-mission-crisis-hint {
       display: flex;
       flex-wrap: wrap;
@@ -559,7 +561,8 @@
       overflow-wrap: anywhere;
     }
     .pu-mission-crisis-hint .btn {
-      min-height: 36px;
+      min-height: 48px;
+      font-size: 14px;
     }
     .pu-scope-bar {
       display: flex;
@@ -571,9 +574,9 @@
     }
     .pu-scope-bar .btn {
       position: relative;
-      min-height: 36px;
-      padding: 4px 10px;
-      font-size: 11px;
+      min-height: 48px;
+      padding: 6px 12px;
+      font-size: 14px;
       box-sizing: border-box;
     }
     .pu-scope-bar .btn[aria-pressed="true"] {
@@ -704,8 +707,8 @@
       background: rgba(16, 44, 40, 0.82);
     }
     .pu-fleet-card .btn {
-      min-height: 36px;
-      font-size: 11px;
+      min-height: 48px;
+      font-size: 14px;
     }
     /* PU-44 Visual Shipyard & Range Calculator */
     .pu-range-grid {
@@ -750,8 +753,8 @@
       min-width: 0;
     }
     .pu-shipyard-card .btn {
-      min-height: 36px;
-      font-size: 11px;
+      min-height: 48px;
+      font-size: 14px;
     }
     @media (max-width: 1080px) {
       .pu-grid { grid-template-columns: 1fr; }
@@ -1528,8 +1531,8 @@
                 <progress id="puCargoTransferBar" value="0" max="100" aria-label="Cargo loading progress"></progress>
               </div>
               <div id="puContractScopeBar" class="pu-scope-bar" role="group" aria-label="Filter freight jobs by location">
-                <button id="puContractScopeLocalBtn" class="btn teal active" type="button" aria-pressed="true">LOCAL JOBS</button>
-                <button id="puContractScopeAllBtn" class="btn" type="button" aria-pressed="false">ALL SOL</button>
+                <button id="puContractScopeLocalBtn" class="btn teal active" type="button" aria-pressed="true">Local jobs</button>
+                <button id="puContractScopeAllBtn" class="btn" type="button" aria-pressed="false">All Sol</button>
                 <label for="puFreightCoaching" class="visually-hidden">Freight coaching</label>
                 <select id="puFreightCoaching" class="pu-input">
                   <option value="conservative">Conservative coaching</option>
@@ -1551,7 +1554,7 @@
               <div id="puStandingRow" class="pu-input-row" data-pu-tier="advanced" style="margin-bottom:8px;">
                 <label for="puStandingSelect" class="visually-hidden">Standing Contract Series</label>
                 <select id="puStandingSelect" class="pu-input" style="flex:1;min-width:170px;" aria-label="Recurring standing freight contract series"></select>
-                <button id="puStandingEnrollBtn" class="btn green" type="button" disabled>ENROLL STANDING</button>
+                <button id="puStandingEnrollBtn" class="btn green" type="button" disabled>Enroll standing</button>
               </div>
               <details id="puSpotTradeDetails" class="expanse-details" style="margin-top:8px;">
                 <summary id="puSpotTradeSummary">Spot Market — Buy &amp; Sell With Your Credits</summary>
@@ -1573,9 +1576,9 @@
                     </select>
                     <label for="puSpotAmtInput" class="visually-hidden">Spot trade amount in kg</label>
                     <input id="puSpotAmtInput" class="pu-input" style="width:78px;" type="number" min="1" max="2000" step="10" value="50">
-                    <button id="puSpotBuyBtn" class="btn teal" type="button">BUY SPOT</button>
-                    <button id="puSpotSellBtn" class="btn amber" type="button">SELL SPOT</button>
-                    <button id="puXferStopBtn" class="btn danger" type="button">STOP XFER</button>
+                    <button id="puSpotBuyBtn" class="btn teal" type="button">Buy spot</button>
+                    <button id="puSpotSellBtn" class="btn amber" type="button">Sell spot</button>
+                    <button id="puXferStopBtn" class="btn danger" type="button">Stop transfer</button>
                   </div>
                   <div id="puMarketReadout" class="mono" style="font-size:11px;color:#8de4dd;margin-top:6px;"></div>
                 </div>
@@ -2051,9 +2054,9 @@
                       </select>
                       <label for="puMiningAmountInput" style="font-size:11px;color:#8de4dd;">PULSE (kg):</label>
                       <input id="puMiningAmountInput" name="amount_kg" class="pu-input mono" style="width:72px;min-width:0;max-width:100%;" type="number" min="5" max="180" step="5" value="60">
-                      <button id="puMiningRendezvousBtn" class="btn teal" type="button">FLY TO ASTEROID</button>
-                      <button id="puProspectBtn" class="btn amber" type="button">PROSPECT SCAN [J]</button>
-                      <button id="puExtractBtn" class="btn green" type="submit">EXTRACT LASER [SHF+J]</button>
+                      <button id="puMiningRendezvousBtn" class="btn teal" type="button">Fly to asteroid</button>
+                      <button id="puProspectBtn" class="btn amber" type="button">Prospect scan [J]</button>
+                      <button id="puExtractBtn" class="btn green" type="submit">Extract laser [Shf+J]</button>
                     </div>
                   </fieldset>
                 </form>
@@ -2068,7 +2071,7 @@
                 <div class="pu-input-row" style="margin-bottom:6px;flex-wrap:wrap;">
                   <label for="puRangeDrivePreviewSelect" style="font-size:11px;color:#8de4dd;">COMPARE DRIVE:</label>
                   <select id="puRangeDrivePreviewSelect" class="pu-input mono" style="flex:1 1 180px;"></select>
-                  <button id="puRangeRefitBtn" class="btn amber" type="button" disabled style="min-height:36px;">REFIT THIS DRIVE</button>
+                  <button id="puRangeRefitBtn" class="btn amber" type="button" disabled>Refit this drive</button>
                 </div>
                 <div id="puRangeCalcGrid" class="pu-range-grid"></div>
                 <div style="font-size:11px;color:#8de4dd;letter-spacing:0.04em;margin:8px 0 4px;font-weight:700;">SHIPYARD HULLS FOR SALE</div>
@@ -2104,9 +2107,9 @@
                       </select>
                       <label for="puHangarAmountInput" style="font-size:11px;color:#8de4dd;">KG:</label>
                       <input id="puHangarAmountInput" name="amount_kg" class="pu-input mono" style="width:72px;min-width:0;max-width:100%;" type="number" min="1" max="5000" step="10" value="100">
-                      <button id="puHangarDepositBtn" class="btn teal" type="button">DEPOSIT</button>
-                      <button id="puHangarWithdrawBtn" class="btn amber" type="button">WITHDRAW</button>
-                      <button id="puHangarPumpBtn" class="btn green" type="button">PUMP TO TANKS</button>
+                      <button id="puHangarDepositBtn" class="btn teal" type="button">Deposit</button>
+                      <button id="puHangarWithdrawBtn" class="btn amber" type="button">Withdraw</button>
+                      <button id="puHangarPumpBtn" class="btn green" type="button">Pump to tanks</button>
                     </div>
                   </fieldset>
                 </form>
@@ -2120,7 +2123,7 @@
                       </select>
                       <label for="puRefineryBatchesInput" style="font-size:11px;color:#8de4dd;">BATCHES:</label>
                       <input id="puRefineryBatchesInput" name="batches" class="pu-input mono" style="width:58px;min-width:0;max-width:100%;" type="number" min="1" max="10" step="1" value="1">
-                      <button id="puRefineryStartBtn" class="btn green" type="submit">START REFINERY</button>
+                      <button id="puRefineryStartBtn" class="btn green" type="submit">Start refinery</button>
                     </div>
                   </fieldset>
                 </form>
@@ -2140,7 +2143,7 @@
               <div class="details-body">
                 <div class="pu-input-row" style="justify-content:space-between;margin-bottom:6px;">
                   <div id="puFleetReadout" class="mono" role="status" aria-live="polite" style="font-size:11px;color:#8de4dd;">Syncing fleet roster…</div>
-                  <button id="puFleetRefreshBtn" class="btn teal" type="button" style="min-height:36px;">REFRESH FLEET</button>
+                  <button id="puFleetRefreshBtn" class="btn teal" type="button">Refresh fleet</button>
                 </div>
                 <div id="puFleetCardsGrid" class="pu-fleet-grid"></div>
               </div>
@@ -2159,7 +2162,7 @@
                       <input id="puPayAmountInput" name="amount_cr" class="pu-input mono" style="width:76px;min-width:0;max-width:100%;" type="number" min="1" max="1000000" step="1" value="250">
                       <label for="puPayMemoInput" style="font-size:11px;color:#8de4dd;">MEMO:</label>
                       <input id="puPayMemoInput" name="memo" class="pu-input mono" style="min-width:0;flex:1 1 100px;max-width:100%;" type="text" maxlength="120" placeholder="Crew share">
-                      <button id="puPayCrewBtn" class="btn teal" type="submit">SEND CREDITS</button>
+                      <button id="puPayCrewBtn" class="btn teal" type="submit">Send credits</button>
                     </div>
                   </fieldset>
                 </form>
@@ -2195,8 +2198,8 @@
                       <input id="puCharterKgInput" class="pu-input mono" style="width:68px;" type="number" min="1" step="any" placeholder="Hold">
                       <label for="puCharterRunsInput" style="font-size:11px;color:#8de4dd;">RUNS:</label>
                       <input id="puCharterRunsInput" name="max_runs" class="pu-input mono" style="width:56px;min-width:0;max-width:100%;" type="number" min="1" max="20" step="1" value="5">
-                      <button id="puCharterStartBtn" class="btn green" type="submit">START CHARTER</button>
-                      <button id="puCharterStopBtn" class="btn danger" type="button">STOP CHARTER</button>
+                      <button id="puCharterStartBtn" class="btn green" type="submit">Start charter</button>
+                      <button id="puCharterStopBtn" class="btn danger" type="button">Stop charter</button>
                     </div>
                   </fieldset>
                 </form>
@@ -2217,8 +2220,8 @@
                       <input id="puCoNameInput" name="company_name" class="pu-input mono" style="min-width:0;flex:1 1 130px;max-width:100%;" type="text" maxlength="60" placeholder="Ceres Belt Lines" required>
                       <label for="puCoCapInput" style="font-size:11px;color:#8de4dd;">CAPITAL (Cr):</label>
                       <input id="puCoCapInput" name="initial_capital_cr" class="pu-input mono" style="width:92px;min-width:0;max-width:100%;" type="number" min="0" max="10000000" step="100" value="2500">
-                      <button id="puCoCreateBtn" class="btn green" type="submit">FOUND COMPANY</button>
-                      <button id="puCoAssignShipBtn" class="btn teal" type="button" hidden>ASSIGN ACTIVE SHIP</button>
+                      <button id="puCoCreateBtn" class="btn green" type="submit">Found company</button>
+                      <button id="puCoAssignShipBtn" class="btn teal" type="button" hidden>Assign active ship</button>
                     </div>
                   </fieldset>
                 </form>
@@ -2249,7 +2252,7 @@
                       </select>
                       <label for="puCoRouteKg" style="font-size:11px;color:#8de4dd;">KG:</label>
                       <input id="puCoRouteKg" name="amount_kg" class="pu-input mono" style="width:68px;min-width:0;max-width:100%;" type="number" min="10" max="5000" step="10" value="150">
-                      <button id="puCoRouteStartBtn" class="btn green" type="submit">START FLEET ROUTE</button>
+                      <button id="puCoRouteStartBtn" class="btn green" type="submit">Start fleet route</button>
                     </div>
                   </fieldset>
                 </form>
@@ -2272,8 +2275,8 @@
                         <option value="1800">Relaxed (30 min)</option>
                         <option value="3600">Long-Haul (60 min)</option>
                       </select>
-                      <button id="puEventsToggleBtn" class="btn amber" type="button" aria-pressed="true">PAUSE EVENTS</button>
-                      <button id="puEventsTriggerBtn" class="btn green" type="submit">TRIGGER EVENT NOW</button>
+                      <button id="puEventsToggleBtn" class="btn amber" type="button" aria-pressed="true">Pause events</button>
+                      <button id="puEventsTriggerBtn" class="btn green" type="submit">Trigger event now</button>
                     </div>
                   </fieldset>
                 </form>
@@ -2299,7 +2302,7 @@
                         <option value="BELT_MINERAL_RUSH">Belt Mineral Rush Vein (2,000 Cr)</option>
                         <option value="SOL_RESCUE_EXPEDITION">Adrift Vessel Rescue (3,500 Cr)</option>
                       </select>
-                      <button id="puCrisisTriggerBtn" class="btn amber" type="submit">LAUNCH EVENT</button>
+                      <button id="puCrisisTriggerBtn" class="btn amber" type="submit">Launch event</button>
                     </div>
                   </fieldset>
                 </form>
@@ -2319,7 +2322,7 @@
                     <option value="volatiles_kg">Industrial Volatiles</option>
                     <option value="machine_parts_kg">Precision Drive Spares</option>
                   </select>
-                  <button id="puArbRefreshBtn" class="btn teal" type="button">REFRESH BOARD</button>
+                  <button id="puArbRefreshBtn" class="btn teal" type="button">Refresh board</button>
                 </div>
                 <div id="puArbReadout" class="mono" role="status" aria-live="polite" style="font-size:11px;color:#8de4dd;margin-bottom:6px;">Scanning Sol station markets…</div>
                 <div tabindex="0" role="region" aria-labelledby="puArbTableCaption" class="pu-table-wrap">
@@ -2356,7 +2359,7 @@
                   <input id="puOfflineExecChk" name="auto_dock_authorized" type="checkbox" checked style="accent-color:#62f5a8;width:16px;height:16px;">
                   <label for="puOfflineExecChk" style="font-size:12px;color:#d6ecff;">Authorize autonomous docking on arrival</label>
                 </div>
-                <button id="puSaveOrdersBtn" class="btn teal" type="submit">SAVE ORDERS</button>
+                <button id="puSaveOrdersBtn" class="btn teal" type="submit">Save orders</button>
               </div>
             </form>
           </section>

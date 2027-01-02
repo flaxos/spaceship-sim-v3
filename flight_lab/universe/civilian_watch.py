@@ -172,7 +172,7 @@ class CivilianWatch:
             if node is None or node.primary_body_id != "ceres":
                 return None
             template = next(row for row in self.templates if row.id == template_id)
-            task = ("Sera Nwosu has a recorder recovery at Low Depot. Bring a long-haul ship for the Tycho leg, with a tier-1 lab for the survey or 180 kg of cargo space for freight."
+            task = ("Sera Nwosu has a recorder recovery at Low Depot. Bring a long-haul ship for the Wick Yard leg, with a tier-1 lab for the survey or 180 kg of cargo space for freight."
                     if lantern else "At Low Depot, book the High Depot ice run in Freight or stand by as a rescue operator. Open Mara Dain's dispatch before casting off.")
             return {"arc_id": template_id, "title": template.title, "status": "available", "task": task,
                     "start_label": start_label, "can_start": node.fidelity == "DOCKED" and node.docked_station_id == last_shift.LOW}
@@ -437,9 +437,9 @@ class CivilianWatch:
         if record.template_id == quiet_lantern.ARC_ID and beat.evidence == "journey_survey":
             survey = quiet_lantern.survey_for(self.world, record)
             if survey.status == "TRANSMITTED":
-                text = "Tycho logged your telemetry at 65% of the bounty. " + text
+                text = "Wick Yard logged your telemetry at 65% of the bounty. " + text
             else:
-                text = "Tycho accepted your physical sample and paid the full bounty. " + text
+                text = "Wick Yard accepted your physical sample and paid the full bounty. " + text
         if record.template_id == bread_and_water.ARC_ID:
             report = (bread_and_water.dispatch_text(self.world) if beat.evidence == "journey_dispatch"
                       else bread_and_water.result_text(self.world))

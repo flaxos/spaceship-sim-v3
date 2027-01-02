@@ -682,7 +682,7 @@ class CommsRelayService:
                         "faction_id": "tycho_union",
                         "standing_delta": 3,
                         "pin_distress": True,
-                        "outcome_text": "Distress acknowledged — rescue coordinates logged (+3 Tycho Union).",
+                        "outcome_text": "Distress acknowledged — rescue coordinates logged (+3 Belt Yard Union).",
                     },
                     {
                         "id": "relay_patrol",
@@ -849,7 +849,7 @@ class CommsRelayService:
             else:
                 s_faction = "tycho_union"
                 s_delta = 2
-                trap_outcome_override = "Genuine distress transponder verified — survivor beacon confirmed (+2 Tycho Union)."
+                trap_outcome_override = "Genuine distress transponder verified — survivor beacon confirmed (+2 Belt Yard Union)."
 
         payout_cr = 0.0
         payout_minor = int(chosen.get("payout_minor", 0) or 0) if gate_passed else 0

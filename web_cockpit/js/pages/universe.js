@@ -1173,11 +1173,23 @@ function prettyToken(raw) {
     .join(" ");
 }
 
+function sanitizeDisplayName(raw) {
+  return String(raw || "")
+    .replaceAll("Tycho-Hygiea", "Wick-Hygiea")
+    .replaceAll("Tycho Station", "Wick Yard")
+    .replaceAll("Tycho Union", "Belt Yard Union")
+    .replaceAll("Epstein", "Longburn");
+}
+
 function stationLabel(stationId) {
   const sid = String(stationId || "").trim();
   if (!sid) return "";
+  if (sid === "tycho_station") return "Wick Yard";
+  if (sid === "hygiea_shipyard") return "Wick-Hygiea Shipyard";
   const st = catalogueStations[sid];
-  if (st?.name) return String(st.name);
+  if (st?.name) {
+    return sanitizeDisplayName(st.name);
+  }
   return prettyToken(sid);
 }
 
@@ -1253,7 +1265,7 @@ function updateCrossBodyNoticeAndReadout() {
         ? ` · 1-way LT ${Number(cs.one_way_delay_s).toFixed(1)}s`
         : "";
       notice.hidden = false;
-      notice.textContent = `INTERPLANETARY (${mode}): ${shipBody.toUpperCase()} → ${st.name} (${String(st.parent_body_id || "").toUpperCase()})${ltTxt}`;
+      notice.textContent = `INTERPLANETARY (${mode}): ${shipBody.toUpperCase()} → ${sanitizeDisplayName(st.name)} (${String(st.parent_body_id || "").toUpperCase()})${ltTxt}`;
     } else {
       notice.hidden = true;
       notice.textContent = "";
@@ -1312,7 +1324,7 @@ function renderStationServicesSummary() {
       hubBox.style.borderColor = hub.shortage_alert ? "rgba(255, 130, 102, 0.72)" : accent;
       const nodes = [
         mkEl("h4", {
-          textContent: `${hub.station_name} · ${hub.hub_name} · Traffic ${tr.traffic_level || "QUIET"} (${tr.docked_count || 0} docked, ${tr.inbound_count || 0} inbound)`,
+          textContent: `${sanitizeDisplayName(hub.station_name)} · ${sanitizeDisplayName(hub.hub_name)} · Traffic ${tr.traffic_level || "QUIET"} (${tr.docked_count || 0} docked, ${tr.inbound_count || 0} inbound)`,
           style: `color:${hub.shortage_alert ? "#ff9e80" : accent};`,
         }),
         mkEl("p", { textContent: hub.character_greeting || hub.tagline || "" }),
@@ -1849,8 +1861,8 @@ function renderActiveMissionCard() {
   const dw = card.delivery_window || {};
   const srcSid = activeCtr.source_station_id || "";
   const dstSid = activeCtr.dest_station_id || "";
-  const srcName = rt.source_station_name || stationLabel(srcSid);
-  const dstName = rt.dest_station_name || stationLabel(dstSid);
+  const srcName = sanitizeDisplayName(rt.source_station_name) || stationLabel(srcSid);
+  const dstName = sanitizeDisplayName(rt.dest_station_name) || stationLabel(dstSid);
   const commName = crg.commodity_name || prettyToken(activeCtr.commodity_id);
   const qtyKg = Number(crg.quantity_kg ?? activeCtr.mass_kg ?? activeCtr.quantity_kg ?? 0);
   const loadedKg = Number(activeCtr.loaded_kg || crg.loaded_kg || 0);
@@ -1978,13 +1990,13 @@ function renderTradeSummary() {
   const allBtn = $("puContractScopeAllBtn");
   const scopeNote = $("puContractScopeNote");
   if (localBtn) {
-    localBtn.textContent = `LOCAL JOBS (${scoped.localCount})`;
+    localBtn.textContent = `Local jobs (${scoped.localCount})`;
     const active = contractScope === "local";
     localBtn.classList.toggle("active", active);
     localBtn.setAttribute("aria-pressed", active ? "true" : "false");
   }
   if (allBtn) {
-    allBtn.textContent = `ALL SOL (${scoped.totalCount})`;
+    allBtn.textContent = `All Sol (${scoped.totalCount})`;
     const active = contractScope === "all";
     allBtn.classList.toggle("active", active);
     allBtn.setAttribute("aria-pressed", active ? "true" : "false");
@@ -2223,9 +2235,9 @@ function renderContractCard(selCtr) {
     : prettyToken(cTypeRaw).toUpperCase();
   const cTypeCls = cTypeRaw === "SHORTAGE_RUN" ? "shortage" : (cTypeRaw === "RETURN_LOAD" ? "return" : (cTypeRaw === "STANDING" ? "standing" : ""));
 
-  const srcName = rt.source_station_name || stationLabel(selCtr.source_station_id);
+  const srcName = sanitizeDisplayName(rt.source_station_name) || stationLabel(selCtr.source_station_id);
   const srcBerth = rt.source_berth_name || "Berth Alpha";
-  const dstName = rt.dest_station_name || stationLabel(selCtr.dest_station_id);
+  const dstName = sanitizeDisplayName(rt.dest_station_name) || stationLabel(selCtr.dest_station_id);
   const dstBerth = rt.dest_berth_name || "Berth Alpha";
 
   const remS = Number(dw.remaining_s ?? Math.max(0, (Number(selCtr.deadline_ns || 0) / 1e9)));
@@ -2307,7 +2319,7 @@ function renderContractCard(selCtr) {
 
   if (retLoads.length) {
     const topRet = retLoads[0];
-    const retTxt = `${topRet.commodity_name} (${Number(topRet.mass_kg || 0).toFixed(0)} kg → ${topRet.dest_station_name}, ${Number(topRet.reward_cr || 0).toFixed(0)} Cr) · Round-Trip Net ~${rtNetCr.toFixed(2)} Cr `;
+    const retTxt = `${topRet.commodity_name} (${Number(topRet.mass_kg || 0).toFixed(0)} kg → ${sanitizeDisplayName(topRet.dest_station_name)}, ${Number(topRet.reward_cr || 0).toFixed(0)} Cr) · Round-Trip Net ~${rtNetCr.toFixed(2)} Cr `;
     rows.push(
       mkEl("div", { className: "contract-return-box" },
         mkEl("span", { className: "contract-card-key", textContent: "Return Load" }),
@@ -2320,7 +2332,7 @@ function renderContractCard(selCtr) {
             id: "puSelectReturnBtn",
             className: "btn green",
             type: "button",
-            textContent: "SELECT RETURN",
+            textContent: "Select return",
             onClick: () => {
               const sel = $("puContractSelect");
               if (sel && latestContracts.some((c) => c.contract_id === topRet.contract_id)) {
@@ -2330,7 +2342,7 @@ function renderContractCard(selCtr) {
                 }
                 sel.value = topRet.contract_id;
                 renderTradeSummary();
-                setStatusMsg(`Selected matching return load: ${topRet.commodity_name} → ${topRet.dest_station_name} (${Number(topRet.reward_cr || 0).toFixed(0)} Cr).`);
+                setStatusMsg(`Selected matching return load: ${topRet.commodity_name} → ${sanitizeDisplayName(topRet.dest_station_name)} (${Number(topRet.reward_cr || 0).toFixed(0)} Cr).`);
               }
             },
           })
@@ -2362,6 +2374,7 @@ function renderPilotSummary() {
   if ($("puAttnText")) $("puAttnText").textContent = ps.attention || "";
   if ($("puNextActText")) {
     const rawNext = String(ps.next_action || "")
+      .replaceAll("click COMPUTE TRANSFER PLANS", "select Calculate route")
       .replaceAll("COMPUTE TRANSFER PLANS", "Calculate route")
       .replaceAll("APPROVE AUTONOMOUS PLAN", "Approve flight plan")
       .replaceAll("Epstein", "Longburn");
@@ -2382,7 +2395,7 @@ function renderPilotSummary() {
   if (berthEl) {
     if (rb.role === "NONE" && selCtr?.card?.route) {
       const r = selCtr.card.route;
-      berthEl.textContent = `${r.source_station_name} · ${r.source_berth_name} (Selected Offer Pickup)`;
+      berthEl.textContent = `${sanitizeDisplayName(r.source_station_name)} · ${r.source_berth_name} (Selected Offer Pickup)`;
     } else {
       berthEl.textContent = rb.label || "Select destination station & berth";
     }
@@ -2420,7 +2433,7 @@ function syncDestinationSelectors() {
       nodes.push(mkEl("optgroup", { label: `Local Orbit — ${shipBody.toUpperCase()}` },
         ...localSts.map((s) => mkEl("option", {
           value: s.station_id,
-          textContent: `${s.name} (${(Number(s.elements?.a_m || 0) / 1000).toFixed(0)} km)`,
+          textContent: `${sanitizeDisplayName(s.name)} (${(Number(s.elements?.a_m || 0) / 1000).toFixed(0)} km)`,
         }))
       ));
     }
@@ -2428,7 +2441,7 @@ function syncDestinationSelectors() {
       nodes.push(mkEl("optgroup", { label: "Interplanetary & Remote Sol Stations" },
         ...remoteSts.map((s) => mkEl("option", {
           value: s.station_id,
-          textContent: `[${String(s.parent_body_id || "").toUpperCase()}] ${s.name}`,
+          textContent: `[${String(s.parent_body_id || "").toUpperCase()}] ${sanitizeDisplayName(s.name)}`,
         }))
       ));
     }
@@ -3268,7 +3281,7 @@ function drawCeresMap() {
     ctx.stroke();
     ctx.globalAlpha = 1.0;
     placedObstacles.push({ x: px - 12, y: py - 12, w: 24, h: 24 });
-    const stLbl = String(st.name || st.station_id).toUpperCase();
+    const stLbl = sanitizeDisplayName(st.name || st.station_id).toUpperCase();
     const stDispLbl = stBCls ? `${stLbl} [${berthShortMap[stBCls] || stBCls}]` : stLbl;
     hitList.push({
       kind: "station",
@@ -4338,7 +4351,7 @@ function renderHangarRefinery() {
   if (rdEl) {
     if (h && h.ok) {
       rdEl.textContent =
-        `${h.station_name || h.station_id} (${h.docked ? "DOCKED" : "REMOTE"}) · ` +
+        `${sanitizeDisplayName(h.station_name || h.station_id)} (${h.docked ? "DOCKED" : "REMOTE"}) · ` +
         `LOCKER ${Number(h.used_kg || 0).toFixed(0)}/${Number(h.capacity_kg || 5000).toFixed(0)} kg · ` +
         `SHIP HOLD ${Number(h.ship_cargo_mass_kg || 0).toFixed(0)}/${Number(h.ship_cargo_cap_kg || 0).toFixed(0)} kg · ` +
         `FEE DISC -${Number(h.discount_pct || 0)}%`;
@@ -4515,7 +4528,7 @@ function renderCareerAndCharter() {
       .forEach((s) => {
         const opt = document.createElement("option");
         opt.value = String(s.station_id);
-        opt.textContent = s.name || s.station_id;
+        opt.textContent = sanitizeDisplayName(s.name || s.station_id);
         dstSel.appendChild(opt);
       });
     if (prevD && catalogueStations[prevD]) dstSel.value = prevD;
@@ -4748,7 +4761,7 @@ function renderCareerOpener() {
       actBtn.disabled = false;
       actBtn.dataset.openerAction = co.current_step.action_id || "plot_first_hop";
       if (hasGuide && ["undock", "flip_burn"].includes(co.current_step.step_id)) {
-        actBtn.textContent = "REVIEW CERES WORK";
+        actBtn.textContent = "Review Ceres work";
       } else if (hasOutcome && co.current_step.step_id === "refuel") {
         actBtn.textContent = "REVIEW FUEL TOP-UP";
       } else {
@@ -5057,7 +5070,7 @@ function renderSolArbitrage() {
         th.textContent = `${r.commodity_name || r.commodity_id}${r.crisis_boost ? " [CRISIS]" : ""}`;
 
         const tdRoute = document.createElement("td");
-        tdRoute.textContent = `${r.source_name || r.source_station_id} (${Number(r.buy_cr_per_unit || 0).toFixed(2)}) -> ${r.dest_name || r.dest_station_id} (${Number(r.sell_cr_per_unit || 0).toFixed(2)})`;
+        tdRoute.textContent = `${sanitizeDisplayName(r.source_name || r.source_station_id)} (${Number(r.buy_cr_per_unit || 0).toFixed(2)}) -> ${sanitizeDisplayName(r.dest_name || r.dest_station_id)} (${Number(r.sell_cr_per_unit || 0).toFixed(2)})`;
 
         const tdProf = document.createElement("td");
         tdProf.style.color = "#62f5a8";
@@ -5080,7 +5093,7 @@ function renderSolArbitrage() {
             if (![...dSel.options].some((o) => o.value === r.dest_station_id)) {
               const opt = document.createElement("option");
               opt.value = String(r.dest_station_id);
-              opt.textContent = String(r.dest_name || r.dest_station_id);
+              opt.textContent = sanitizeDisplayName(r.dest_name || r.dest_station_id);
               dSel.appendChild(opt);
             }
             dSel.value = String(r.dest_station_id);
@@ -8466,7 +8479,7 @@ function renderPassengerWatch(px) {
     destEl.hidden = !(brief && da && brief.status === "active");
     if (!destEl.hidden) {
       const nodes = [
-        mkEl("h4", { textContent: `Destination port · ${da.station_name}` }),
+        mkEl("h4", { textContent: `Destination port · ${sanitizeDisplayName(da.station_name)}` }),
         mkEl("p", { textContent: da.port_condition_summary }),
       ];
       for (const rl of (da.ship_readiness_lines || [])) {
@@ -8514,7 +8527,7 @@ function renderPassengerWatch(px) {
         const row = mkEl("div", { className: "pu-watch-row" });
         const statusTxt = String(bk.status || "").replace(/_/g, " ");
         row.appendChild(mkEl("span", {
-          textContent: `[${statusTxt}] ${bk.label} @ ${bk.station_name} — ${bk.note || ""}`,
+          textContent: `[${statusTxt}] ${bk.label} @ ${sanitizeDisplayName(bk.station_name)} — ${bk.note || ""}`,
         }));
         if (px.can_manage_watch && bk.status === "READY_AT_BERTH") {
           const fBtn = mkEl("button", { className: "btn green", type: "button", textContent: "Confirm at berth" });
@@ -10253,9 +10266,9 @@ function renderFleetOverview(shipRows) {
     const cargoKg = Number(s.cargo_mass_kg || 0);
     const cargoCap = Number(s.cargo_cap_kg || 2000);
     const loc = s.docked_station_name
-      ? `Docked @ ${s.docked_station_name}`
+      ? `Docked @ ${sanitizeDisplayName(s.docked_station_name)}`
       : (s.active_plan_dest_name && s.active_plan_status && s.active_plan_status !== "IDLE"
-        ? `En route → ${s.active_plan_dest_name}`
+        ? `En route → ${sanitizeDisplayName(s.active_plan_dest_name)}`
         : `Orbiting ${prettyToken(s.primary_body_id || "ceres")}`);
     const jobTxt = s.active_contract_title
       ? `Job: ${s.active_contract_title}`

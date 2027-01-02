@@ -47,7 +47,7 @@ const LABELS := {
 	"ORBIT_PLAN": "Orbit plan", "HOLDING": "Holding", "EXECUTING": "Executing", "QUEUED": "Queued", "APPROVED": "Approved",
 	"COAST_NUMERIC": "Coasting", "COAST_ANALYTIC": "Coasting", "POWERED": "Powered burn", "DOCKED": "Docked",
 	"hesper_01": "Hesper 01", "ceres_low_depot": "Ceres Low Depot", "ceres_high_depot": "Ceres High Depot",
-	"tycho_station": "Wick Yard", "tycho_union": "Belt Yard Union", "epstein_torch": "Longburn drive",
+	"tycho_station": "Wick Yard", "hygiea_shipyard": "Wick-Hygiea Shipyard", "tycho_union": "Belt Yard Union", "epstein_torch": "Longburn drive",
 	"ALIGN": "Turning", "BURN": "Accelerating", "COAST": "Coasting", "FLIP": "Turning to brake",
 	"BRACE": "Brace for flip", "HARD_FLIP": "Combat flip", "HARD_BURN": "Hard burn", "RCS_TRIM": "RCS trim",
 	"BRAKE": "Braking", "PASS": "Passing target", "IDLE": "Standing by",
