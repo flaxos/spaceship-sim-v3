@@ -1,0 +1,228 @@
+{
+  "replay_source": {
+    "preset_id": "aegis_cruiser_flagship_2v2",
+    "mode": "2v2",
+    "seed": 707,
+    "max_ticks": 1800,
+    "difficulty": "spacer",
+    "alpha_hull_id": "aegis_cruiser",
+    "alpha_wing_hull_id": "corvette_escort",
+    "beta_hull_id": "halberd_destroyer",
+    "beta_wing_hull_id": "umbra_stealth",
+    "range_m": 5800.0,
+    "closing_speed_mps": 20.0
+  },
+  "replay_sha256": "f6ed312a0b1adbfa5a68364436d1e496085f78fe63e97bed2dbcec0b1e8fc0b9",
+  "replay_stats": {
+    "ticks": 1800,
+    "alpha_railgun_fired": 84,
+    "beta_railgun_fired": 58,
+    "alpha_torpedoes_launched": 4,
+    "beta_cm_spoofs": 4
+  },
+  "proof_12s_3shot": {
+    "primary_manifest": {
+      "avg_frame_ms": 27.86,
+      "frames_rendered": 360,
+      "gpu": "NVIDIA GeForce RTX 3060",
+      "manifest_id": "a7_proof_12s_3shot_primary",
+      "manifest_key": "proof_3shot_manifest",
+      "ok": true,
+      "p95_frame_ms": 41.79,
+      "renderer": "X11",
+      "resolution": [
+        1280,
+        720
+      ],
+      "shots": [
+        {
+          "end_tick": 240,
+          "first_frame": 0,
+          "frames": 120,
+          "last_frame": 119,
+          "shot_id": "proof_01_limb",
+          "start_tick": 0,
+          "subject_ship_id": "alpha_lead"
+        },
+        {
+          "end_tick": 950,
+          "first_frame": 120,
+          "frames": 120,
+          "last_frame": 239,
+          "shot_id": "proof_02_volley",
+          "start_tick": 710,
+          "subject_ship_id": "alpha_lead"
+        },
+        {
+          "end_tick": 1800,
+          "first_frame": 240,
+          "frames": 120,
+          "last_frame": 359,
+          "shot_id": "proof_03_horizon",
+          "start_tick": 1560,
+          "subject_ship_id": "alpha_lead"
+        }
+      ]
+    },
+    "alternate_manifest": {
+      "avg_frame_ms": 31.03,
+      "frames_rendered": 360,
+      "gpu": "NVIDIA GeForce RTX 3060",
+      "manifest_id": "a7_proof_12s_3shot_alternate_angle",
+      "manifest_key": "proof_3shot_alt_manifest",
+      "ok": true,
+      "p95_frame_ms": 47.79,
+      "renderer": "X11",
+      "resolution": [
+        1280,
+        720
+      ],
+      "shots": [
+        {
+          "end_tick": 240,
+          "first_frame": 0,
+          "frames": 120,
+          "last_frame": 119,
+          "shot_id": "alt_01_corvette_prow",
+          "start_tick": 0,
+          "subject_ship_id": "alpha_wing"
+        },
+        {
+          "end_tick": 950,
+          "first_frame": 120,
+          "frames": 120,
+          "last_frame": 239,
+          "shot_id": "alt_02_destroyer_defense",
+          "start_tick": 710,
+          "subject_ship_id": "beta_lead"
+        },
+        {
+          "end_tick": 1800,
+          "first_frame": 240,
+          "frames": 120,
+          "last_frame": 359,
+          "shot_id": "alt_03_cruiser_stern",
+          "start_tick": 1560,
+          "subject_ship_id": "alpha_lead"
+        }
+      ]
+    },
+    "frame0_primary_sha256": "26e76db5ba25c8268e33113d2516851705a050da00bc7f595d7b6b09fade3c61",
+    "frame0_alternate_sha256": "b3cef567f2de7332b55100f212e99d4eb25d841576e0634f34e43f7b4783ac32",
+    "replay_unchanged": true,
+    "duration_s": 12.0
+  },
+  "master_36s_6shot": {
+    "render_report": {
+      "avg_frame_ms": 29.51,
+      "frames_rendered": 1080,
+      "gpu": "NVIDIA GeForce RTX 3060",
+      "manifest_id": "a7_opening_36s_6shot_master",
+      "manifest_key": "full_6shot_manifest",
+      "ok": true,
+      "p95_frame_ms": 43.23,
+      "renderer": "X11",
+      "resolution": [
+        1280,
+        720
+      ],
+      "shots": [
+        {
+          "end_tick": 210,
+          "first_frame": 0,
+          "frames": 180,
+          "last_frame": 179,
+          "shot_id": "shot_01_planet_limb",
+          "start_tick": 0,
+          "subject_ship_id": "alpha_lead"
+        },
+        {
+          "end_tick": 390,
+          "first_frame": 180,
+          "frames": 180,
+          "last_frame": 359,
+          "shot_id": "shot_02_hull_flyby",
+          "start_tick": 180,
+          "subject_ship_id": "alpha_wing"
+        },
+        {
+          "end_tick": 960,
+          "first_frame": 360,
+          "frames": 210,
+          "last_frame": 569,
+          "shot_id": "shot_03_torpedo_volley",
+          "start_tick": 705,
+          "subject_ship_id": "alpha_lead"
+        },
+        {
+          "end_tick": 1270,
+          "first_frame": 570,
+          "frames": 180,
+          "last_frame": 749,
+          "shot_id": "shot_04_countermeasures",
+          "start_tick": 1070,
+          "subject_ship_id": "beta_lead"
+        },
+        {
+          "end_tick": 1645,
+          "first_frame": 750,
+          "frames": 150,
+          "last_frame": 899,
+          "shot_id": "shot_05_drifting_hulk",
+          "start_tick": 1495,
+          "subject_ship_id": "beta_lead"
+        },
+        {
+          "end_tick": 1800,
+          "first_frame": 900,
+          "frames": 180,
+          "last_frame": 1079,
+          "shot_id": "shot_06_title_horizon",
+          "start_tick": 1610,
+          "subject_ship_id": "alpha_lead"
+        }
+      ]
+    },
+    "asset_path": "cockpit/assets/cinematics/a7_opening_sequence.ogv",
+    "asset_bytes": 5837230,
+    "asset_sha256": "caed23c15ec9b6f01100681ac70f95c4f1ab2ff6e65c71bbb742abc26e98ff1b",
+    "duration_s": 36.0,
+    "streams": [
+      {
+        "codec_type": "video",
+        "codec_name": "theora",
+        "width": 1280,
+        "height": 720,
+        "sample_rate": null
+      },
+      {
+        "codec_type": "audio",
+        "codec_name": "vorbis",
+        "width": null,
+        "height": null,
+        "sample_rate": "44100"
+      }
+    ],
+    "poster_path": "cockpit/assets/cinematics/a7_opening_poster.png",
+    "poster_bytes": 248555,
+    "poster_sha256": "ab7aaf7841d04b5da329bac12117f4db46ac9dbd9b00c54d7fd9db2ec9f1d075",
+    "source_stills_sha256": {
+      "shot_01_planet_limb.png": "93e00f57d52d0cda123e68f60db702acd7b1940fb5bcadb2f76fe5cc421511b9",
+      "shot_03_torpedo_volley.png": "046aa26c4a35608ce3917d129544ab2b0fc253f635a18ce7bee7ec58cb8b3dff",
+      "shot_06_title_horizon.png": "2f504ddaf4ec4b686526359c522402bf950909af8d12bf2e6fd5b9226c7e5a4f"
+    },
+    "audio_sources": [
+      "cockpit/assets/audio/epstein_hum.wav",
+      "cockpit/assets/audio/suit_breath.wav",
+      "cockpit/assets/audio/torp_launch.wav",
+      "cockpit/assets/audio/railgun_thump.wav",
+      "cockpit/assets/audio/pdc_burst.wav",
+      "cockpit/assets/audio/hull_impact.wav"
+    ],
+    "font_sources": [
+      "cockpit/assets/fonts/Quicksand-Bold.ttf",
+      "cockpit/assets/fonts/NotoSansMono-Regular.ttf"
+    ],
+    "capture_command": "DISPLAY=:0 python3 -m tools.capture_a7_cinematic --resolution 1280x720"
+  }
+}

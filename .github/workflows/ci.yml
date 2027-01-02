@@ -56,6 +56,7 @@ jobs:
             tests.test_sol_a5_distinctive_sol \
             tests.test_sol_a6_civilian_careers \
             tests.test_sol_a6_career_depth_and_balance \
+            tests.test_sol_a7_cinematic \
             tests.test_g01_remote_alerts_and_trim \
             tests.test_g02_unified_remote_stations \
             tests.test_g03_android_companion \

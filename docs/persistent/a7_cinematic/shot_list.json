@@ -1,0 +1,201 @@
+{
+  "format_version": 1,
+  "title": "Iron in the Dust — Living Sol Opening Sequence",
+  "replay_source": {
+    "preset_id": "aegis_cruiser_flagship_2v2",
+    "mode": "2v2",
+    "seed": 707,
+    "max_ticks": 1800,
+    "difficulty": "spacer",
+    "alpha_hull_id": "aegis_cruiser",
+    "alpha_wing_hull_id": "corvette_escort",
+    "beta_hull_id": "halberd_destroyer",
+    "beta_wing_hull_id": "umbra_stealth",
+    "range_m": 5800.0,
+    "closing_speed_mps": 20.0
+  },
+  "backdrop_planetoid": {
+    "id": "sol_belt_limb",
+    "name": "Outer Belt Ringed Planetoid",
+    "position_m": [1400000.0, -950000.0, -1350000.0],
+    "radius_m": 320000.0,
+    "mu": 62628400000.0
+  },
+  "proof_3shot_manifest": {
+    "manifest_id": "a7_proof_12s_3shot_primary",
+    "fps": 30,
+    "duration_s": 12.0,
+    "shots": [
+      {
+        "shot_id": "proof_01_limb",
+        "beat": "Planet limb establishing silhouette",
+        "subject_ship_id": "alpha_lead",
+        "start_tick": 0,
+        "end_tick": 240,
+        "frames": 120,
+        "keyframes": [
+          {"tick": 0, "offset_m": [98.0, 26.0, 128.0], "look_offset_m": [-22.0, -10.0, -28.0], "fov_deg": 44.0, "label": "LIMB_WIDE"},
+          {"tick": 240, "offset_m": [76.0, 18.0, 96.0], "look_offset_m": [-8.0, -4.0, -14.0], "fov_deg": 48.0, "label": "LIMB_PUSH"}
+        ]
+      },
+      {
+        "shot_id": "proof_02_volley",
+        "beat": "Torpedo launch & railgun exchange",
+        "subject_ship_id": "alpha_lead",
+        "start_tick": 710,
+        "end_tick": 950,
+        "frames": 120,
+        "keyframes": [
+          {"tick": 710, "offset_m": [-72.0, 20.0, 84.0], "look_offset_m": [14.0, 0.0, -52.0], "fov_deg": 56.0, "label": "VOLLEY_WIDE"},
+          {"tick": 950, "offset_m": [-58.0, 14.0, 62.0], "look_offset_m": [24.0, 2.0, -68.0], "fov_deg": 50.0, "label": "VOLLEY_TRACK"}
+        ]
+      },
+      {
+        "shot_id": "proof_03_horizon",
+        "beat": "Surviving vessel emerging against horizon",
+        "subject_ship_id": "alpha_lead",
+        "start_tick": 1560,
+        "end_tick": 1800,
+        "frames": 120,
+        "keyframes": [
+          {"tick": 1560, "offset_m": [62.0, 16.0, 86.0], "look_offset_m": [-10.0, -4.0, -16.0], "fov_deg": 46.0, "label": "HORIZON_CLOSE"},
+          {"tick": 1800, "offset_m": [112.0, 32.0, 146.0], "look_offset_m": [-38.0, -12.0, -44.0], "fov_deg": 52.0, "label": "HORIZON_PULL"}
+        ]
+      }
+    ]
+  },
+  "proof_3shot_alt_manifest": {
+    "manifest_id": "a7_proof_12s_3shot_alternate_angle",
+    "fps": 30,
+    "duration_s": 12.0,
+    "shots": [
+      {
+        "shot_id": "alt_01_corvette_prow",
+        "beat": "Wingman close prow angle (same replay state)",
+        "subject_ship_id": "alpha_wing",
+        "start_tick": 0,
+        "end_tick": 240,
+        "frames": 120,
+        "keyframes": [
+          {"tick": 0, "offset_m": [-22.0, 7.0, 28.0], "look_offset_m": [0.0, 0.0, -10.0], "fov_deg": 48.0, "label": "WING_BOW"},
+          {"tick": 240, "offset_m": [-34.0, 11.0, -22.0], "look_offset_m": [0.0, 1.5, -14.0], "fov_deg": 54.0, "label": "WING_FLANK"}
+        ]
+      },
+      {
+        "shot_id": "alt_02_destroyer_defense",
+        "beat": "Opposite destroyer flank under fire",
+        "subject_ship_id": "beta_lead",
+        "start_tick": 710,
+        "end_tick": 950,
+        "frames": 120,
+        "keyframes": [
+          {"tick": 710, "offset_m": [52.0, 16.0, -64.0], "look_offset_m": [0.0, 0.0, 16.0], "fov_deg": 48.0, "label": "BETA_BOW"},
+          {"tick": 950, "offset_m": [68.0, -12.0, 48.0], "look_offset_m": [0.0, 2.0, -14.0], "fov_deg": 46.0, "label": "BETA_STERN"}
+        ]
+      },
+      {
+        "shot_id": "alt_03_cruiser_stern",
+        "beat": "Rear Epstein plume departure",
+        "subject_ship_id": "alpha_lead",
+        "start_tick": 1560,
+        "end_tick": 1800,
+        "frames": 120,
+        "keyframes": [
+          {"tick": 1560, "offset_m": [-74.0, -14.0, -96.0], "look_offset_m": [0.0, 2.0, 14.0], "fov_deg": 50.0, "label": "STERN_PLUME"},
+          {"tick": 1800, "offset_m": [-115.0, -22.0, -148.0], "look_offset_m": [0.0, 0.0, 8.0], "fov_deg": 56.0, "label": "STERN_WIDE"}
+        ]
+      }
+    ]
+  },
+  "full_6shot_manifest": {
+    "manifest_id": "a7_opening_36s_6shot_master",
+    "fps": 30,
+    "duration_s": 36.0,
+    "shots": [
+      {
+        "shot_id": "shot_01_planet_limb",
+        "beat": "0-6s: Black -> immense ringed planet limb, distant silhouettes and emerging drive glow",
+        "subject_ship_id": "alpha_lead",
+        "start_tick": 0,
+        "end_tick": 210,
+        "frames": 180,
+        "shake_m": 0.0,
+        "keyframes": [
+          {"tick": 0, "offset_m": [112.0, 30.0, 148.0], "look_offset_m": [-36.0, -14.0, -40.0], "fov_deg": 40.0, "label": "LIMB_REVEAL"},
+          {"tick": 105, "offset_m": [88.0, 22.0, 114.0], "look_offset_m": [-18.0, -6.0, -22.0], "fov_deg": 44.0, "label": "LIMB_SILHOUETTE"},
+          {"tick": 210, "offset_m": [68.0, 16.0, 86.0], "look_offset_m": [-4.0, -2.0, -10.0], "fov_deg": 48.0, "label": "DRIVE_GLOW"}
+        ]
+      },
+      {
+        "shot_id": "shot_02_hull_flyby",
+        "beat": "6-12s: Tight weathered hull & lit bridge flyby cutting to formation contrast",
+        "subject_ship_id": "alpha_wing",
+        "start_tick": 180,
+        "end_tick": 390,
+        "frames": 180,
+        "shake_m": 0.08,
+        "keyframes": [
+          {"tick": 180, "offset_m": [-16.0, 4.5, 22.0], "look_offset_m": [0.0, 0.4, -7.0], "fov_deg": 48.0, "label": "FLYBY_PROW"},
+          {"tick": 285, "offset_m": [-26.0, 8.5, -14.0], "look_offset_m": [2.0, 1.0, -15.0], "fov_deg": 54.0, "label": "FLYBY_MID"},
+          {"tick": 390, "offset_m": [-56.0, 18.0, -62.0], "look_offset_m": [10.0, 1.5, -36.0], "fov_deg": 60.0, "label": "CONVOY_WIDE"}
+        ]
+      },
+      {
+        "shot_id": "shot_03_torpedo_volley",
+        "beat": "12-19s: Distant torpedo trails, sensor ping, and railgun flashes across wide space",
+        "subject_ship_id": "alpha_lead",
+        "start_tick": 705,
+        "end_tick": 960,
+        "frames": 210,
+        "shake_m": 0.14,
+        "keyframes": [
+          {"tick": 705, "offset_m": [-78.0, 22.0, 92.0], "look_offset_m": [14.0, 0.0, -58.0], "fov_deg": 58.0, "label": "SALVO_LAUNCH"},
+          {"tick": 825, "offset_m": [-62.0, 16.0, 62.0], "look_offset_m": [24.0, 2.0, -68.0], "fov_deg": 52.0, "label": "RAIL_EXCHANGE"},
+          {"tick": 960, "offset_m": [-88.0, 26.0, 28.0], "look_offset_m": [34.0, 1.0, -76.0], "fov_deg": 56.0, "label": "TRAILS_WIDE"}
+        ]
+      },
+      {
+        "shot_id": "shot_04_countermeasures",
+        "beat": "19-25s: Tight flank on destroyer under incoming fire, PDC flak & flare bloom",
+        "subject_ship_id": "beta_lead",
+        "start_tick": 1070,
+        "end_tick": 1270,
+        "frames": 180,
+        "shake_m": 0.35,
+        "keyframes": [
+          {"tick": 1070, "offset_m": [48.0, 12.0, -54.0], "look_offset_m": [0.0, 1.2, 12.0], "fov_deg": 46.0, "label": "INCOMING_LOCK"},
+          {"tick": 1190, "offset_m": [60.0, -8.0, -18.0], "look_offset_m": [-5.0, 0.0, 4.0], "fov_deg": 50.0, "label": "PDC_FLAK"},
+          {"tick": 1270, "offset_m": [72.0, 14.0, 44.0], "look_offset_m": [0.0, 2.0, -12.0], "fov_deg": 54.0, "label": "FLARE_BLOOM"}
+        ]
+      },
+      {
+        "shot_id": "shot_05_drifting_hulk",
+        "beat": "25-30s: Slow close pull-back past damaged destroyer hull and brief vacuum silence",
+        "subject_ship_id": "beta_lead",
+        "start_tick": 1495,
+        "end_tick": 1645,
+        "frames": 150,
+        "shake_m": 0.18,
+        "keyframes": [
+          {"tick": 1495, "offset_m": [-38.0, -7.0, 40.0], "look_offset_m": [0.0, 0.0, -4.0], "fov_deg": 42.0, "label": "BREACH_CLOSE"},
+          {"tick": 1570, "offset_m": [-50.0, -10.0, 56.0], "look_offset_m": [-3.0, -1.5, -8.0], "fov_deg": 45.0, "label": "DRIFT_QUIET"},
+          {"tick": 1645, "offset_m": [-66.0, -13.0, 76.0], "look_offset_m": [-6.0, -2.0, -12.0], "fov_deg": 48.0, "label": "DRIFT_PULL"}
+        ]
+      },
+      {
+        "shot_id": "shot_06_title_horizon",
+        "beat": "30-36s: Surviving flagship emerges against sunlit ringed planet; title appears",
+        "subject_ship_id": "alpha_lead",
+        "start_tick": 1610,
+        "end_tick": 1800,
+        "frames": 180,
+        "shake_m": 0.0,
+        "keyframes": [
+          {"tick": 1610, "offset_m": [66.0, 16.0, 86.0], "look_offset_m": [-14.0, -6.0, -20.0], "fov_deg": 46.0, "label": "EMERGE_CLOSE"},
+          {"tick": 1705, "offset_m": [96.0, 26.0, 124.0], "look_offset_m": [-28.0, -10.0, -36.0], "fov_deg": 50.0, "label": "SOL_HORIZON"},
+          {"tick": 1800, "offset_m": [128.0, 36.0, 164.0], "look_offset_m": [-44.0, -16.0, -52.0], "fov_deg": 54.0, "label": "TITLE_OPEN_SPACE"}
+        ]
+      }
+    ]
+  }
+}

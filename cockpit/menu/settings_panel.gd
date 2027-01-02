@@ -23,6 +23,10 @@ var config: Dictionary = {
 	"freelook_sensitivity": 0.0045,
 	"onboarding_tips": true,
 	"instructor_audio_mode": "VOICE+TEXT",
+	"intro_autoplay": true,
+	"intro_muted": false,
+	"reduced_motion": false,
+	"reduced_flash": false,
 	"bus_volumes": {
 		"Master": 1.0,
 		"HullVibration": 1.0,
@@ -42,6 +46,10 @@ var _scale_btns: Dictionary = {}
 var _sens_lbl: Label
 var _tips_btn: Button
 var _radio_btn: Button
+var _intro_auto_btn: Button
+var _intro_mute_btn: Button
+var _reduced_motion_btn: Button
+var _reduced_flash_btn: Button
 var _bus_lbls: Dictionary = {}
 
 
@@ -205,6 +213,40 @@ func _ready() -> void:
 		settings_changed.emit(config.duplicate(true))
 	)
 	fl_r.add_child(_radio_btn)
+
+	# A7 Opening Sequence & Motion/Flash Accessibility
+	var a7_r := HFlowContainer.new()
+	a7_r.add_theme_constant_override("h_separation", 6)
+	a7_r.add_theme_constant_override("v_separation", 4)
+	body_v.add_child(a7_r)
+	_intro_auto_btn = _mk_btn("TITLE INTRO: ON", func() -> void:
+		config["intro_autoplay"] = not bool(config.get("intro_autoplay", true))
+		_refresh_ui()
+		settings_changed.emit(config.duplicate(true))
+	)
+	_intro_auto_btn.name = "SettingsIntroAutoplayBtn"
+	a7_r.add_child(_intro_auto_btn)
+	_intro_mute_btn = _mk_btn("INTRO AUDIO: ON", func() -> void:
+		config["intro_muted"] = not bool(config.get("intro_muted", false))
+		_refresh_ui()
+		settings_changed.emit(config.duplicate(true))
+	)
+	_intro_mute_btn.name = "SettingsIntroMuteBtn"
+	a7_r.add_child(_intro_mute_btn)
+	_reduced_motion_btn = _mk_btn("REDUCED MOTION: OFF", func() -> void:
+		config["reduced_motion"] = not bool(config.get("reduced_motion", false))
+		_refresh_ui()
+		settings_changed.emit(config.duplicate(true))
+	)
+	_reduced_motion_btn.name = "SettingsReducedMotionBtn"
+	a7_r.add_child(_reduced_motion_btn)
+	_reduced_flash_btn = _mk_btn("REDUCED FLASH: OFF", func() -> void:
+		config["reduced_flash"] = not bool(config.get("reduced_flash", false))
+		_refresh_ui()
+		settings_changed.emit(config.duplicate(true))
+	)
+	_reduced_flash_btn.name = "SettingsReducedFlashBtn"
+	a7_r.add_child(_reduced_flash_btn)
 
 	body_v.add_child(HSeparator.new())
 	var a_hdr := Label.new()
@@ -420,6 +462,14 @@ func _refresh_ui() -> void:
 		_tips_btn.text = "ONBOARDING TIPS: %s" % ("ON" if bool(config.get("onboarding_tips", true)) else "OFF")
 	if _radio_btn != null:
 		_radio_btn.text = "BRIEFING: %s" % str(config.get("instructor_audio_mode", "VOICE+TEXT")).to_upper()
+	if _intro_auto_btn != null:
+		_intro_auto_btn.text = "TITLE INTRO: %s" % ("ON" if bool(config.get("intro_autoplay", true)) else "OFF")
+	if _intro_mute_btn != null:
+		_intro_mute_btn.text = "INTRO AUDIO: %s" % ("MUTED" if bool(config.get("intro_muted", false)) else "ON")
+	if _reduced_motion_btn != null:
+		_reduced_motion_btn.text = "REDUCED MOTION: %s" % ("ON" if bool(config.get("reduced_motion", false)) else "OFF")
+	if _reduced_flash_btn != null:
+		_reduced_flash_btn.text = "REDUCED FLASH: %s" % ("ON" if bool(config.get("reduced_flash", false)) else "OFF")
 	var vols: Dictionary = config["bus_volumes"]
 	for bn in _bus_lbls:
 		(_bus_lbls[bn] as Label).text = "%s: %.0f%%" % [bn, float(vols.get(bn, 1.0)) * 100.0]
