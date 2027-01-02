@@ -1,0 +1,544 @@
+/* Spaceship Sim V3 — ShipOS Industrial Design System (A10.2 / STE-300 Section 8)
+ * Synchronized 1:1 with cockpit/theme/shipos_tokens.json and cockpit/theme/expanse_tokens.gd.
+ * Zero external CDN font requests, zero scanlines, zero text glow, zero animated borders.
+ */
+
+@font-face {
+  font-family: "IBM Plex Sans";
+  src: url("/fonts/IBMPlexSans-Regular.ttf") format("truetype");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "IBM Plex Sans";
+  src: url("/fonts/IBMPlexSans-Medium.ttf") format("truetype");
+  font-weight: 500;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "IBM Plex Sans";
+  src: url("/fonts/IBMPlexSans-SemiBold.ttf") format("truetype");
+  font-weight: 600;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "IBM Plex Sans";
+  src: url("/fonts/IBMPlexSans-Bold.ttf") format("truetype");
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Noto Sans Mono";
+  src: url("/fonts/NotoSansMono-Regular.ttf") format("truetype");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Noto Sans Mono";
+  src: url("/fonts/NotoSansMono-Bold.ttf") format("truetype");
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root {
+  color-scheme: dark;
+  --ui-scale: 1;
+  --font-display: "IBM Plex Sans", system-ui, -apple-system, sans-serif;
+  --font-mono: "Noto Sans Mono", ui-monospace, SFMono-Regular, monospace;
+
+  /* STE-300 Section 8 + Graphite-Obsidian contrast-verified palette (DEFAULT) */
+  --bg-void: #0b0f14;
+  --bg-panel: #131d27;
+  --bg-glass: #172531;
+  --bg-elevated: #1c2d3c;
+  --bg-button: #192938;
+  --bg-button-hover: #22384c;
+  --bg-button-pressed: #2a455e;
+  --bg-button-disabled: #101922;
+
+  --border-muted: #8aa3b8;
+  --border-focus: #79d7ff;
+  --hairline: #2b3b4a;
+
+  --ink: #f0f5fa;
+  --muted: #b7c8d8;
+
+  --accent-teal: #79d7ff;
+  --accent-cyan: #79d7ff;
+  --accent-amber: #ffcc66;
+  --accent-caution: #e4db89;
+  --accent-lavender: #d2c2ff;
+  --accent-green: #85e0b4;
+  --danger: #ffb6a5;
+  --alert-red: #ff7a6b;
+
+  /* Semantic aliases */
+  --sev-critical: var(--danger);
+  --sev-warning: var(--accent-amber);
+  --sev-caution: var(--accent-caution);
+  --sev-confirmed: var(--accent-green);
+  --sev-info: var(--accent-teal);
+
+  /* Typography ramp (STE-300 Section 8: 16px body, 14px secondary, 28-36px key metrics) */
+  --text-body: calc(1rem * var(--ui-scale, 1));
+  --text-secondary: calc(0.875rem * var(--ui-scale, 1));
+  --text-unit: calc(1rem * var(--ui-scale, 1));
+  --text-metric: clamp(calc(1.75rem * var(--ui-scale, 1)), calc(1.35rem + 1.1vw), calc(2.25rem * var(--ui-scale, 1)));
+  --line-prose: 1.4;
+
+  /* Spacing & accessibility tokens */
+  --gap-xs: 4px;
+  --gap-sm: 8px;
+  --gap-md: 12px;
+  --gap-lg: 18px;
+  --gap-xl: 24px;
+  --chamfer: 6px;
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --focus-width: 3px;
+  --focus-offset: 2px;
+  --touch-min: 48px;
+  --touch-gap: 8px;
+}
+
+:root[data-palette="HIGH_CONTRAST"] {
+  --bg-void: #000000;
+  --bg-panel: #091017;
+  --bg-glass: #0c151d;
+  --bg-elevated: #13202c;
+  --bg-button: #101c28;
+  --bg-button-hover: #1b3044;
+  --bg-button-pressed: #24405a;
+  --bg-button-disabled: #070c12;
+  --border-muted: #b8cde0;
+  --border-focus: #66e6ff;
+  --hairline: #465c72;
+  --ink: #ffffff;
+  --muted: #dce7f2;
+  --accent-teal: #66e6ff;
+  --accent-cyan: #66e6ff;
+  --accent-amber: #ffe066;
+  --accent-caution: #f5ef99;
+  --accent-lavender: #e8c8ff;
+  --accent-green: #7affb8;
+  --danger: #ffb3b3;
+  --alert-red: #ff8080;
+}
+
+:root[data-palette="TRITANOPIA"] {
+  --bg-void: #0b0f14;
+  --bg-panel: #131d27;
+  --bg-glass: #172531;
+  --bg-elevated: #1c2d3c;
+  --bg-button: #192938;
+  --bg-button-hover: #22384c;
+  --bg-button-pressed: #2a455e;
+  --bg-button-disabled: #101922;
+  --border-muted: #8aa3b8;
+  --border-focus: #6ce8d0;
+  --hairline: #2b3b4a;
+  --ink: #f4f8fc;
+  --muted: #bdd0e0;
+  --accent-teal: #6ce8d0;
+  --accent-cyan: #6ce8d0;
+  --accent-amber: #ffb380;
+  --accent-caution: #ffd9a0;
+  --accent-lavender: #ffc4e6;
+  --accent-green: #85e0b4;
+  --danger: #ffa6c8;
+  --alert-red: #ff73a6;
+}
+
+:root[data-grayscale="true"] {
+  filter: grayscale(1);
+}
+
+*, *::before, *::after {
+  box-sizing: border-box;
+}
+
+body {
+  font-family: var(--font-display);
+  font-size: var(--text-body);
+  line-height: var(--line-prose);
+}
+
+/* Global accessible focus ring (3 px solid, high contrast) */
+:where(a:any-link, button, input, select, textarea, summary, [tabindex="0"]):focus-visible {
+  outline: var(--focus-width) solid var(--border-focus);
+  outline-offset: var(--focus-offset);
+}
+
+/* Visually hidden accessibility utility (reveals on focus for skip links) */
+.visually-hidden:where(:not(:focus-within, :active)) {
+  position: absolute !important;
+  clip-path: inset(50%) !important;
+  overflow: hidden !important;
+  width: 1px !important;
+  height: 1px !important;
+  margin: -1px !important;
+  padding: 0 !important;
+  border: 0 !important;
+  white-space: nowrap !important;
+}
+
+/* ShipOS Canonical Components (A10.2) */
+.shipos-shell {
+  display: grid;
+  grid-template-rows: auto 1fr;
+  min-block-size: 100dvh;
+  inline-size: 100%;
+  background: var(--bg-void);
+  color: var(--ink);
+  font-family: var(--font-display);
+  font-size: var(--text-body);
+  line-height: var(--line-prose);
+}
+
+.shipos-situation-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--gap-sm) var(--gap-md);
+  padding: var(--gap-sm) var(--gap-md);
+  background: var(--bg-panel);
+  border-bottom: 1px solid var(--hairline);
+}
+
+.shipos-situation-primary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--gap-sm) var(--gap-md);
+  min-inline-size: 0;
+}
+
+.shipos-ship-name {
+  font-weight: 700;
+  font-size: calc(1.05rem * var(--ui-scale, 1));
+  color: var(--ink);
+}
+
+.shipos-location {
+  color: var(--muted);
+  font-size: var(--text-secondary);
+}
+
+.shipos-situation-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--touch-gap);
+}
+
+/* 12-column responsive operational workspace (8-col viewport + 4-col control rail) */
+.shipos-workspace {
+  display: grid;
+  grid-template-columns: minmax(0, 8fr) minmax(320px, 4fr);
+  gap: var(--gap-md);
+  padding: var(--gap-md);
+  inline-size: 100%;
+  min-inline-size: 0;
+}
+
+@media (max-width: 1040px) {
+  .shipos-workspace {
+    grid-template-columns: minmax(0, 1fr);
+    padding: var(--gap-sm);
+  }
+}
+
+.shipos-card {
+  background: var(--bg-glass);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-md);
+  padding: var(--gap-md);
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+.shipos-card-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--gap-sm);
+  margin-block-end: var(--gap-sm);
+  padding-block-end: var(--gap-xs);
+  border-bottom: 1px solid var(--hairline);
+}
+
+.shipos-card-title {
+  margin: 0;
+  font-size: calc(1rem * var(--ui-scale, 1));
+  font-weight: 600;
+  color: var(--ink);
+}
+
+/* Severity banner with mandatory icon shape + label + color double-encoding */
+.shipos-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--gap-sm) var(--gap-md);
+  padding: var(--gap-sm) var(--gap-md);
+  border-radius: var(--radius-sm);
+  background: var(--bg-panel);
+  border: 1px solid var(--hairline);
+  border-inline-start: 4px solid var(--sev-info);
+  min-inline-size: 0;
+}
+
+.shipos-banner[data-severity="critical"] { border-inline-start-color: var(--sev-critical); }
+.shipos-banner[data-severity="warning"]  { border-inline-start-color: var(--sev-warning); }
+.shipos-banner[data-severity="caution"]  { border-inline-start-color: var(--sev-caution); }
+.shipos-banner[data-severity="confirmed"]{ border-inline-start-color: var(--sev-confirmed); }
+.shipos-banner[data-severity="info"]     { border-inline-start-color: var(--sev-info); }
+
+.shipos-banner-lead {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--gap-sm);
+  min-inline-size: 0;
+  flex: 1 1 220px;
+}
+
+.shipos-sev-icon {
+  inline-size: 20px;
+  block-size: 20px;
+  flex: 0 0 20px;
+  margin-block-start: 2px;
+}
+
+.shipos-sev-label {
+  font-weight: 700;
+}
+
+.shipos-banner[data-severity="critical"] .shipos-sev-label,
+.shipos-banner[data-severity="critical"] .shipos-sev-icon { color: var(--sev-critical); }
+.shipos-banner[data-severity="warning"] .shipos-sev-label,
+.shipos-banner[data-severity="warning"] .shipos-sev-icon { color: var(--sev-warning); }
+.shipos-banner[data-severity="caution"] .shipos-sev-label,
+.shipos-banner[data-severity="caution"] .shipos-sev-icon { color: var(--sev-caution); }
+.shipos-banner[data-severity="confirmed"] .shipos-sev-label,
+.shipos-banner[data-severity="confirmed"] .shipos-sev-icon { color: var(--sev-confirmed); }
+.shipos-banner[data-severity="info"] .shipos-sev-label,
+.shipos-banner[data-severity="info"] .shipos-sev-icon { color: var(--sev-info); }
+
+/* Metric tiles (28-36 px tabular figures + >= 16 px units + [ACTUAL]/[EST.] badge) */
+.shipos-metric-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: var(--gap-sm);
+}
+
+.shipos-metric-tile {
+  background: var(--bg-panel);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-sm);
+  padding: var(--gap-sm) var(--gap-md);
+  min-inline-size: 0;
+}
+
+.shipos-metric-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--gap-xs);
+  font-size: var(--text-secondary);
+  color: var(--muted);
+}
+
+.shipos-metric-value-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+  margin-block-start: var(--gap-xs);
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.shipos-metric-value {
+  font-size: var(--text-metric);
+  font-weight: 700;
+  line-height: 1.15;
+  color: var(--ink);
+}
+
+.shipos-metric-unit {
+  font-size: var(--text-unit);
+  font-weight: 500;
+  color: var(--muted);
+}
+
+.shipos-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: var(--radius-sm);
+  font-family: var(--font-mono);
+  font-size: var(--text-secondary);
+  font-weight: 600;
+  border: 1px solid var(--border-muted);
+  background: var(--bg-elevated);
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+.shipos-badge[data-authority="server"]   { border-color: var(--sev-confirmed); color: var(--sev-confirmed); }
+.shipos-badge[data-authority="estimate"] { border-color: var(--sev-warning); color: var(--sev-warning); }
+.shipos-badge[data-authority="stale"]    { border-color: var(--sev-caution); color: var(--sev-caution); }
+.shipos-badge[data-authority="demo"]     { border-color: var(--sev-info); color: var(--sev-info); }
+
+/* Action buttons (>= 48x48 px touch target, 8 px gaps, 3 px focus ring, sentence case) */
+.shipos-btn-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--touch-gap);
+}
+
+.shipos-btn-wrap {
+  display: inline-flex;
+  flex-direction: column;
+  gap: 4px;
+  max-inline-size: 100%;
+}
+
+.shipos-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--gap-sm);
+  min-block-size: var(--touch-min);
+  min-inline-size: var(--touch-min);
+  padding: 10px 16px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-muted);
+  background: var(--bg-button);
+  color: var(--ink);
+  font-family: var(--font-display);
+  font-size: var(--text-body);
+  font-weight: 600;
+  line-height: 1.25;
+  text-transform: none;
+  letter-spacing: 0;
+  cursor: pointer;
+  max-inline-size: 100%;
+  white-space: normal;
+  text-align: center;
+}
+
+.shipos-btn:hover:not(:disabled):not([aria-disabled="true"]) {
+  background: var(--bg-button-hover);
+  border-color: var(--border-focus);
+}
+
+.shipos-btn:active:not(:disabled):not([aria-disabled="true"]) {
+  background: var(--bg-button-pressed);
+}
+
+.shipos-btn[data-variant="primary"] {
+  border-color: var(--accent-teal);
+  color: var(--ink);
+  background: #173549;
+}
+
+.shipos-btn[data-variant="destructive"] {
+  border-color: var(--danger);
+  color: var(--danger);
+  background: #2b181b;
+}
+
+.shipos-btn[data-variant="cut-thrust"] {
+  border: 2px solid var(--alert-red);
+  color: var(--ink);
+  background: #3b1718;
+  margin-inline-start: auto;
+}
+
+.shipos-btn:disabled,
+.shipos-btn[aria-disabled="true"] {
+  background: var(--bg-button-disabled);
+  border-color: var(--hairline);
+  color: var(--muted);
+  cursor: not-allowed;
+}
+
+.shipos-btn-hint {
+  font-family: var(--font-mono);
+  font-size: var(--text-secondary);
+  color: var(--muted);
+}
+
+.shipos-disabled-reason {
+  font-size: var(--text-secondary);
+  color: var(--sev-warning);
+}
+
+/* Native <dialog> modal discipline (Modern Web Guidance: overscroll-behavior + top-layer) */
+dialog.shipos-dialog {
+  background: var(--bg-glass);
+  color: var(--ink);
+  border: 2px solid var(--border-muted);
+  border-radius: var(--radius-md);
+  padding: var(--gap-lg);
+  max-inline-size: min(520px, calc(100dvw - 24px));
+  inline-size: 100%;
+}
+
+dialog.shipos-dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog.shipos-dialog::backdrop {
+  background: rgba(5, 9, 14, 0.78);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+dialog.shipos-dialog h1 {
+  margin: 0 0 var(--gap-sm) 0;
+  font-size: calc(1.25rem * var(--ui-scale, 1));
+  font-weight: 700;
+}
+
+dialog.shipos-dialog p {
+  margin: 0 0 var(--gap-md) 0;
+  color: var(--muted);
+}
+
+/* Reduced motion & Forced Colors Mode support */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+@media (forced-colors: active) {
+  .shipos-card,
+  .shipos-metric-tile,
+  .shipos-banner,
+  .shipos-btn,
+  .shipos-badge,
+  dialog.shipos-dialog {
+    border-color: CanvasText;
+  }
+  :where(a:any-link, button, input, select, textarea, summary, [tabindex="0"]):focus-visible {
+    outline: 3px solid Highlight;
+  }
+}

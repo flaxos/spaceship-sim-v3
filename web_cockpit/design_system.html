@@ -1,0 +1,219 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="icon" href="data:,">
+  <title>ShipOS Industrial Design System | Reference Specimen</title>
+  <link rel="stylesheet" href="/css/shipos_tokens.css">
+  <style>
+    body { margin: 0; background: var(--bg-void); color: var(--ink); }
+    .spec-controls {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: var(--touch-gap);
+      padding: var(--gap-sm) var(--gap-md);
+      background: var(--bg-elevated);
+      border-bottom: 1px solid var(--hairline);
+    }
+    .spec-viewport {
+      min-block-size: 300px;
+      display: grid;
+      place-items: center;
+      background: var(--bg-void);
+      border: 1px solid var(--hairline);
+      border-radius: var(--radius-sm);
+      padding: var(--gap-md);
+    }
+    .spec-stack {
+      display: flex;
+      flex-direction: column;
+      gap: var(--gap-md);
+      min-inline-size: 0;
+    }
+  </style>
+</head>
+<body>
+  <a href="#specimen-main" class="visually-hidden">Skip to reference specimen</a>
+
+  <div class="shipos-shell">
+    <div id="specimenTopMount"></div>
+
+    <div class="spec-controls" role="region" aria-label="Specimen display controls">
+      <span class="shipos-badge" data-authority="demo" aria-label="simulated reference specimen">Simulated · Reference Specimen</span>
+      <button type="button" class="shipos-btn" data-palette-btn="DEFAULT">Default palette</button>
+      <button type="button" class="shipos-btn" data-palette-btn="HIGH_CONTRAST">High contrast</button>
+      <button type="button" class="shipos-btn" data-palette-btn="TRITANOPIA">Tritanopia</button>
+      <button type="button" class="shipos-btn" id="specGrayscaleBtn" aria-pressed="false">Grayscale: Off</button>
+      <button type="button" class="shipos-btn" data-scale-btn="1">Scale 100%</button>
+      <button type="button" class="shipos-btn" data-scale-btn="1.5">Scale 150%</button>
+      <button type="button" class="shipos-btn" data-scale-btn="2">Scale 200%</button>
+    </div>
+
+    <main id="specimen-main" class="shipos-workspace" tabindex="-1">
+      <section class="spec-stack" aria-labelledby="viewport-heading">
+        <div class="shipos-card">
+          <div class="shipos-card-header">
+            <h1 id="viewport-heading" class="shipos-card-title">Sol navigation · Simulated preview</h1>
+            <span class="shipos-badge" data-authority="demo">Simulated</span>
+          </div>
+          <div class="spec-viewport">
+            <svg viewBox="0 0 640 240" width="100%" role="img" aria-label="Simulated Ceres local transfer schematic">
+              <circle cx="140" cy="120" r="34" fill="#172531" stroke="#8aa3b8" stroke-width="2"></circle>
+              <circle cx="140" cy="120" r="78" fill="none" stroke="#2b3b4a" stroke-dasharray="5 5" stroke-width="1.5"></circle>
+              <path d="M 218 120 Q 340 42 505 120" fill="none" stroke="#79d7ff" stroke-width="2.5"></path>
+              <circle cx="218" cy="120" r="6" fill="#85e0b4"></circle>
+              <polygon points="505,112 513,120 505,128 497,120" fill="#ffcc66"></polygon>
+              <text x="140" y="125" text-anchor="middle" fill="#f0f5fa" font-size="14" font-family="IBM Plex Sans, sans-serif">Ceres</text>
+              <text x="228" y="148" fill="#b7c8d8" font-size="14" font-family="IBM Plex Sans, sans-serif">Ceres Low Depot</text>
+              <text x="435" y="152" fill="#ffcc66" font-size="14" font-family="IBM Plex Sans, sans-serif">Ceres High Depot</text>
+            </svg>
+          </div>
+        </div>
+
+        <div class="shipos-card spec-stack">
+          <div class="shipos-card-header">
+            <h2 class="shipos-card-title">Telemetry metric tiles (simulated values)</h2>
+            <span class="shipos-badge" data-authority="demo">Simulated</span>
+          </div>
+          <div id="metricGridMount" class="shipos-metric-grid"></div>
+        </div>
+
+        <div class="shipos-card spec-stack">
+          <div class="shipos-card-header">
+            <h2 class="shipos-card-title">Double-encoded severity banners</h2>
+          </div>
+          <div id="bannerStackMount" class="spec-stack"></div>
+        </div>
+      </section>
+
+      <aside class="spec-stack" aria-label="Simulated flight control rail">
+        <div class="shipos-card spec-stack">
+          <div class="shipos-card-header">
+            <h2 class="shipos-card-title">Flight plan actions</h2>
+            <span class="shipos-badge" data-authority="estimate">[EST.]</span>
+          </div>
+          <p class="shipos-location" style="margin:0;">
+            Ceres High Depot · Balanced profile · Estimated fuel use: 36&#160;kg [EST.].
+            This replaces the active plan. The ship can continue after you disconnect.
+          </p>
+          <div id="actionButtonsMount" class="shipos-btn-row"></div>
+          <div id="dialogResult" class="shipos-location" aria-live="polite"></div>
+        </div>
+
+        <div class="shipos-card spec-stack">
+          <div class="shipos-card-header">
+            <h2 class="shipos-card-title">Observer permission state</h2>
+          </div>
+          <div id="observerButtonsMount" class="shipos-btn-row"></div>
+        </div>
+      </aside>
+    </main>
+  </div>
+
+  <script type="module">
+    import {
+      createSituationHeader,
+      createSeverityBanner,
+      createMetricTile,
+      createActionButton,
+      createConfirmDialog,
+    } from "/js/shipos_components.js";
+    import {
+      formatMassKg,
+      formatSpeed,
+      formatCredits,
+      formatDuration,
+    } from "/js/shipos_format.js";
+
+    const topMount = document.getElementById("specimenTopMount");
+    topMount.append(
+      createSituationHeader({
+        shipName: "Hesper 01",
+        location: "Docked at Ceres Low Depot · Simulated",
+        stateLabel: "Simulated · Docked",
+        nextActionText: "Next: Calculate route to Ceres High Depot",
+        simTime: "Simulation time · 00:00",
+        freshnessSource: "demo",
+        tier: "simple",
+        onToggleTier: () => {},
+        onOpenConnection: () => {},
+      }),
+    );
+
+    const metricMount = document.getElementById("metricGridMount");
+    metricMount.append(
+      createMetricTile({ label: "Main fuel", value: formatMassKg(1260, { decimals: 0 }), authority: "demo", note: "Simulated tank load" }),
+      createMetricTile({ label: "Closing speed", value: formatSpeed(0.504, "m/s", { decimals: 2, limit: 0.5, mode: "max_safe" }), authority: "demo", note: "Threshold-safe rounding" }),
+      createMetricTile({ label: "Estimated transit", value: formatDuration(7500), authority: "estimate", note: "Balanced profile" }),
+      createMetricTile({ label: "Escrow payout", value: formatCredits(2200), authority: "demo", note: "Paid on delivery receipt" }),
+    );
+
+    const bannerMount = document.getElementById("bannerStackMount");
+    bannerMount.append(
+      createSeverityBanner({ severity: "critical", message: "Drive cut locked. Return controls to neutral. Re-arm Helm." }),
+      createSeverityBanner({ severity: "warning", message: "Fuel below reserve limit. Refuel at berth before departure." }),
+      createSeverityBanner({ severity: "caution", message: "Stale · Age 18 s. Check connection settings." }),
+      createSeverityBanner({ severity: "confirmed", message: "Cargo delivered · 2,200 Cr received." }),
+      createSeverityBanner({ severity: "info", message: "Simulated preview active. Live PU state is untouched." }),
+    );
+
+    const resultEl = document.getElementById("dialogResult");
+    const abortDialog = createConfirmDialog({
+      id: "specAbortDialog",
+      title: "Abort flight plan?",
+      body: "The ship will coast on its current orbit.",
+      safeLabel: "Keep flight plan",
+      confirmLabel: "Abort flight plan",
+      destructive: true,
+      onConfirm: () => { resultEl.textContent = "Simulated confirmation: Abort flight plan chosen."; },
+      onCancel: () => { resultEl.textContent = "Simulated confirmation: Kept flight plan."; },
+    });
+    document.body.append(abortDialog);
+
+    const actionsMount = document.getElementById("actionButtonsMount");
+    actionsMount.append(
+      createActionButton({ label: "Approve flight plan", variant: "primary", shortcutHint: "Enter" }),
+      createActionButton({ label: "Recalculate route", variant: "secondary" }),
+      createActionButton({ label: "Pause flight plan", variant: "secondary" }),
+      createActionButton({
+        id: "specOpenAbortBtn",
+        label: "Abort flight plan",
+        variant: "destructive",
+        onClick: () => abortDialog.showModal(),
+      }),
+      createActionButton({ label: "Cut thrust", variant: "cut-thrust", shortcutHint: "Space" }),
+    );
+
+    const obsMount = document.getElementById("observerButtonsMount");
+    obsMount.append(
+      createActionButton({
+        id: "specObsClaimBtn",
+        label: "Claim Helm",
+        variant: "primary",
+        disabled: true,
+        disabledReason: "View only. Only authorized crew can claim Helm.",
+      }),
+    );
+
+    for (const btn of document.querySelectorAll("[data-palette-btn]")) {
+      btn.addEventListener("click", () => {
+        document.documentElement.dataset.palette = btn.dataset.paletteBtn;
+      });
+    }
+    for (const btn of document.querySelectorAll("[data-scale-btn]")) {
+      btn.addEventListener("click", () => {
+        document.documentElement.style.setProperty("--ui-scale", btn.dataset.scaleBtn);
+      });
+    }
+    const grayBtn = document.getElementById("specGrayscaleBtn");
+    grayBtn.addEventListener("click", () => {
+      const next = document.documentElement.dataset.grayscale !== "true";
+      document.documentElement.dataset.grayscale = next ? "true" : "false";
+      grayBtn.setAttribute("aria-pressed", String(next));
+      grayBtn.textContent = `Grayscale: ${next ? "On" : "Off"}`;
+    });
+  </script>
+</body>
+</html>
