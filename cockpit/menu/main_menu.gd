@@ -211,15 +211,33 @@ var _active_campaign_node_hulls: Dictionary = {}
 var _active_campaign_node_briefs: Dictionary = {}
 var _active_campaign_node_branches: Dictionary = {}
 
-# Live 3D Tycho Drydock orbit backdrop nodes
+# Live 3D Tycho Drydock orbit backdrop nodes + A7 Cinematic Opening Sequence
+const A7_INTRO_VIDEO_PATH := "res://assets/cinematics/a7_opening_sequence.ogv"
+const A7_INTRO_POSTER_PATH := "res://assets/cinematics/a7_opening_poster.png"
 var _backdrop_vp: SubViewport
 var _backdrop_cam: Camera3D
 var _backdrop_ship_pivot: Node3D
 var _backdrop_station_drum: Node3D
 var _backdrop_time := 0.0
+var _intro_layer: Control
+var _intro_video: VideoStreamPlayer
+var _intro_poster: TextureRect
+var _intro_flash_scrim: ColorRect
+var _intro_skip_btn: Button
+var _intro_mute_btn: Button
+var _intro_motion_btn: Button
+var _intro_flash_btn: Button
+var _intro_active := false
+var _intro_using_poster := false
+var _intro_skipped_session := false
+var _intro_muted := false
+var _intro_reduced_motion := false
+var _intro_reduced_flash := false
+var _intro_autoplay := true
 
 
 func _exit_tree() -> void:
+	stop_intro_attract(true)
 	if _pu_worker_thread != null and _pu_worker_thread.is_started():
 		_pu_worker_thread.wait_to_finish()
 
@@ -252,6 +270,7 @@ func _ready() -> void:
 	theme = ExpanseTheme.build_theme()
 
 	_build_3d_backdrop()
+	_build_intro_attract_layer()
 
 	var margin := MarginContainer.new()
 	_main_content = margin
@@ -579,6 +598,38 @@ func _ready() -> void:
 	tools_r.add_child(_mk_btn("SETTINGS", func() -> void: open_subpanel("settings"), "settings_gear"))
 	tools_r.add_child(_mk_btn("QUIT", func() -> void: quit_requested.emit()))
 
+	# A7 Cinematic Opening Controls (non-blocking: skip, mute, reduced-motion, reduced-flash)
+	var intro_r := HFlowContainer.new()
+	intro_r.name = "A7IntroControlRow"
+	intro_r.add_theme_constant_override("h_separation", 6)
+	intro_r.add_theme_constant_override("v_separation", 4)
+	right_v.add_child(intro_r)
+	_intro_skip_btn = _mk_btn("SKIP INTRO", func() -> void:
+		if _intro_active:
+			skip_intro_attract()
+		else:
+			_intro_skipped_session = false
+			start_intro_attract(true)
+	)
+	_intro_skip_btn.name = "A7IntroSkipBtn"
+	_intro_skip_btn.add_theme_color_override("font_color", Color("ffb275"))
+	intro_r.add_child(_intro_skip_btn)
+	_intro_mute_btn = _mk_btn("MUTE INTRO", func() -> void:
+		set_intro_muted(not _intro_muted, true)
+	)
+	_intro_mute_btn.name = "A7IntroMuteBtn"
+	intro_r.add_child(_intro_mute_btn)
+	_intro_motion_btn = _mk_btn("REDUCED MOTION: OFF", func() -> void:
+		set_intro_reduced_motion(not _intro_reduced_motion, true)
+	)
+	_intro_motion_btn.name = "A7IntroMotionBtn"
+	intro_r.add_child(_intro_motion_btn)
+	_intro_flash_btn = _mk_btn("REDUCED FLASH: OFF", func() -> void:
+		set_intro_reduced_flash(not _intro_reduced_flash, true)
+	)
+	_intro_flash_btn.name = "A7IntroFlashBtn"
+	intro_r.add_child(_intro_flash_btn)
+
 	_rep_box = HBoxContainer.new()
 	_rep_box.add_theme_constant_override("separation", 6)
 	right_v.add_child(_rep_box)
@@ -659,12 +710,21 @@ func _ready() -> void:
 
 	settings_panel = SettingsPanel.new()
 	settings_panel.visible = false
+	settings_panel.settings_changed.connect(func(cfg: Dictionary) -> void:
+		apply_intro_preferences(cfg)
+	)
 	settings_panel.closed.connect(func() -> void:
 		settings_panel.visible = false
 		if _main_content != null:
 			_main_content.visible = true
 	)
 	add_child(settings_panel)
+	apply_intro_preferences(settings_panel.config)
+	visibility_changed.connect(_on_menu_visibility_changed)
+	launch_local_requested.connect(func(_c: Dictionary) -> void: stop_intro_attract(true))
+	join_remote_requested.connect(func(_c: Dictionary) -> void: stop_intro_attract(true))
+	join_persistent_requested.connect(func(_c: Dictionary) -> void: stop_intro_attract(true))
+	replay_requested.connect(func(_p: String) -> void: stop_intro_attract(true))
 
 	creation_suite = CreationSuiteWorkspace.new()
 	creation_suite.name = "NativeCreationSuite"
@@ -694,6 +754,215 @@ func _ready() -> void:
 	_set_difficulty(_selected_difficulty)
 	_set_crew_mode(false)
 	select_tab("campaign")
+	if _intro_autoplay and not _intro_skipped_session:
+		start_intro_attract(false)
+
+
+func _build_intro_attract_layer() -> void:
+	_intro_layer = Control.new()
+	_intro_layer.name = "A7IntroAttractLayer"
+	_intro_layer.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_intro_layer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_intro_layer.visible = false
+	add_child(_intro_layer)
+
+	_intro_poster = TextureRect.new()
+	_intro_poster.name = "A7IntroPoster"
+	_intro_poster.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_intro_poster.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	_intro_poster.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
+	_intro_poster.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_intro_poster.visible = false
+	if ResourceLoader.exists(A7_INTRO_POSTER_PATH):
+		var tex: Resource = ResourceLoader.load(A7_INTRO_POSTER_PATH)
+		if tex is Texture2D:
+			_intro_poster.texture = tex as Texture2D
+	elif FileAccess.file_exists(A7_INTRO_POSTER_PATH):
+		var img := Image.load_from_file(ProjectSettings.globalize_path(A7_INTRO_POSTER_PATH))
+		if img != null and not img.is_empty():
+			_intro_poster.texture = ImageTexture.create_from_image(img)
+	_intro_layer.add_child(_intro_poster)
+
+	_intro_video = VideoStreamPlayer.new()
+	_intro_video.name = "A7IntroVideoPlayer"
+	_intro_video.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_intro_video.expand = true
+	_intro_video.loop = true
+	_intro_video.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_intro_video.visible = false
+	_intro_layer.add_child(_intro_video)
+
+	_intro_flash_scrim = ColorRect.new()
+	_intro_flash_scrim.name = "A7IntroFlashScrim"
+	_intro_flash_scrim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_intro_flash_scrim.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_intro_flash_scrim.color = Color(0.02, 0.03, 0.06, 0.24)
+	_intro_layer.add_child(_intro_flash_scrim)
+
+
+func _is_low_resource_or_mobile_intro() -> bool:
+	if OS.has_feature("android") or OS.has_feature("mobile"):
+		return true
+	var tier := str(settings_panel.config.get("graphics_tier", "high")).to_lower() if settings_panel != null else "high"
+	return tier == "compat"
+
+
+func _load_intro_stream() -> VideoStream:
+	if not FileAccess.file_exists(A7_INTRO_VIDEO_PATH):
+		return null
+	var st := VideoStreamTheora.new()
+	st.file = A7_INTRO_VIDEO_PATH
+	return st
+
+
+func verify_intro_stream_loadable() -> Dictionary:
+	var has_video := FileAccess.file_exists(A7_INTRO_VIDEO_PATH)
+	var has_poster := FileAccess.file_exists(A7_INTRO_POSTER_PATH)
+	var stream_ok := false
+	if has_video:
+		var st := _load_intro_stream()
+		stream_ok = (st != null and st is VideoStreamTheora and st.file == A7_INTRO_VIDEO_PATH)
+	return {
+		"video_exists": has_video,
+		"poster_exists": has_poster,
+		"stream_loadable": stream_ok,
+		"poster_texture_ready": _intro_poster != null and _intro_poster.texture != null,
+	}
+
+
+func start_intro_attract(user_requested: bool = false) -> void:
+	if _intro_layer == null:
+		return
+	if not user_requested and (_intro_skipped_session or not _intro_autoplay):
+		return
+	var use_poster := _intro_reduced_motion or _is_low_resource_or_mobile_intro() or DisplayServer.get_name() == "headless"
+	_intro_layer.visible = true
+	_intro_active = true
+	_intro_using_poster = use_poster
+	if _intro_flash_scrim != null:
+		_intro_flash_scrim.color = Color(0.02, 0.03, 0.06, 0.56 if _intro_reduced_flash else 0.24)
+	if use_poster:
+		if _intro_video != null:
+			_intro_video.stop()
+			_intro_video.stream = null
+			_intro_video.visible = false
+		if _intro_poster != null:
+			_intro_poster.visible = (_intro_poster.texture != null)
+	else:
+		var st := _load_intro_stream()
+		if st != null and _intro_video != null:
+			_intro_video.stream = st
+			_intro_video.volume_db = -80.0 if _intro_muted else -6.0
+			_intro_video.visible = true
+			if _intro_poster != null:
+				_intro_poster.visible = false
+			_intro_video.play()
+		else:
+			_intro_using_poster = true
+			if _intro_poster != null:
+				_intro_poster.visible = (_intro_poster.texture != null)
+	_sync_intro_buttons()
+
+
+func stop_intro_attract(release_stream: bool = true) -> void:
+	_intro_active = false
+	_intro_using_poster = false
+	if _intro_video != null:
+		_intro_video.stop()
+		if release_stream:
+			_intro_video.stream = null
+		_intro_video.visible = false
+	if _intro_poster != null:
+		_intro_poster.visible = false
+	if _intro_layer != null:
+		_intro_layer.visible = false
+	_sync_intro_buttons()
+
+
+func skip_intro_attract() -> void:
+	_intro_skipped_session = true
+	stop_intro_attract(true)
+
+
+func set_intro_muted(muted: bool, persist: bool = false) -> void:
+	_intro_muted = muted
+	if _intro_video != null:
+		_intro_video.volume_db = -80.0 if _intro_muted else -6.0
+	if persist and settings_panel != null:
+		settings_panel.config["intro_muted"] = _intro_muted
+		settings_panel.save_settings()
+	_sync_intro_buttons()
+
+
+func set_intro_reduced_motion(enabled: bool, persist: bool = false) -> void:
+	_intro_reduced_motion = enabled
+	if persist and settings_panel != null:
+		settings_panel.config["reduced_motion"] = _intro_reduced_motion
+		settings_panel.save_settings()
+	if _intro_active:
+		start_intro_attract(true)
+	else:
+		_sync_intro_buttons()
+
+
+func set_intro_reduced_flash(enabled: bool, persist: bool = false) -> void:
+	_intro_reduced_flash = enabled
+	if _intro_flash_scrim != null:
+		_intro_flash_scrim.color = Color(0.02, 0.03, 0.06, 0.56 if _intro_reduced_flash else 0.24)
+	if persist and settings_panel != null:
+		settings_panel.config["reduced_flash"] = _intro_reduced_flash
+		settings_panel.save_settings()
+	_sync_intro_buttons()
+
+
+func apply_intro_preferences(cfg: Dictionary) -> void:
+	_intro_autoplay = bool(cfg.get("intro_autoplay", true))
+	_intro_muted = bool(cfg.get("intro_muted", false))
+	_intro_reduced_motion = bool(cfg.get("reduced_motion", false))
+	_intro_reduced_flash = bool(cfg.get("reduced_flash", false))
+	if _intro_video != null:
+		_intro_video.volume_db = -80.0 if _intro_muted else -6.0
+	if _intro_flash_scrim != null:
+		_intro_flash_scrim.color = Color(0.02, 0.03, 0.06, 0.56 if _intro_reduced_flash else 0.24)
+	if not _intro_autoplay and _intro_active:
+		stop_intro_attract(true)
+	elif _intro_active:
+		start_intro_attract(true)
+	else:
+		_sync_intro_buttons()
+
+
+func _sync_intro_buttons() -> void:
+	if _intro_skip_btn != null:
+		_intro_skip_btn.text = "SKIP INTRO" if _intro_active else "PLAY INTRO"
+	if _intro_mute_btn != null:
+		_intro_mute_btn.text = "INTRO: MUTED" if _intro_muted else "MUTE INTRO"
+	if _intro_motion_btn != null:
+		_intro_motion_btn.text = "REDUCED MOTION: %s" % ("ON" if _intro_reduced_motion else "OFF")
+	if _intro_flash_btn != null:
+		_intro_flash_btn.text = "REDUCED FLASH: %s" % ("ON" if _intro_reduced_flash else "OFF")
+
+
+func get_intro_attract_state() -> Dictionary:
+	return {
+		"active": _intro_active,
+		"using_poster": _intro_using_poster,
+		"video_playing": _intro_video != null and _intro_video.is_playing(),
+		"video_stream_loaded": _intro_video != null and _intro_video.stream != null,
+		"poster_visible": _intro_poster != null and _intro_poster.visible,
+		"skipped_session": _intro_skipped_session,
+		"muted": _intro_muted,
+		"reduced_motion": _intro_reduced_motion,
+		"reduced_flash": _intro_reduced_flash,
+		"autoplay": _intro_autoplay,
+	}
+
+
+func _on_menu_visibility_changed() -> void:
+	if not visible:
+		stop_intro_attract(true)
+	elif _intro_autoplay and not _intro_skipped_session:
+		start_intro_attract(false)
 
 
 func _build_3d_backdrop() -> void:
@@ -838,6 +1107,8 @@ func _update_backdrop_camera() -> void:
 
 func _process(delta: float) -> void:
 	if not is_visible_in_tree():
+		return
+	if _intro_reduced_motion:
 		return
 	_backdrop_time += delta
 	if _backdrop_station_drum != null:
