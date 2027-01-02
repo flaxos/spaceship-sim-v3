@@ -1,0 +1,190 @@
+{
+  "version": "1.0.0",
+  "status": "proposal-only",
+  "language": "en",
+  "sources": {
+    "F": "New author proposals, story review required"
+  },
+  "terms": [
+    {
+      "id": "S3-FICTION-001",
+      "term": "Silt Ledger",
+      "category": "fiction",
+      "pos": "proper noun",
+      "meaning": "proposed miners' mutual tracking unpaid freight",
+      "forms": [
+        "Silt Ledger"
+      ],
+      "aliases": [],
+      "deprecated": [],
+      "scope": "Story names only",
+      "example": "Silt Ledger · Freight office",
+      "source": "F"
+    },
+    {
+      "id": "S3-FICTION-002",
+      "term": "Lantern Cut",
+      "category": "fiction",
+      "pos": "proper noun",
+      "meaning": "proposed shaded passage under a depot truss",
+      "forms": [
+        "Lantern Cut"
+      ],
+      "aliases": [],
+      "deprecated": [],
+      "scope": "Story names only",
+      "example": "Lantern Cut · Access closed",
+      "source": "F"
+    },
+    {
+      "id": "S3-FICTION-003",
+      "term": "Ninth Bell",
+      "category": "fiction",
+      "pos": "proper noun",
+      "meaning": "proposed relief ferry named for the yard shift",
+      "forms": [
+        "Ninth Bell"
+      ],
+      "aliases": [],
+      "deprecated": [],
+      "scope": "Story names only",
+      "example": "Ninth Bell · Docked",
+      "source": "F"
+    },
+    {
+      "id": "S3-FICTION-004",
+      "term": "Sundry Ice",
+      "category": "fiction",
+      "pos": "proper noun",
+      "meaning": "proposed cooperative selling reclaimed water",
+      "forms": [
+        "Sundry Ice"
+      ],
+      "aliases": [],
+      "deprecated": [],
+      "scope": "Story names only",
+      "example": "Sundry Ice · Water available",
+      "source": "F"
+    },
+    {
+      "id": "S3-FICTION-005",
+      "term": "Hollow Mile",
+      "category": "fiction",
+      "pos": "proper noun",
+      "meaning": "proposed disused tunnel in a rotating habitat",
+      "forms": [
+        "Hollow Mile"
+      ],
+      "aliases": [],
+      "deprecated": [],
+      "scope": "Story names only",
+      "example": "Hollow Mile · Crew quarters",
+      "source": "F"
+    },
+    {
+      "id": "S3-FICTION-006",
+      "term": "Rivet Court",
+      "category": "fiction",
+      "pos": "proper noun",
+      "meaning": "proposed yard district for independent repair shops",
+      "forms": [
+        "Rivet Court"
+      ],
+      "aliases": [],
+      "deprecated": [],
+      "scope": "Story names only",
+      "example": "Rivet Court · Repairs",
+      "source": "F"
+    },
+    {
+      "id": "S3-FICTION-007",
+      "term": "Greywake Union",
+      "category": "fiction",
+      "pos": "proper noun",
+      "meaning": "proposed association of relief crews",
+      "forms": [
+        "Greywake Union"
+      ],
+      "aliases": [],
+      "deprecated": [],
+      "scope": "Story names only",
+      "example": "Greywake Union · Crew roster",
+      "source": "F"
+    },
+    {
+      "id": "S3-FICTION-008",
+      "term": "Cold Receipt",
+      "category": "fiction",
+      "pos": "proper noun",
+      "meaning": "proposed courier serving isolated observatories",
+      "forms": [
+        "Cold Receipt"
+      ],
+      "aliases": [],
+      "deprecated": [],
+      "scope": "Story names only",
+      "example": "Cold Receipt · Inbound",
+      "source": "F"
+    },
+    {
+      "id": "S3-FICTION-009",
+      "term": "Wick Yard",
+      "category": "fiction",
+      "pos": "proper noun",
+      "meaning": "proposed radiator repair yard",
+      "forms": [
+        "Wick Yard"
+      ],
+      "aliases": [],
+      "deprecated": [],
+      "scope": "Story names only",
+      "example": "Wick Yard · Berth 2",
+      "source": "F"
+    },
+    {
+      "id": "S3-FICTION-010",
+      "term": "Second Kettle",
+      "category": "fiction",
+      "pos": "proper noun",
+      "meaning": "proposed galley serving night crews",
+      "forms": [
+        "Second Kettle"
+      ],
+      "aliases": [],
+      "deprecated": [],
+      "scope": "Story names only",
+      "example": "Second Kettle · Meal service",
+      "source": "F"
+    },
+    {
+      "id": "S3-FICTION-011",
+      "term": "Long Measure",
+      "category": "fiction",
+      "pos": "proper noun",
+      "meaning": "proposed civilian survey vessel",
+      "forms": [
+        "Long Measure"
+      ],
+      "aliases": [],
+      "deprecated": [],
+      "scope": "Story names only",
+      "example": "Long Measure · Survey complete",
+      "source": "F"
+    },
+    {
+      "id": "S3-FICTION-012",
+      "term": "Tin Orchard",
+      "category": "fiction",
+      "pos": "proper noun",
+      "meaning": "proposed habitat with reclaimed grow tanks",
+      "forms": [
+        "Tin Orchard"
+      ],
+      "aliases": [],
+      "deprecated": [],
+      "scope": "Story names only",
+      "example": "Tin Orchard · Supply request",
+      "source": "F"
+    }
+  ]
+}
