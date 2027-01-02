@@ -1204,6 +1204,14 @@ class PersistentApiGateway:
                 return
 
         if method == "GET" and path == "/api/v2/universe":
+            cp_get = getattr(self.runtime, "_career_profile_get_fn", None)
+            cp_payload = cp_get() if callable(cp_get) else {
+                "profile_id": "STANDARD",
+                "label": "Standard",
+                "window_mult": 1.0,
+                "cooldown_mult": 1.0,
+                "default_coaching": "conservative",
+            }
             await self._send_json(writer, 200, {
                 "universe_id": self.runtime.universe_id,
                 "name": self.runtime.name,
@@ -1212,6 +1220,7 @@ class PersistentApiGateway:
                 "catalogue_version": self.catalogue.version,
                 "catalogue_hash": self.catalogue.catalogue_hash,
                 "clock": self.runtime.clock.snapshot_dict(),
+                "career_profile": cp_payload,
                 "server_capabilities": self._server_capabilities_dict(),
                 "principal": {
                     "account_id": principal.account_id,
@@ -3168,6 +3177,14 @@ class PersistentApiGateway:
                     return
                 res = self.runtime.set_shared_rate(rate_num, rate_den, principal_id=principal.account_id)
                 await self._send_json(writer, 200 if res.get("status") == "accepted" else 400, res)
+                return
+            if method == "POST" and path == "/api/v2/admin/career-profile":
+                cp_set = getattr(self.runtime, "_career_profile_set_fn", None)
+                if not callable(cp_set):
+                    await self._send_json(writer, 501, {"ok": False, "error": "career_profile_unsupported"})
+                    return
+                res = cp_set(str(data.get("profile", data.get("profile_id", ""))), principal_id=principal.account_id)
+                await self._send_json(writer, int(res.get("http_status", 200 if res.get("ok") else 400)), res)
                 return
             if method == "GET" and path == "/api/v2/admin/recovery":
                 await self._send_json(writer, 200, self.recovery_mgr.inspect_outage())

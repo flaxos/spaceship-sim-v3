@@ -44,10 +44,17 @@ BERTH_SIZE_RANK: dict[str, int] = {
 }
 CAPITAL_STATIONS: frozenset[str] = frozenset({
     "ceres_low_depot",
+    "earth_leo_gateway",
+    "earth_meo_drydock",
     "earth_leo_hub",
+    "mars_ares_hub",
     "mars_deimos_dock",
+    "ganymede_central_station",
+    "ganymede_drydock_outer",
     "ganymede_agro_hub",
+    "pallas_refinery",
     "tycho_station",
+    "titan_industrial_hub",
     "saturn_titan_hub",
     "hygiea_shipyard",
 })
@@ -56,14 +63,30 @@ CAPITAL_ARCHETYPES: frozenset[str] = frozenset({
     "SOL_HUB",
     "AGRO_HUB",
     "CORRIDOR_HUB",
+    "COMMERCIAL_HUB",
+    "REGIONAL_HUB",
+    "INDUSTRIAL_HUB",
+    "DRYDOCK_MFG",
+    "CIVIL_MILITARY_HUB",
 })
 LARGE_STATIONS: frozenset[str] = frozenset({
     "ceres_high_depot",
+    "luna_shackleton_orbital",
     "luna_gateway",
+    "mars_sync_yard",
+    "venus_cloud_logistics",
+    "mercury_solar_foundry",
+    "vesta_salvage_yard",
     "vesta_refinery",
     "pallas_mining_hub",
+    "europa_volatiles_rig",
     "europa_science_station",
+    "callisto_outer_port",
     "callisto_fuel_depot",
+    "jupiter_halo_depot",
+    "titan_high_refinery",
+    "enceladus_plume_harvest",
+    "rhea_research_ring",
 })
 MEDIUM_ARCHETYPES: frozenset[str] = frozenset({
     "RESEARCH_OUTPOST",
@@ -546,6 +569,14 @@ class PhaseBFleetOpsDirector:
                 del self._command_cache[oldest]
         return result
 
+    def _cooldown_multiplier(self) -> float:
+        if self.world is not None and hasattr(self.world, "career_profile_multipliers"):
+            try:
+                return max(0.25, float(self.world.career_profile_multipliers().get("cooldown_mult", 1.0)))
+            except Exception:
+                pass
+        return 1.0
+
     def _circuits_for_catalogue(self) -> dict[str, RaceCircuit]:
         out: dict[str, RaceCircuit] = {}
         if self.world is None:
@@ -553,23 +584,23 @@ class PhaseBFleetOpsDirector:
         cat = self.world.catalogue
         if "ceres" in cat.bodies:
             r_c = float(cat.bodies["ceres"].radius_m)
-            r_low = r_c + 260_000.0
-            r_mid = r_c + 420_000.0
+            r_low = r_c + 215_000.0
+            r_mid = r_c + 305_000.0
             out["ceres_slingshot_sprint"] = RaceCircuit(
                 circuit_id="ceres_slingshot_sprint",
                 title="Ceres Slingshot Sprint (Light Racing Class)",
                 body_id="ceres",
                 race_class="RACING_LIGHT",
                 entry_fee_minor=15_000,
-                gold_payout_minor=90_000,
-                silver_payout_minor=50_000,
-                bronze_payout_minor=25_000,
-                gold_time_s=240.0,
-                silver_time_s=420.0,
+                gold_payout_minor=110_000,
+                silver_payout_minor=65_000,
+                bronze_payout_minor=32_000,
+                gold_time_s=1_050.0,
+                silver_time_s=1_320.0,
                 gates=[
-                    RaceGate(0, "Gate 1 · Occator Spire", (r_low, 0.0, 0.0), 1_800.0),
-                    RaceGate(1, "Gate 2 · Ahuna Apex", (0.0, r_mid, 18_000.0), 1_800.0),
-                    RaceGate(2, "Gate 3 · Haulani Finish", (-r_low, 0.0, 0.0), 2_000.0),
+                    RaceGate(0, "Gate 1 · Occator Spire", (r_low, 0.0, 0.0), 2_000.0),
+                    RaceGate(1, "Gate 2 · Ahuna Apex", (r_mid * 0.72, r_mid * 0.70, 14_000.0), 2_000.0),
+                    RaceGate(2, "Gate 3 · Haulani Finish", (r_low * 0.05, r_low * 1.02, 0.0), 2_200.0),
                 ],
             )
             out["ceres_open_gauntlet"] = RaceCircuit(
@@ -578,34 +609,52 @@ class PhaseBFleetOpsDirector:
                 body_id="ceres",
                 race_class="OPEN",
                 entry_fee_minor=10_000,
-                gold_payout_minor=65_000,
-                silver_payout_minor=35_000,
-                bronze_payout_minor=18_000,
-                gold_time_s=300.0,
-                silver_time_s=520.0,
+                gold_payout_minor=90_000,
+                silver_payout_minor=55_000,
+                bronze_payout_minor=36_000,
+                gold_time_s=960.0,
+                silver_time_s=1_260.0,
                 gates=[
-                    RaceGate(0, "Gate 1 · Dawn Beacon", (r_low + 40_000.0, 40_000.0, 0.0), 2_200.0),
-                    RaceGate(1, "Gate 2 · Polar Slingshot", (0.0, 0.0, r_mid), 2_200.0),
-                    RaceGate(2, "Gate 3 · High Orbit Gate", (0.0, -r_low - 40_000.0, 0.0), 2_400.0),
+                    RaceGate(0, "Gate 1 · Dawn Beacon", (r_low + 25_000.0, 35_000.0, 0.0), 2_400.0),
+                    RaceGate(1, "Gate 2 · Polar Slingshot", (r_mid * 0.55, r_mid * 0.35, r_mid * 0.75), 2_400.0),
+                    RaceGate(2, "Gate 3 · High Orbit Gate", (0.0, r_low + 35_000.0, 20_000.0), 2_600.0),
                 ],
             )
         if "jupiter" in cat.bodies:
             r_j = float(cat.bodies["jupiter"].radius_m)
+            # Local Jupiter Halo Slingshot strictly within MAX_RENDEZVOUS_RANGE_M (< 1,500 km total arc)
+            base_pos = (r_j * 2.55, 0.0, 0.0)
+            if "jupiter_halo_depot" in cat.stations:
+                try:
+                    t_ref = int(self.world.runtime.clock.sim_time_ns)
+                    base_pos = tuple(float(v) for v in cat.station_state_bci("jupiter_halo_depot", t_ref).position_m)
+                except Exception:
+                    pass
+            bx, by, bz = base_pos
+            b_mag = max(1.0, math.sqrt(bx * bx + by * by + bz * bz))
+            rx, ry, rz = bx / b_mag, by / b_mag, bz / b_mag
+            # Tangent & normal vectors around the station's halo orbit so all 3 gates sit within ~1,100 km
+            tx, ty, tz = -ry, rx, 0.0
+            t_mag = max(1e-6, math.hypot(tx, ty))
+            tx, ty = tx / t_mag, ty / t_mag
+            g0 = (bx + tx * 240_000.0 + rx * 40_000.0, by + ty * 240_000.0 + ry * 40_000.0, bz)
+            g1 = (bx + tx * 680_000.0 + rx * 180_000.0, by + ty * 680_000.0 + ry * 180_000.0, bz + 60_000.0)
+            g2 = (bx + tx * 1_050_000.0 + rx * 20_000.0, by + ty * 1_050_000.0 + ry * 20_000.0, bz)
             out["jovian_moon_slingshot"] = RaceCircuit(
                 circuit_id="jovian_moon_slingshot",
-                title="Jovian Radiation-Belt Slingshot",
+                title="Jovian Halo Slingshot Circuit",
                 body_id="jupiter",
                 race_class="OPEN",
                 entry_fee_minor=25_000,
-                gold_payout_minor=180_000,
-                silver_payout_minor=100_000,
-                bronze_payout_minor=45_000,
-                gold_time_s=480.0,
-                silver_time_s=780.0,
+                gold_payout_minor=220_000,
+                silver_payout_minor=130_000,
+                bronze_payout_minor=65_000,
+                gold_time_s=900.0,
+                silver_time_s=1_260.0,
                 gates=[
-                    RaceGate(0, "Gate 1 · Inner Torus Entry", (r_j * 5.2, 0.0, 0.0), 4_000.0),
-                    RaceGate(1, "Gate 2 · Europa Swing", (0.0, r_j * 9.4, 0.0), 4_000.0),
-                    RaceGate(2, "Gate 3 · Ganymede Finish", (-r_j * 12.0, 0.0, 0.0), 5_000.0),
+                    RaceGate(0, "Gate 1 · Halo Beacon East", g0, 3_500.0),
+                    RaceGate(1, "Gate 2 · Radiation Ridge", g1, 3_500.0),
+                    RaceGate(2, "Gate 3 · Amalthea Finish", g2, 4_000.0),
                 ],
             )
         return out
@@ -618,7 +667,8 @@ class PhaseBFleetOpsDirector:
         deposits = getattr(self.world.mining, "deposits", {}) if hasattr(self.world, "mining") else {}
 
         # 1. Seed Science Survey Contracts
-        resample_cutoff_ns = now_ns - PUBLIC_SURVEY_RESAMPLE_S * NS_PER_SECOND
+        resample_s = max(60, int(round(PUBLIC_SURVEY_RESAMPLE_S * self._cooldown_multiplier())))
+        resample_cutoff_ns = now_ns - resample_s * NS_PER_SECOND
         unavailable_survey_codes = {
             s.code for s in self.surveys.values()
             if not s.private_offer and (
@@ -654,31 +704,54 @@ class PhaseBFleetOpsDirector:
                 220_000,
                 "tycho_union",
             ))
-        if "jupiter" in bods and "europa_science_station" in sts:
+        europa_st = "europa_volatiles_rig" if "europa_volatiles_rig" in sts else (
+            "europa_science_station" if "europa_science_station" in sts else None
+        )
+        if "europa" in bods and europa_st is not None:
+            dep_eu = "belt_europa_ice_01" if "belt_europa_ice_01" in deposits else None
             survey_templates.append((
                 "SCI-JOVIAN-RAD",
-                "Jovian Radiation-Belt Magnetometry & Ice Assay",
-                "jupiter",
-                None,
-                "europa_science_station",
+                "Europa Cryo-Plume & Magnetometry Assay",
+                "europa",
+                dep_eu,
+                europa_st,
                 2,
-                500_000_000.0,
+                30_000.0 if dep_eu else 50_000_000.0,
                 40.0,
-                480_000,
+                580_000,
                 "tycho_union",
             ))
-        if "saturn" in bods and "saturn_titan_hub" in sts:
+        io_st = "io_flux_observatory" if "io_flux_observatory" in sts else (
+            "ganymede_central_station" if "ganymede_central_station" in sts else None
+        )
+        if "io" in bods and io_st is not None:
+            survey_templates.append((
+                "SCI-IO-TORUS",
+                "Io Flux-Tube Plasma & Deep Radiation Core Assay",
+                "io",
+                None,
+                io_st,
+                3,
+                60_000_000.0,
+                45.0,
+                820_000,
+                "tycho_union",
+            ))
+        titan_st = "titan_industrial_hub" if "titan_industrial_hub" in sts else (
+            "saturn_titan_hub" if "saturn_titan_hub" in sts else None
+        )
+        if "enceladus" in bods and titan_st is not None:
             dep_sat = "belt_saturn_he3_01" if "belt_saturn_he3_01" in deposits else None
             survey_templates.append((
                 "SCI-SATURN-RING",
-                "Saturnian Ring-Ice & He-3 Isotope Survey",
-                "saturn",
+                "Enceladus Ring-Ice & He-3 Isotope Survey",
+                "enceladus",
                 dep_sat,
-                "saturn_titan_hub",
+                titan_st,
                 1,
-                400_000_000.0,
+                30_000.0 if dep_sat else 50_000_000.0,
                 30.0,
-                360_000,
+                420_000,
                 "tycho_union",
             ))
 
@@ -958,6 +1031,99 @@ class PhaseBFleetOpsDirector:
         run.finished_ns = now_ns
         return True
 
+    def _cancel_survey_record(self, sv: ScienceSurveyContract, now_ns: int, reason: str = "survey_cancelled") -> bool:
+        if self.world is None or sv.status not in ("ACTIVE", "SAMPLED"):
+            return False
+        if sv.escrow_minor > 0:
+            esc_wid = self._ensure_escrow_wallet()
+            sponsor_wid = self._funding_wallet_id(sv.sponsor_station_id)
+            self.world.trade.ensure_wallet(sponsor_wid, initial_minor=0)
+            ok_r, _ = self.world.trade._transfer_money(
+                debit_wallet_id=esc_wid,
+                credit_wallet_id=sponsor_wid,
+                amount_minor=int(sv.escrow_minor),
+                settlement_ref=f"sci_cancel:{self.world.trade.universe_id}:{sv.survey_id}",
+                reason=f"{reason}:{sv.code}",
+                epoch_ns=int(now_ns),
+            )
+            if not ok_r:
+                return False
+            sv.escrow_minor = 0
+        sv.status = "CANCELLED"
+        sv.updated_ns = int(now_ns)
+        sv.revision += 1
+        return True
+
+    def _refund_escort_to_issuer(self, esc: EscortContract, now_ns: int, *, tag: str, reason: str) -> bool:
+        if self.world is None or esc.escrow_minor <= 0:
+            return True
+        esc_wid = self._ensure_escrow_wallet()
+        self.world.trade.ensure_wallet(esc.issuer_wallet_id, initial_minor=0)
+        amt = int(esc.escrow_minor)
+        ok_r, err_r = self.world.trade._transfer_money(
+            debit_wallet_id=esc_wid,
+            credit_wallet_id=esc.issuer_wallet_id,
+            amount_minor=amt,
+            settlement_ref=f"{tag}:{self.world.trade.universe_id}:{esc.escort_id}",
+            reason=reason,
+            epoch_ns=int(now_ns),
+        )
+        if not ok_r:
+            return False
+        esc.escrow_minor = 0
+        if err_r != "already_settled" and hasattr(self.world, "companies"):
+            co = self.world.companies.company_for_wallet(esc.issuer_wallet_id)
+            if co is not None:
+                self.world.companies.record_ledger_entry(
+                    co,
+                    category="OTHER_REVENUE",
+                    signed_minor=amt,
+                    memo=f"Escort Escrow Refund: {esc.code}",
+                    epoch_ns=int(now_ns),
+                    ship_id=esc.convoy_ship_id,
+                )
+        return True
+
+    def on_ship_destroyed(self, ship_id: str, now_ns: int, reason: str = "ship_destroyed") -> list[dict[str, Any]]:
+        """Release escrowed surveys, active races, and convoy escorts held by a destroyed ship (A6)."""
+        sid = str(ship_id)
+        t_ns = int(now_ns)
+        events: list[dict[str, Any]] = []
+        if self.world is None:
+            return events
+        repopulate = False
+        for sv in sorted(self.surveys.values(), key=lambda s: s.survey_id):
+            if sv.status in ("ACTIVE", "SAMPLED") and sv.assigned_ship_id == sid:
+                if self._cancel_survey_record(sv, t_ns, reason=f"ship_destroyed:{reason}"):
+                    repopulate = True
+                    events.append({"kind": "survey_cancelled_ship_lost", "survey_id": sv.survey_id, "code": sv.code, "ship_id": sid, "epoch_ns": t_ns})
+        for run in sorted(self.race_runs.values(), key=lambda r: r.run_id):
+            if run.status == "ACTIVE" and run.ship_id == sid:
+                if self._close_abandoned_race(run, t_ns):
+                    events.append({"kind": "race_abandoned_ship_lost", "run_id": run.run_id, "ship_id": sid, "epoch_ns": t_ns})
+        for esc in sorted(self.escorts.values(), key=lambda e: e.escort_id):
+            if esc.status not in ("OFFERED", "ACTIVE"):
+                continue
+            if esc.convoy_ship_id == sid:
+                if self._refund_escort_to_issuer(esc, t_ns, tag="escort_fail_refund", reason="convoy_lost_escrow_refund"):
+                    esc.status = "FAILED"
+                    esc.updated_ns = t_ns
+                    esc.revision += 1
+                    repopulate = True
+                    events.append({"kind": "escort_failed", "escort_id": esc.escort_id, "ship_id": sid, "epoch_ns": t_ns})
+            elif esc.status == "ACTIVE" and esc.escort_ship_id == sid:
+                # Guard ship lost: reopen escort contract for another guard while keeping issuer escrow intact.
+                esc.status = "OFFERED"
+                esc.escort_ship_id = None
+                esc.escort_account_id = None
+                esc.in_formation_s = 0.0
+                esc.updated_ns = t_ns
+                esc.revision += 1
+                events.append({"kind": "escort_guard_lost_reopened", "escort_id": esc.escort_id, "ship_id": sid, "epoch_ns": t_ns})
+        if repopulate:
+            self.ensure_boards_populated(t_ns)
+        return events
+
     def advance_to(self, target_ns: int) -> list[dict[str, Any]]:
         """Step active 3D Slingshot Racing gate crossings and Convoy Escort proximity tracking."""
         t_ns = int(target_ns)
@@ -1080,26 +1246,21 @@ class PhaseBFleetOpsDirector:
             conv = self.world.scheduler.nodes.get(esc.convoy_ship_id)
             guard = self.world.scheduler.nodes.get(esc.escort_ship_id)
             if conv is None or conv.fidelity == "DESTROYED" or conv.engineering.destroyed:
-                # Convoy lost — refund escrow to issuer
-                if esc.escrow_minor > 0:
-                    esc_wid = self._ensure_escrow_wallet()
-                    self.world.trade.ensure_wallet(esc.issuer_wallet_id, initial_minor=0)
-                    ok_r, _ = self.world.trade._transfer_money(
-                        debit_wallet_id=esc_wid,
-                        credit_wallet_id=esc.issuer_wallet_id,
-                        amount_minor=esc.escrow_minor,
-                        settlement_ref=f"escort_fail_refund:{self.world.trade.universe_id}:{esc.escort_id}",
-                        reason="convoy_lost_escrow_refund",
-                        epoch_ns=t_ns,
-                    )
-                    if ok_r:
-                        esc.escrow_minor = 0
+                # Convoy lost — refund escrow to issuer (and reconcile company P&L if company-funded)
+                self._refund_escort_to_issuer(esc, t_ns, tag="escort_fail_refund", reason="convoy_lost_escrow_refund")
                 esc.status = "FAILED"
                 esc.updated_ns = t_ns
                 esc.revision += 1
                 events.append({"kind": "escort_failed", "escort_id": esc.escort_id, "ship_id": esc.escort_ship_id, "epoch_ns": t_ns})
                 continue
-            if guard is None or guard.fidelity == "DESTROYED":
+            if guard is None or guard.fidelity == "DESTROYED" or guard.engineering.destroyed:
+                esc.status = "OFFERED"
+                esc.escort_ship_id = None
+                esc.escort_account_id = None
+                esc.in_formation_s = 0.0
+                esc.updated_ns = t_ns
+                esc.revision += 1
+                events.append({"kind": "escort_guard_lost_reopened", "escort_id": esc.escort_id, "epoch_ns": t_ns})
                 continue
             esc.total_tracked_s += dt_s
             if guard.primary_body_id == conv.primary_body_id:
@@ -1112,6 +1273,19 @@ class PhaseBFleetOpsDirector:
                 ev = self._settle_escort(esc, t_ns)
                 if ev is not None:
                     events.append(ev)
+
+        # 3. Sweep orphaned surveys held by missing or destroyed ships so public boards never deadlock
+        repop = False
+        for sv in sorted(self.surveys.values(), key=lambda s: s.survey_id):
+            if sv.status not in ("ACTIVE", "SAMPLED") or not sv.assigned_ship_id:
+                continue
+            snode = self.world.scheduler.nodes.get(sv.assigned_ship_id)
+            if snode is None or snode.fidelity == "DESTROYED" or snode.engineering.destroyed:
+                if self._cancel_survey_record(sv, t_ns, reason="orphan_survey_ship_lost"):
+                    repop = True
+                    events.append({"kind": "survey_cancelled_ship_lost", "survey_id": sv.survey_id, "code": sv.code, "epoch_ns": t_ns})
+        if repop:
+            self.ensure_boards_populated(t_ns)
 
         return events
 
@@ -1370,6 +1544,22 @@ class PhaseBFleetOpsDirector:
                 "standing_awarded": st_pts,
             })
 
+        if action == "cancel_survey":
+            sv_id = str(payload.get("survey_id", "")).strip()
+            sv = self.surveys.get(sv_id)
+            if sv is None or not sv.is_visible_to(sid, pid):
+                return self._store_idempotent(pid, cid_k, dig, {"ok": False, "reason": "unknown_survey", "http_status": 404})
+            if sv.status not in ("ACTIVE", "SAMPLED"):
+                return self._store_idempotent(pid, cid_k, dig, {"ok": False, "reason": f"cannot_cancel_survey:{sv.status}", "http_status": 409})
+            if sv.assigned_ship_id != sid and sv.assigned_account_id != pid and not self.world.auth.is_admin(pid):
+                return self._store_idempotent(pid, cid_k, dig, {"ok": False, "reason": "not_survey_assignee", "http_status": 403})
+            if not self._cancel_survey_record(sv, now_ns, reason="survey_cancelled"):
+                return self._store_idempotent(pid, cid_k, dig, {"ok": False, "reason": "survey_escrow_refund_failed", "http_status": 500})
+            self.ensure_boards_populated(now_ns)
+            if self.on_mutated:
+                self.on_mutated(sid)
+            return self._store_idempotent(pid, cid_k, dig, {"ok": True, "action": action, "survey": sv.to_dict()})
+
         # 3. Slingshot Racing Circuits
         if action == "enter_race":
             circ_id = str(payload.get("circuit_id", "")).strip()
@@ -1391,6 +1581,7 @@ class PhaseBFleetOpsDirector:
                 return self._store_idempotent(pid, cid_k, dig, {
                     "ok": False, "reason": "wrong_race_body", "http_status": 409,
                 })
+            cooldown_s = max(600, int(round(RACE_PURSE_COOLDOWN_S * self._cooldown_multiplier())))
             for prior in self.race_runs.values():
                 if prior.circuit_id != circ_id or (prior.account_id != pid and prior.ship_id != sid):
                     continue
@@ -1399,7 +1590,7 @@ class PhaseBFleetOpsDirector:
                         "ok": False, "reason": "captain_already_in_active_circuit", "http_status": 409,
                     })
                 if prior.status == "FINISHED" and prior.payout_minor > 0 and prior.finished_ns is not None:
-                    next_entry_ns = prior.finished_ns + RACE_PURSE_COOLDOWN_S * NS_PER_SECOND
+                    next_entry_ns = prior.finished_ns + cooldown_s * NS_PER_SECOND
                     if now_ns < next_entry_ns:
                         return self._store_idempotent(pid, cid_k, dig, {
                             "ok": False, "reason": "circuit_purse_cooldown",
@@ -1407,7 +1598,7 @@ class PhaseBFleetOpsDirector:
                             "http_status": 409,
                         })
             esc_wid = self._ensure_escrow_wallet()
-            payer_wid, _is_co = self._resolve_payer_wallet(sid, pid)
+            payer_wid, is_co = self._resolve_payer_wallet(sid, pid)
             self.world.trade.ensure_wallet(payer_wid, initial_minor=0)
             if int(self.world.trade.wallets[payer_wid]["balance_minor"]) < circ.entry_fee_minor:
                 return self._store_idempotent(pid, cid_k, dig, {"ok": False, "reason": "insufficient_funds", "required_minor": circ.entry_fee_minor, "http_status": 400})
@@ -1428,6 +1619,8 @@ class PhaseBFleetOpsDirector:
             )
             if not ok_fee:
                 return self._store_idempotent(pid, cid_k, dig, {"ok": False, "reason": err_fee or "entry_fee_failed", "http_status": 400})
+            if err_fee != "already_settled" and is_co and hasattr(self.world, "companies"):
+                self.world.companies.record_ship_expense(sid, "OTHER", circ.entry_fee_minor, f"Slingshot Race Entry: {circ.title}", now_ns)
             if supp_m > 0:
                 ok_s, err_s = self.world.trade._transfer_money(
                     debit_wallet_id=funding_wid,
@@ -1475,7 +1668,7 @@ class PhaseBFleetOpsDirector:
                 return self._store_idempotent(pid, cid_k, dig, {"ok": False, "reason": "unknown_destination_station", "http_status": 400})
             reward_cr = max(50.0, min(5_000.0, float(payload.get("reward_cr") or 300.0)))
             reward_m = int(round(reward_cr * CURRENCY_MINOR_PER_CR))
-            payer_wid, _is_co = self._resolve_payer_wallet(sid, pid)
+            payer_wid, is_co = self._resolve_payer_wallet(sid, pid)
             self.world.trade.ensure_wallet(payer_wid, initial_minor=0)
             if int(self.world.trade.wallets[payer_wid]["balance_minor"]) < reward_m:
                 return self._store_idempotent(pid, cid_k, dig, {"ok": False, "reason": "insufficient_funds", "required_minor": reward_m, "http_status": 400})
@@ -1493,6 +1686,8 @@ class PhaseBFleetOpsDirector:
                 return self._store_idempotent(pid, cid_k, dig, {"ok": False, "reason": err_e or "escrow_failed", "http_status": 400})
             orig_st = str(node.docked_station_id or "ceres_low_depot")
             title = str(payload.get("title") or f"Escort {sid} ({hull_id}) -> {dest_st}").strip()[:80]
+            if err_e != "already_settled" and is_co and hasattr(self.world, "companies"):
+                self.world.companies.record_ship_expense(sid, "OTHER", reward_m, f"Convoy Escort Posted: {title}", now_ns)
             esc = EscortContract(
                 escort_id=eid,
                 code=f"ESC-PLR-{self._seq}",
@@ -1555,18 +1750,12 @@ class PhaseBFleetOpsDirector:
             if esc.issuer_account_id != pid and esc.escort_account_id != pid and not self.world.auth.is_admin(pid):
                 return self._store_idempotent(pid, cid_k, dig, {"ok": False, "reason": "not_escort_party", "http_status": 403})
             if esc.escrow_minor > 0:
-                esc_wid = self._ensure_escrow_wallet()
-                self.world.trade.ensure_wallet(esc.issuer_wallet_id, initial_minor=0)
-                ok_r, _ = self.world.trade._transfer_money(
-                    debit_wallet_id=esc_wid,
-                    credit_wallet_id=esc.issuer_wallet_id,
-                    amount_minor=esc.escrow_minor,
-                    settlement_ref=f"escort_cancel:{self.world.trade.universe_id}:{esc.escort_id}",
+                self._refund_escort_to_issuer(
+                    esc,
+                    now_ns,
+                    tag="escort_cancel",
                     reason=f"convoy_escort_cancelled:{esc.code}",
-                    epoch_ns=now_ns,
                 )
-                if ok_r:
-                    esc.escrow_minor = 0
             esc.status = "CANCELLED"
             esc.updated_ns = now_ns
             esc.revision += 1
@@ -1701,7 +1890,8 @@ class PhaseBFleetOpsDirector:
             "station_berths": station_berths[:12],
             "tender_ready_station": tender_target,
             "surveys": surveys_out,
-            "public_survey_resample_s": PUBLIC_SURVEY_RESAMPLE_S,
+            "public_survey_resample_s": max(60, int(round(PUBLIC_SURVEY_RESAMPLE_S * self._cooldown_multiplier()))),
+            "race_purse_cooldown_s": max(600, int(round(RACE_PURSE_COOLDOWN_S * self._cooldown_multiplier()))),
             "circuits": circuits,
             "active_race": active_race_dict,
             "race_leaderboard": list(self.race_leaderboard[:12]),

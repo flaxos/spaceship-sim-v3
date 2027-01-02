@@ -19,6 +19,7 @@ signal company_action_requested(payload: Dictionary)
 signal passenger_action_requested(payload: Dictionary)
 signal fleet_ops_action_requested(payload: Dictionary)
 signal clock_rate_requested(rate: int)
+signal career_profile_requested(profile_id: String)
 signal recovery_preview_requested(mode: String)
 signal recovery_commit_requested
 signal open_web_requested
@@ -372,6 +373,9 @@ var _ui_advanced_btn: Button
 var _advanced_nodes: Array[Control] = []
 var _contract_scope: String = "local"
 var _freight_coaching: OptionButton
+var _freight_coaching_manual: bool = false
+var _career_profile_opt: OptionButton
+var _career_profile_ids: Array[String] = ["RELAXED", "STANDARD", "DEMANDING"]
 var _ctr_scope_local_btn: Button
 var _ctr_scope_all_btn: Button
 var _ctr_scope_note_lbl: Label
@@ -1526,6 +1530,19 @@ func _ready() -> void:
 		rb.pressed.connect(func() -> void: clock_rate_requested.emit(rv))
 		top_actions.add_child(rb)
 		_rate_btns[rv] = rb
+	_career_profile_opt = OptionButton.new()
+	_career_profile_opt.name = "PuCareerProfileSelect"
+	_career_profile_opt.add_item("Profile: Relaxed")
+	_career_profile_opt.add_item("Profile: Standard")
+	_career_profile_opt.add_item("Profile: Demanding")
+	_career_profile_opt.select(1)
+	_career_profile_opt.tooltip_text = "Universe career pacing profile (Admin controls windows & cooldowns; physics unchanged)"
+	_career_profile_opt.item_selected.connect(func(idx: int) -> void:
+		if idx >= 0 and idx < _career_profile_ids.size():
+			_freight_coaching_manual = false
+			career_profile_requested.emit(_career_profile_ids[idx])
+	)
+	top_actions.add_child(_career_profile_opt)
 	_web_btn = Button.new()
 	_web_btn.text = "WEB UI"
 	_web_btn.focus_mode = Control.FOCUS_ALL
@@ -3553,7 +3570,10 @@ func _ready() -> void:
 	_freight_coaching.add_item("Demanding coaching")
 	_freight_coaching.add_item("Coaching off")
 	_freight_coaching.select(0)
-	_freight_coaching.item_selected.connect(func(_choice: int) -> void: _refresh_trade_controls())
+	_freight_coaching.item_selected.connect(func(_choice: int) -> void:
+		_freight_coaching_manual = true
+		_refresh_trade_controls()
+	)
 	scope_row.add_child(_freight_coaching)
 
 	_ctr_scope_note_lbl = Label.new()
@@ -6535,6 +6555,22 @@ func set_orbital_snapshot(snapshot: Dictionary) -> void:
 		rb.add_theme_color_override("font_color", Color("62f5a8") if int(rv) == cur_rate else Color("b8d7ee"))
 		if not _mobile_decks.is_empty():
 			rb.visible = is_admin
+	var cp_v: Variant = _state.get("career_profile", {})
+	if cp_v is Dictionary and not (cp_v as Dictionary).is_empty():
+		var cp_d: Dictionary = cp_v
+		var cp_id := str(cp_d.get("profile_id", "STANDARD")).to_upper()
+		if _career_profile_opt != null:
+			var cp_idx := _career_profile_ids.find(cp_id)
+			if cp_idx >= 0 and _career_profile_opt.selected != cp_idx:
+				_career_profile_opt.select(cp_idx)
+			_career_profile_opt.disabled = not is_admin
+			if not _mobile_decks.is_empty():
+				_career_profile_opt.visible = is_admin
+		if not _freight_coaching_manual and _freight_coaching != null:
+			var def_c := str(cp_d.get("default_coaching", "conservative")).to_lower()
+			var want_idx := 1 if def_c == "demanding" else (2 if def_c == "off" else 0)
+			if _freight_coaching.selected != want_idx:
+				_freight_coaching.select(want_idx)
 
 	var abs_sum: Dictionary = _state.get("absence_summary", {})
 	var ap_dict: Dictionary = _state.get("active_plan", {}) if _state.get("active_plan") is Dictionary else {}

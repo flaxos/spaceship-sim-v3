@@ -1125,6 +1125,10 @@ def _translate_to_pu_commands(raw_line: str) -> tuple[str, list[dict[str, Any]],
         if not args or args[0].lower() not in ("green", "yellow", "red"):
             return "error", [], "usage: condition <green|yellow|red>"
         return "exec", [{"type": "command", "action": "battle_stations", "params": {"condition": args[0].upper()}}], None
+    if cmd in ("careerprofile", "profile", "difficulty"):
+        if not args:
+            return "career_profile_info", [], None
+        return "career_profile_set", [{"profile": args[0].strip().upper()}], None
     if cmd in ("dcprio", "dcpriority"):
         dk = args[0].lower() if args else "auto"
         return "exec", [{"type": "command", "action": "dc_priority", "params": {"deck": None if dk in ("auto", "none") else dk}}], None
@@ -1788,6 +1792,34 @@ def execute_pu_shipos_line(
             "mode": "exec",
             "result": res,
             "lines": [f"SHIPYARD PURCHASE COMPLETE: {res['new_ship_id']} ({res['hull_id']}) docked @ {res['station_id']}/{res['berth_id']} ({res.get('cost_cr', 0):.0f} Cr)"],
+        }
+
+    if mode == "career_profile_info":
+        cp = world.get_career_profile() if hasattr(world, "get_career_profile") else {"profile_id": "STANDARD", "label": "Standard", "window_mult": 1.0, "cooldown_mult": 1.0}
+        return {
+            "ok": True,
+            "http_status": 200,
+            "mode": "info",
+            "career_profile": cp,
+            "lines": [
+                f"CAREER PROFILE: {cp['profile_id']} ({cp.get('label', cp['profile_id'])}) · window x{float(cp.get('window_mult', 1.0)):.2f} · cooldown x{float(cp.get('cooldown_mult', 1.0)):.2f}",
+                str(cp.get("summary", "")),
+            ],
+        }
+
+    if mode == "career_profile_set":
+        prof = str(cmds[0]["profile"])
+        res = world.set_career_profile(prof, principal_id=principal_id) if hasattr(world, "set_career_profile") else {"ok": False, "http_status": 501, "reason": "unsupported"}
+        if not res.get("ok"):
+            rsn = str(res.get("reason", "denied"))
+            return {"ok": False, "http_status": int(res.get("http_status", 400)), "reason": rsn, "lines": [f"DENIED (careerprofile): {rsn}"]}
+        cp = res["career_profile"]
+        return {
+            "ok": True,
+            "http_status": 200,
+            "mode": "exec",
+            "result": res,
+            "lines": [f"CAREER PROFILE SET: {cp['profile_id']} ({cp.get('label', cp['profile_id'])}) · window x{float(cp.get('window_mult', 1.0)):.2f}"],
         }
 
     if mode == "plan_preview":

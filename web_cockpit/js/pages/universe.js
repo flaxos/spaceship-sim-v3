@@ -508,6 +508,7 @@ if (incomingToken || incomingAdmin || incomingShip) {
 }
 
 let latestUniverse = null;
+let freightCoachingManualOverride = false;
 let latestState = null;
 let availableShips = [];
 let lastShipListSig = "";
@@ -850,6 +851,19 @@ function refreshAdminCapPill() {
   const hasAdm = Boolean(adminToken || latestUniverse?.principal?.role === "ADMIN");
   pill.textContent = hasAdm ? "ADMIN READY" : "CAPTAIN ONLY";
   pill.className = `pill mono ${hasAdm ? "green" : "muted"}`;
+  const cpSel = $("puCareerProfileSelect");
+  const cpNote = $("puCareerProfileNote");
+  const cp = latestUniverse?.career_profile || null;
+  if (cpSel) {
+    if (cp?.profile_id) cpSel.value = String(cp.profile_id).toUpperCase();
+    cpSel.disabled = !hasAdm;
+  }
+  if (cpNote && cp) {
+    cpNote.textContent = `${cp.label || cp.profile_id} · Windows x${Number(cp.window_mult || 1).toFixed(2)} · Cooldowns x${Number(cp.cooldown_mult || 1).toFixed(2)}`;
+  }
+  if (cp?.default_coaching && !freightCoachingManualOverride && $("puFreightCoaching")) {
+    $("puFreightCoaching").value = String(cp.default_coaching);
+  }
   const mEl = $("puAdminMetricsReadout");
   if (mEl && !hasAdm) mEl.hidden = true;
   const wipeBox = $("puAdminWipeBox");
@@ -8628,7 +8642,26 @@ async function submitTradeAction(action, extra = {}) {
   await refreshAll({ forceState: true });
 }
 
-$("puFreightCoaching")?.addEventListener("change", renderTradeSummary);
+$("puFreightCoaching")?.addEventListener("change", () => {
+  freightCoachingManualOverride = true;
+  renderTradeSummary();
+});
+$("puCareerProfileSelect")?.addEventListener("change", async () => {
+  const sel = $("puCareerProfileSelect");
+  if (!sel) return;
+  const prof = String(sel.value || "STANDARD").toUpperCase();
+  const res = await api("/api/v2/admin/career-profile", { method: "POST", body: { profile: prof }, useAdmin: true });
+  if (res.status === 200 && res.data?.career_profile) {
+    if (latestUniverse) latestUniverse.career_profile = res.data.career_profile;
+    freightCoachingManualOverride = false;
+    refreshAdminCapPill();
+    renderTradeSummary();
+    setStatusMsg(`CAREER PROFILE SET TO ${res.data.career_profile.profile_id}`);
+  } else {
+    setStatusMsg(`CAREER PROFILE ERROR: ${res.data?.reason || res.data?.error || res.status}`, true);
+    refreshAdminCapPill();
+  }
+});
 
 if ($("puContractScopeLocalBtn")) {
   $("puContractScopeLocalBtn").addEventListener("click", () => {
