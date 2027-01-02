@@ -9,7 +9,7 @@ STORY_ARCS_CONFIG_KEY = "_pu_story_arcs_state"
 UNLOCK_DESCRIPTIONS: dict[str, dict[str, str]] = {
     "unlock_tycho_refit_discount": {
         "id": "unlock_tycho_refit_discount",
-        "title": "Tycho Shipwright Voucher",
+        "title": "Wick Yard Shipwright Voucher",
         "effect": "+10% Drydock Refit Discount",
     },
     "unlock_shadow_manifest": {
@@ -178,7 +178,7 @@ STORY_ARC_DEFINITIONS: tuple[dict[str, Any], ...] = (
             {
                 "chapter_id": "ch1_torch_fit",
                 "title": "1. High-Isp Torch Inspection",
-                "objective_hint": "Equip Fusion or Epstein Torch drive with >= 250 kg main propellant.",
+                "objective_hint": "Equip Fusion or Longburn drive with >= 250 kg main propellant.",
                 "objective_kind": "high_isp_torch",
                 "min_fuel_kg": 250.0,
                 "choices": [
@@ -219,7 +219,7 @@ STORY_ARC_DEFINITIONS: tuple[dict[str, Any], ...] = (
             {
                 "chapter_id": "ch3_rim_horizon",
                 "title": "3. Saturn & Frontier Horizon",
-                "objective_hint": "Equip Epstein Torch (>= 500 kg capacity) or dock outside Ceres.",
+                "objective_hint": "Equip Longburn drive (>= 500 kg capacity) or dock outside Ceres.",
                 "objective_kind": "frontier_capable",
                 "choices": [
                     {
@@ -240,29 +240,29 @@ STORY_ARC_DEFINITIONS: tuple[dict[str, Any], ...] = (
     },
     {
         "arc_id": "arc_tycho_shipwright_guild",
-        "title": "Tycho Shipwright Guild",
+        "title": "Wick Yard Shipwright Guild",
         "faction_id": "tycho_union",
-        "faction_name": "Tycho Union",
-        "summary": "Earn master-wright credentials with Tycho Union to secure permanent drydock refit discounts across the Belt.",
+        "faction_name": "Belt Yard Union",
+        "summary": "Earn master-wright credentials with Belt Yard Union to secure permanent drydock refit discounts across the Belt.",
         "completion_unlock": "unlock_tycho_refit_discount",
-        "completion_unlock_label": "Tycho Shipwright Voucher (+10% Drydock Refit Discount)",
+        "completion_unlock_label": "Wick Yard Shipwright Voucher (+10% Drydock Refit Discount)",
         "chapters": [
             {
                 "chapter_id": "ch1_yard_checkin",
                 "title": "1. Yard Berthing Audit",
-                "objective_hint": "Dock at Ceres Low Depot for Tycho structural inspection.",
+                "objective_hint": "Dock at Ceres Low Depot for Wick Yard structural inspection.",
                 "objective_kind": "dock_station",
                 "target_station_id": "ceres_low_depot",
                 "choices": [
                     {
                         "choice_id": "union_inspector",
-                        "label": "Union Inspector Sign-Off (+500 Cr, +6 Tycho Union)",
+                        "label": "Union Inspector Sign-Off (+500 Cr, +6 Belt Yard Union)",
                         "reward_cr": 500.0,
                         "standing_pts": 6,
                     },
                     {
                         "choice_id": "combine_expedite",
-                        "label": "Expedite via Combine (+800 Cr, +3 Tycho, +2 Combine)",
+                        "label": "Expedite via Combine (+800 Cr, +3 Belt Yard, +2 Combine)",
                         "reward_cr": 800.0,
                         "standing_pts": 3,
                         "rival_faction_id": "ceres_combine",
@@ -280,13 +280,13 @@ STORY_ARC_DEFINITIONS: tuple[dict[str, Any], ...] = (
                 "choices": [
                     {
                         "choice_id": "strict_log",
-                        "label": "File Union Weld Log (+700 Cr, +8 Tycho Union)",
+                        "label": "File Union Weld Log (+700 Cr, +8 Belt Yard Union)",
                         "reward_cr": 700.0,
                         "standing_pts": 8,
                     },
                     {
                         "choice_id": "navy_spec",
-                        "label": "Dual-Certify Navy Spec (+900 Cr, +4 Tycho, -1 Combine)",
+                        "label": "Dual-Certify Navy Spec (+900 Cr, +4 Belt Yard, -1 Combine)",
                         "reward_cr": 900.0,
                         "standing_pts": 4,
                         "rival_faction_id": "ceres_combine",
@@ -302,13 +302,13 @@ STORY_ARC_DEFINITIONS: tuple[dict[str, Any], ...] = (
                 "choices": [
                     {
                         "choice_id": "open_assay",
-                        "label": "Publish Open Assay (+1,000 Cr, +8 Tycho Union)",
+                        "label": "Publish Open Assay (+1,000 Cr, +8 Belt Yard Union)",
                         "reward_cr": 1000.0,
                         "standing_pts": 8,
                     },
                     {
                         "choice_id": "exclusive_bid",
-                        "label": "Reserve for Tycho Docks (+1,300 Cr, +12 Tycho Union)",
+                        "label": "Reserve for Wick Yard Docks (+1,300 Cr, +12 Belt Yard Union)",
                         "reward_cr": 1300.0,
                         "standing_pts": 12,
                     },
@@ -322,13 +322,13 @@ STORY_ARC_DEFINITIONS: tuple[dict[str, Any], ...] = (
                 "choices": [
                     {
                         "choice_id": "guild_voucher",
-                        "label": "Claim Guild Voucher (+1,200 Cr, +12 Tycho, +10% Refit)",
+                        "label": "Claim Guild Voucher (+1,200 Cr, +12 Belt Yard, +10% Refit)",
                         "reward_cr": 1200.0,
                         "standing_pts": 12,
                     },
                     {
                         "choice_id": "open_yard_stipend",
-                        "label": "Take Yard Stipend (+1,800 Cr, +6 Tycho, +10% Refit)",
+                        "label": "Take Yard Stipend (+1,800 Cr, +6 Belt Yard, +10% Refit)",
                         "reward_cr": 1800.0,
                         "standing_pts": 6,
                     },
@@ -411,7 +411,7 @@ STORY_ARC_DEFINITIONS: tuple[dict[str, Any], ...] = (
                     },
                     {
                         "choice_id": "share_nav_data",
-                        "label": "Tip Union Salvors (+900 Cr, +4 Tycho Union)",
+                        "label": "Tip Union Salvors (+900 Cr, +4 Belt Yard Union)",
                         "reward_cr": 900.0,
                         "standing_pts": 0,
                         "rival_faction_id": "tycho_union",
@@ -470,7 +470,7 @@ STORY_ARC_DEFINITIONS: tuple[dict[str, Any], ...] = (
                     },
                     {
                         "choice_id": "fast_haul_fee",
-                        "label": "Fast Haul Retainer (+900 Cr, +2 Tycho Union)",
+                        "label": "Fast Haul Retainer (+900 Cr, +2 Belt Yard Union)",
                         "reward_cr": 900.0,
                         "standing_pts": 0,
                         "rival_faction_id": "tycho_union",
@@ -487,7 +487,7 @@ STORY_ARC_DEFINITIONS: tuple[dict[str, Any], ...] = (
                 "choices": [
                     {
                         "choice_id": "priority_ration",
-                        "label": "Reserve Ration Bay (+1,100 Cr, +6 Tycho Union)",
+                        "label": "Reserve Ration Bay (+1,100 Cr, +6 Belt Yard Union)",
                         "reward_cr": 1100.0,
                         "standing_pts": 0,
                         "rival_faction_id": "tycho_union",
@@ -506,7 +506,7 @@ STORY_ARC_DEFINITIONS: tuple[dict[str, Any], ...] = (
             {
                 "chapter_id": "ch3_torch_proof",
                 "title": "3. Long-Haul Torch Proof",
-                "objective_hint": "Equip Fusion or Epstein Torch drive with >= 250 kg main propellant.",
+                "objective_hint": "Equip Fusion or Longburn drive with >= 250 kg main propellant.",
                 "objective_kind": "high_isp_torch",
                 "min_fuel_kg": 250.0,
                 "choices": [
@@ -531,7 +531,7 @@ STORY_ARC_DEFINITIONS: tuple[dict[str, Any], ...] = (
             {
                 "chapter_id": "ch4_priority_berth",
                 "title": "4. Jovian Priority Berth Pass",
-                "objective_hint": "Equip Epstein Torch (>= 500 kg fuel cap) or travel beyond Ceres.",
+                "objective_hint": "Equip Longburn drive (>= 500 kg fuel cap) or travel beyond Ceres.",
                 "objective_kind": "frontier_capable",
                 "choices": [
                     {
@@ -726,7 +726,7 @@ class StoryArcDirector:
             req_f = float(chapter.get("min_fuel_kg", 250.0))
             if prof_id in ("fusion_torch", "epstein_torch") and fuel_kg >= req_f:
                 return True, f"Objective met: {prof_id} equipped with {fuel_kg:.0f} kg fuel"
-            return False, f"Equip Fusion or Epstein Torch and >= {req_f:.0f} kg main fuel"
+            return False, f"Equip Fusion or Longburn drive and >= {req_f:.0f} kg main fuel"
 
         if kind == "survey_or_receipt":
             mining = getattr(world, "mining", None)
@@ -740,11 +740,11 @@ class StoryArcDirector:
 
         if kind == "frontier_capable":
             if prof_id == "epstein_torch" and float(getattr(eng, "main_fuel_cap_kg", 0.0) or 0.0) >= 500.0:
-                return True, "Objective met: Epstein Torch deep-space fit ready"
+                return True, "Objective met: Longburn drive deep-space fit ready"
             pbody = str(getattr(node, "primary_body_id", "ceres") or "ceres").lower()
             if pbody != "ceres":
                 return True, f"Objective met: ship operating at {pbody}"
-            return False, "Equip Epstein Torch (>= 500 kg fuel cap) or travel beyond Ceres"
+            return False, "Equip Longburn drive (>= 500 kg fuel cap) or travel beyond Ceres"
 
         if kind == "running_cold_check":
             from .stealth_and_consequences import compute_ship_stealth_profile

@@ -484,7 +484,7 @@
       "version": 1,
       "title": "The Quiet Lantern",
       "senders": [
-        "Sera Nwosu · Tycho Union"
+        "Sera Nwosu · Belt Yard Union"
       ],
       "region_weights": {
         "belt": 1,
@@ -503,7 +503,7 @@
           "window_s": 900,
           "reason": "The Quiet Lantern was evacuated. Its recorder is still in the wreck.",
           "task": "Answer Sera in Comms. Recovery uses the local Sector Events board.",
-          "text": "Sera Nwosu, Tycho Union. Lantern’s crew got out. Their recorder is still flashing outside Low. We service her beacon at Hygiea. I need to know what she was hearing before the crew cut power.",
+          "text": "Sera Nwosu, Belt Yard Union. Lantern’s crew got out. Their recorder is still flashing outside Low. We service her beacon at Hygiea. I need to know what she was hearing before the crew cut power.",
           "expiry": "Low Depot kept the wreck on the public watch.",
           "choices": [
             {
@@ -529,7 +529,7 @@
           "window_s": 900,
           "reason": "The recovered data identifies a repeating beacon echo and a broken handling cradle.",
           "task": "Fly to Quiet Lantern, salvage the recorder and decode it while docked. Return to Low Depot for Sera’s call.",
-          "text": "Lantern heard a double echo from the Hygiea test buoy. A lab ship can sample it. Her crew also reported a cracked handling cradle at Tycho. If you have 180 kg free, there’s a replacement here at Low. I can open either docket.",
+          "text": "Lantern heard a double echo from the Hygiea test buoy. A lab ship can sample it. Her crew also reported a cracked handling cradle at Wick Yard. If you have 180 kg free, there’s a replacement here at Low. I can open either docket.",
           "expiry": "Sera filed the decoded recorder. Both dockets can be discussed on return.",
           "choices": [
             {
@@ -537,7 +537,7 @@
               "label": "Open the survey docket (tier-1 lab)",
               "next": "survey_terms",
               "follow_up_s": 5184000,
-              "outcome": "Accept Lantern Beacon Echo in Science and plot for Tycho-Hygiea.",
+              "outcome": "Accept Lantern Beacon Echo in Science and calculate a flight plan to Wick-Hygiea.",
               "action": "open_survey"
             },
             {
@@ -545,7 +545,7 @@
               "label": "Open the 180 kg freight docket",
               "next": "parts_terms",
               "follow_up_s": 5184000,
-              "outcome": "Accept the Lantern handling cradle in Freight. Load at Low and settle delivery at Tycho-Hygiea.",
+              "outcome": "Accept the Lantern handling cradle in Freight. Load at Low and settle delivery at Wick-Hygiea.",
               "action": "open_parts"
             },
             {
@@ -565,7 +565,7 @@
           "reason": "The Union has accepted the beacon evidence. It wants written terms for using it in the pump test.",
           "task": "Fly to Hygiea, collect at the beacon echo and settle the survey. Answer Sera while docked at the shipyard.",
           "text": "The echo repeats under load. We can retune the fuel pumps with your readings and sixty kilos of shop parts. The Union wants permission to share the calibration table with every berth. The receiver logs stay with your ship.",
-          "expiry": "Tycho kept the survey receipt. The pump release can wait for a new agreement.",
+          "expiry": "Wick Yard kept the survey receipt. The pump release can wait for a new agreement.",
           "choices": [
             {
               "id": "release",
@@ -579,7 +579,7 @@
               "id": "decline",
               "label": "Hold the calibration table",
               "terminal": "declined",
-              "outcome": "The survey payout stands. Tycho will wait to run the new governors. Resume when ready."
+              "outcome": "The survey payout stands. Wick Yard will wait to run the new governors. Resume when ready."
             }
           ]
         },
@@ -589,10 +589,10 @@
           "station": "hygiea_shipyard",
           "evidence": "journey_parts",
           "window_s": 900,
-          "reason": "Tycho has custody of the replacement cradle and is waiting for the release agreement.",
-          "task": "Accept and load the Lantern cradle at Low Depot. Plot for Tycho-Hygiea and settle the entire kit. If the order expires, check Freight for a replacement order.",
+          "reason": "Wick Yard has custody of the replacement cradle and is waiting for the release agreement.",
+          "task": "Accept and load the Lantern cradle at Low Depot. Calculate a flight plan to Wick-Hygiea and settle the entire kit. If the order expires, check Freight for a replacement order.",
           "text": "The new cradle is bolted down. Union inspection will release it to all haulers, including independents, if our test results go on the shared receiving log. Do I have your assent to file the results under those terms?",
-          "expiry": "Tycho kept the cradle installed and isolated. Resume to settle its release.",
+          "expiry": "Wick Yard kept the cradle installed and isolated. Resume to settle its release.",
           "choices": [
             {
               "id": "release",
@@ -617,7 +617,7 @@
           "evidence": "journey_revisit",
           "window_s": 900,
           "reason": "The calibrated pumps are online and Sera has seen your new latch.",
-          "task": "Wait for commissioning, cast off, and hard latch again at Tycho-Hygiea.",
+          "task": "Wait for commissioning, cast off, and hard latch again at Wick-Hygiea.",
           "text": "Welcome back. Your berth is on the new pump curve. Same hose and stock, fifteen percent more flow. We’ve left your table in Station Services for the next watch.",
           "expiry": "The pumps remain calibrated. Resume for the return readback.",
           "choices": [
@@ -625,7 +625,7 @@
               "id": "log",
               "label": "Log the new pump rate",
               "terminal": "completed",
-              "outcome": "Return logged. Tycho’s propellant transfer rate is 15% higher."
+              "outcome": "Return logged. Wick Yard’s propellant transfer rate is 15% higher."
             },
             {
               "id": "decline",
@@ -642,7 +642,7 @@
           "evidence": "journey_revisit",
           "window_s": 900,
           "reason": "The released cradle is online and Sera has seen your new latch.",
-          "task": "Wait for commissioning, cast off, and hard latch again at Tycho-Hygiea.",
+          "task": "Wait for commissioning, cast off, and hard latch again at Wick-Hygiea.",
           "text": "Back on our collar already. The new cradle carried its first load this watch. Receiving is moving twenty percent more cargo per second. Check the rate if you’re booking another lift.",
           "expiry": "The cradle remains available. Resume for the return readback.",
           "choices": [
@@ -650,7 +650,7 @@
               "id": "log",
               "label": "Log the new handling rate",
               "terminal": "completed",
-              "outcome": "Return logged. Tycho’s cargo transfer rate is 20% higher."
+              "outcome": "Return logged. Wick Yard’s cargo transfer rate is 20% higher."
             },
             {
               "id": "decline",
@@ -846,7 +846,7 @@
     {
       "id": "tycho_slipway_check",
       "version": 1,
-      "title": "Tycho Slipway Bench Sign-Off",
+      "title": "Wick Slipway Bench Sign-Off",
       "senders": [
         "Chief Yardwright Soren Lind · Slipway Alpha",
         "Mina Osei · Foundry Clerk"
@@ -863,14 +863,14 @@
           "station": "hygiea_shipyard",
           "evidence": "maintenance_completed",
           "window_s": 900,
-          "reason": "Slipway Alpha closed a workshop order on your vessel at Tycho-Hygiea.",
+          "reason": "Slipway Alpha closed a workshop order on your vessel at Wick-Hygiea.",
           "text": "Slipway Alpha here. Bench diagnostics cleared and our cranes are backed off your hull. Log the foundry sign-off on your bridge record before casting off?",
           "expiry": "Slipway Alpha filed the maintenance clearance on the yard ledger.",
           "choices": [
             {
               "id": "sign",
-              "label": "Log the Tycho yard sign-off",
-              "outcome": "Chief Yardwright Lind entered your inspection sign-off in the Tycho register.",
+              "label": "Log the Wick Yard sign-off",
+              "outcome": "Chief Yardwright Lind entered your inspection sign-off in the Wick Yard register.",
               "terminal": "completed"
             },
             {

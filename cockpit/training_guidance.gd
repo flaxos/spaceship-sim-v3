@@ -82,7 +82,7 @@ static func _station(key: String, name: String, shortcut: String, local: Diction
 	if not local.get(key, false):
 		return _pause("Press %s to open %s." % [shortcut, name], check)
 	if key not in held:
-		return _pause("Click Claim %s to take the seat." % ("Eng" if key == "engineering" else name),
+		return _pause("Select Claim %s to take the seat." % ("Eng" if key == "engineering" else name),
 			"The button changes to Release.")
 	return {"action": action, "check": check, "blocked": false}
 

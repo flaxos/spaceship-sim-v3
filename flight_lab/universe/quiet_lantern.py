@@ -76,7 +76,7 @@ def apply_action(world, record, account, action, now_ns):
         project = SURVEY_PROJECT if survey_branch else PARTS_PROJECT
         source_ref = survey_for(world, record).survey_id if survey_branch else parts_state(world)["delivery_receipt_id"]
         if not world.trade.release_dispatch_project(project, source_ref, now_ns):
-            return "Tycho is short of unreserved machine parts. The survey settlement stands. Resume the negotiation when the yard has 60 kg available."
+            return "Wick Yard is short of unreserved machine parts. The survey settlement stands. Resume the negotiation when the yard has 60 kg available."
         record.first_yard_latch_ns = now_ns
     return ""
 
@@ -96,22 +96,22 @@ def journal_task(world, record, beat, account):
     if beat.evidence == "journey_survey":
         survey = survey_for(world, record)
         if survey.status == "OFFERED":
-            return "Accept Lantern Beacon Echo in Science. Plot a long-haul transfer to Tycho-Hygiea.", "science"
+            return "Accept Lantern Beacon Echo in Science. Calculate a long-haul flight plan to Wick-Hygiea.", "science"
         if survey.status == "ACTIVE":
             return "At Hygiea, use Fly to Site and Collect Sample in Science.", "science"
         if survey.status == "SAMPLED":
-            return "Dock at Tycho-Hygiea for full sample delivery, or transmit telemetry for 65% of the bounty. Then answer at the berth.", "science"
-        return "The survey receipt is on file. Hard latch at Tycho-Hygiea for the Union’s terms.", ""
+            return "Dock at Wick-Hygiea for full sample delivery, or transmit telemetry for 65% of the bounty. Then answer at the berth.", "science"
+        return "The survey receipt is on file. Hard latch at Wick-Hygiea for the Union’s terms.", ""
     if beat.evidence == "journey_parts":
         if evidence(world, beat.evidence, record, account):
-            return "Tycho has taken the cradle into custody. Hard latch at the shipyard for the Union’s terms.", ""
+            return "Wick Yard has taken the cradle into custody. Hard latch at the shipyard for the Union’s terms.", ""
         contract = world.trade.contracts.get(parts_state(world).get("contract_id"))
         if contract and contract.status in ("ACCEPTED", "IN_PROGRESS") and contract.assigned_ship_id == record.ship_id:
-            return "Finish loading the cradle at Low Depot, then deliver the full kit at Tycho-Hygiea.", "freight"
+            return "Finish loading the cradle at Low Depot, then deliver the full kit at Wick-Hygiea.", "freight"
         return beat.task, "freight"
     if beat.evidence == "journey_revisit":
         project = project_for(record.beat)
         if project not in world.trade.commissioned_station_projects:
             return "Let the shipyard finish its 30-minute service test. Check Station Services before casting off.", ""
-        return "The service is online. Cast off and hard latch again at Tycho-Hygiea for the final readback.", ""
+        return "The service is online. Cast off and hard latch again at Wick-Hygiea for the final readback.", ""
     return beat.task, ""
