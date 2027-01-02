@@ -227,10 +227,27 @@ def patch_axml_uses_cleartext_traffic(axml: bytes) -> bytes:
     return struct.pack("<II", magic, 8 + len(body)) + body
 
 
-def _read_godot_android_settings() -> dict[str, str]:
-    settings_path = Path.home() / ".config" / "godot" / "editor_settings-4.4.tres"
+def _godot_major_minor(godot_bin: str) -> str:
+    try:
+        out = subprocess.check_output([godot_bin, "--version"], text=True, timeout=10).strip()
+        m = re.match(r"(\d+\.\d+)", out)
+        if m:
+            return m.group(1)
+    except Exception:
+        pass
+    return "4.4"
+
+
+def _read_godot_android_settings(godot_bin: str | None = None) -> dict[str, str]:
+    cfg_root = Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config")) / "godot"
+    mm = _godot_major_minor(godot_bin) if godot_bin else "4.4"
+    candidates = [
+        cfg_root / f"editor_settings-{mm}.tres",
+        cfg_root / "editor_settings-4.4.tres",
+    ]
+    settings_path = next((p for p in candidates if p.exists()), candidates[0])
     out = {
-        "sdk": str(Path.home() / "Android" / "Sdk"),
+        "sdk": os.environ.get("ANDROID_SDK_ROOT") or os.environ.get("ANDROID_HOME") or str(Path.home() / "Android" / "Sdk"),
         "keystore": str(Path.home() / ".local" / "share" / "godot" / "keystores" / "debug.keystore"),
         "keystore_pass": "android",
         "keystore_alias": "androiddebugkey",
@@ -245,11 +262,27 @@ def _read_godot_android_settings() -> dict[str, str]:
             m = re.search(rf'{re.escape(key)}\s*=\s*"([^"]+)"', txt)
             if m:
                 out[field] = m.group(1)
+    if os.environ.get("ANDROID_SDK_ROOT") or os.environ.get("ANDROID_HOME"):
+        out["sdk"] = os.environ.get("ANDROID_SDK_ROOT") or os.environ["ANDROID_HOME"]
     if os.environ.get("ANDROID_KEYSTORE_PATH"):
         out["keystore"] = os.environ["ANDROID_KEYSTORE_PATH"]
     if os.environ.get("ANDROID_KEYSTORE_PASS"):
         out["keystore_pass"] = os.environ["ANDROID_KEYSTORE_PASS"]
     return out
+
+
+def _resolve_build_tools_dir(sdk_root: Path) -> Path:
+    bt_parent = sdk_root / "build-tools"
+    if bt_parent.is_dir():
+        def _ver_key(p: Path) -> tuple[int, ...]:
+            return tuple(int(tok) for tok in re.findall(r"\d+", p.name)) or (0,)
+        valid = [
+            p for p in bt_parent.iterdir()
+            if p.is_dir() and all((p / tool).exists() for tool in ("zipalign", "apksigner", "aapt2"))
+        ]
+        if valid:
+            return sorted(valid, key=_ver_key)[-1]
+    return bt_parent / "34.0.0"
 
 
 def _sha256_file(path: Path) -> str:
@@ -318,12 +351,12 @@ def export_apk(*, output_dir: Path | None = None, upgrade_from: Path | None = No
     if free_b < MIN_FREE_BYTES:
         raise RuntimeError(f"Insufficient disk space: {free_b / (1024**3):.2f} GiB free (< 4.00 GiB floor)")
 
-    cfg = _read_godot_android_settings()
-    bt_dir = Path(cfg["sdk"]) / "build-tools" / "34.0.0"
+    godot = shutil.which("godot") or str(Path.home() / "bin" / "godot")
+    cfg = _read_godot_android_settings(godot)
+    bt_dir = _resolve_build_tools_dir(Path(cfg["sdk"]))
     zipalign = bt_dir / "zipalign"
     apksigner = bt_dir / "apksigner"
     aapt2 = bt_dir / "aapt2"
-    godot = shutil.which("godot") or str(Path.home() / "bin" / "godot")
     out_apk = release_dir / f"spaceship-sim-v3-{version}-android-arm64-vc{version_code}.apk"
 
     env = dict(os.environ)

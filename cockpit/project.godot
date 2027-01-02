@@ -16,6 +16,10 @@ window/stretch/mode.mobile="canvas_items"
 window/stretch/aspect.mobile="expand"
 window/handheld/orientation=0
 
+[physics]
+
+3d/physics_engine="GodotPhysics3D"
+
 [rendering]
 
 renderer/rendering_method="forward_plus"
