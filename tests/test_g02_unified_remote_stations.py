@@ -195,7 +195,7 @@ class TestG02UnifiedRemoteStations(unittest.TestCase):
                             await browser.call("Emulation.setDeviceMetricsOverride", width=1440, height=960, deviceScaleFactor=1, mobile=False)
                             await browser.navigate(f"{gw.url}/universe#token={tok}&ship=hesper_01")
                             await browser.wait(
-                                "document.getElementById('puOpenStationHubBtn') && document.body.textContent.includes('WS v4 LIVE')",
+                                "document.getElementById('puOpenStationHubBtn') && document.getElementById('puStreamPill')?.dataset?.streamState === 'live'",
                                 "PU /universe signed in with BRIDGE STATIONS link",
                                 timeout=12.0,
                             )

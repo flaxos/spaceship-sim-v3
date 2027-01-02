@@ -459,7 +459,7 @@ class PrePU08RegressionsTests(unittest.TestCase):
                         await browser.call("Emulation.setDeviceMetricsOverride", width=1440, height=960, deviceScaleFactor=1, mobile=False)
                         await browser.navigate(f"{base}/universe#token={cap_tok}&ship=hesper_01&admin_token={adm_tok}")
                         await browser.text("#puPrincipalPill", "CAPTAIN")
-                        await browser.text("#puStreamPill", "WS v4 LIVE")
+                        await browser.text("#puStreamPill", "Live")
                         await browser.text("#puAdminCapPill", "ADMIN READY")
 
                         # Crew Grants section visible for owner Captain; test grant + revoke via VALID_CREW_ROLES dropdown
@@ -482,9 +482,9 @@ class PrePU08RegressionsTests(unittest.TestCase):
                         await browser.wait("!document.querySelector('#puGrantsList').textContent.includes('acc_admin (OBSERVER)')", "revoked grant removed")
 
                         # Plan -> Approve -> ABORT opens native <dialog id="puConfirmDialog">
-                        await browser.button("COMPUTE TRANSFER PLANS")
+                        await browser.button("Calculate route")
                         await browser.text("#puCandList", "BALANCED")
-                        await browser.button("APPROVE AUTONOMOUS PLAN")
+                        await browser.button("Approve flight plan")
                         await browser.text("#puAdminMsg", "APPROVED")
                         await browser.text("#puPlanStatusPill", "QUEUED")
 

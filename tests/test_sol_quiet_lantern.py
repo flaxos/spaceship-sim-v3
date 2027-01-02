@@ -63,7 +63,7 @@ class QuietLanternTests(unittest.TestCase):
         crossing = node.primary_body_id != self.world.catalogue.stations[station].parent_body_id
         if browser:
             await browser.evaluate("""document.getElementById('puDeckAllBtn').click()""")
-            await browser.button("FULL ROUTE PLANNER", "#puModePlannerBtn")
+            await browser.button("Sol navigation", "#puModePlannerBtn")
             await browser.wait(f"Array.from(document.getElementById('puDestSelect').options).some(o => o.value === {json.dumps(station)})",
                                f"{station} in the route planner")
             await browser.evaluate(f"""(() => {{
@@ -73,8 +73,8 @@ class QuietLanternTests(unittest.TestCase):
                 setTimeout(() => document.getElementById('puPlanBtn').click(), 300);
             }})()""")
             await asyncio.sleep(1)
-            await browser.button("APPROVE AUTONOMOUS PLAN", "#puApproveBtn")
-            await browser.text("#puAdminMsg", "APPROVED BALANCED")
+            await browser.button("Approve flight plan", "#puApproveBtn")
+            await browser.text("#puAdminMsg", "Flight plan approved")
         elif native:
             await native("transfer", station)
         else:
@@ -168,7 +168,7 @@ class QuietLanternTests(unittest.TestCase):
 
     async def cast_off(self, command, browser, *, native=None):
         if browser:
-            await browser.button("SPLIT BRIDGE", "#puModeSplitBtn")
+            await browser.button("Split bridge", "#puModeSplitBtn")
             await browser.evaluate("document.getElementById('puDeckAllBtn').click()")
             helm_label = await browser.evaluate("document.getElementById('puClaimHelmBtn').textContent")
             if not await browser.evaluate("document.getElementById('puClaimHelmBtn').disabled"):
@@ -282,7 +282,7 @@ class QuietLanternTests(unittest.TestCase):
             async with self._journey("lantern-science") as (api, command, native, browser, _):
                 hail = await self.decode(api, browser, native=native)
                 if browser:
-                    await browser.button("FULL MARKET & FREIGHT", "#puModeMarketBtn")
+                    await browser.button("Trade & cargo", "#puModeMarketBtn")
                     await browser.evaluate("document.getElementById('puDrydockDetails').open = true")
                     await browser.wait(
                         "Array.from(document.getElementById('puLoadoutSelect').options)"
@@ -345,13 +345,13 @@ class QuietLanternTests(unittest.TestCase):
                 self.assertEqual((survey.status, survey.sampled_ns, survey.assigned_ship_id, survey.escrow_minor),
                                  ("SAMPLED", sampled_ns, SHIP, survey.bounty_minor))
                 if browser:
-                    await browser.button("SPLIT BRIDGE", "#puModeSplitBtn")
+                    await browser.button("Split bridge", "#puModeSplitBtn")
                     await browser.button("ABORT ASSIST", "#puAssistAbortBtn")
                 else:
                     await native("abort", "")
                 await self.fly(lantern.TYCHO, api, browser, native=native, crossing_fuel_floor_kg=0)
                 if browser:
-                    await browser.button("FULL MARKET & FREIGHT", "#puModeMarketBtn")
+                    await browser.button("Trade & cargo", "#puModeMarketBtn")
                     label = f"DELIVER ({survey.bounty_minor / CURRENCY_MINOR_PER_CR:.0f} Cr)"
                     await self.science_button(browser, label, "SAMPLE DELIVERED")
                 else:

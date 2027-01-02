@@ -1,4 +1,5 @@
-// Persistent Universe Web Station (/universe) — REST /api/v2 + RFC-6455 /ws/v2/stream (PU-07/PU-08)
+// Persistent Universe Web Station (/universe) — REST /api/v2 + RFC-6455 /ws/v2/stream (A10.3a STE-300)
+import { formatMassKg, formatSpeed, formatCredits, formatDuration, formatAuthority } from "../shipos_format.js";
 
 const STORAGE_TOKEN_KEY = "pu_ceres_bearer_token";
 const STORAGE_ADMIN_KEY = "pu_ceres_admin_token";
@@ -11,7 +12,7 @@ const STORAGE_PU_UI_MODE = "pu_ceres_ui_mode";
 const STORAGE_SOUND_KEY = "pu_sound_enabled";
 const STORAGE_WEB_ALERTS_KEY = "ssv3_pu_web_alerts";
 const VALID_PALETTES = ["DEFAULT", "HIGH_CONTRAST", "TRITANOPIA"];
-const VALID_TEXT_SCALES = ["0.95", "1", "1.15", "1.2", "1.3", "1.35", "1.45"];
+const VALID_TEXT_SCALES = ["0.95", "1", "1.15", "1.2", "1.3", "1.35", "1.45", "1.75", "2"];
 
 function applyPuPalette(mode) {
   const m = VALID_PALETTES.includes(String(mode || "").toUpperCase()) ? String(mode).toUpperCase() : "DEFAULT";
@@ -812,7 +813,7 @@ function outdatedServerWarning(uniData) {
   const caps = uniData.server_capabilities;
   const rates = Array.isArray(caps?.allowed_rates) ? caps.allowed_rates.map(Number) : [];
   if (!caps || !caps.refit_drive || !caps.epstein_torch || !rates.some((r) => r >= 64)) {
-    return "Your running Persistent Universe server is from an older build. Restart it (Ctrl+C -> make universe-serve) to enable Epstein drive refit, 16x/64x/256x clock speeds, and live multi-ship spawn.";
+    return "Your running Persistent Universe server is from an older build. Restart it (Ctrl+C -> make universe-serve) to enable Longburn drive refit, 16x/64x/256x clock speeds, and live multi-ship spawn.";
   }
   return "";
 }
@@ -1056,7 +1057,7 @@ function phaseProgressPct(phase, status, explicitPct = null) {
 
 let activeConfirmCleanup = null;
 
-function confirmDestructiveAction(title, message) {
+function confirmDestructiveAction(title, message, { safeLabel = "Keep current state", confirmLabel = "Confirm" } = {}) {
   const dlg = $("puConfirmDialog");
   if (!dlg || typeof dlg.showModal !== "function") {
     return Promise.resolve(true);
@@ -1066,6 +1067,10 @@ function confirmDestructiveAction(title, message) {
   }
   $("puConfirmTitle").textContent = title;
   $("puConfirmMsg").textContent = message;
+  const cancelBtn = $("puConfirmCancelBtn");
+  const okBtn = $("puConfirmOkBtn");
+  if (cancelBtn) cancelBtn.textContent = safeLabel;
+  if (okBtn) okBtn.textContent = confirmLabel;
   const form = dlg.querySelector("form[method='dialog']");
   return new Promise((resolve) => {
     let settled = false;
@@ -1145,10 +1150,13 @@ function prettyToken(raw) {
     in_progress: "In Progress",
     loss_replacement: "Loss Replacement",
     sol_icrf: "Sol Inertial",
-    brachistochrone: "Brachistochrone Flip-Burn",
-    epstein_torch: "Epstein Torch",
+    brachistochrone: "Flip-and-burn",
+    epstein_torch: "Longburn drive",
     fusion_torch: "D-He3 Torch",
     ceres_courier_ntr: "Dawn NTR",
+    tycho_union: "Belt Yard Union",
+    tycho_dock: "Wick Yard Dock",
+    tycho_south_collar: "Wick Yard South Collar",
   };
   if (overrides[low]) return overrides[low];
   const acronyms = new Set(["rcs", "pdc", "o2", "npc", "au", "l4", "l5", "sol", "hq", "soi"]);
@@ -1657,24 +1665,24 @@ function renderActiveMissionCard() {
         if (paxStatus === "ACCEPTED" && dockSt && dockSt === paxOrigin) {
           primaryBtn.dataset.missionAction = "pax_board";
           primaryBtn.dataset.destSid = "";
-          primaryBtn.textContent = `BOARD ${paxCount} PASSENGERS`;
+          primaryBtn.textContent = `Board passengers (${paxCount})`;
         } else if (paxStatus === "ACCEPTED") {
           primaryBtn.dataset.missionAction = "pax_plot";
           primaryBtn.dataset.destSid = paxOrigin;
-          primaryBtn.textContent = "PLOT COURSE TO EMBARK";
+          primaryBtn.textContent = "Plot route to embark";
         } else if (paxStatus === "BOARDED" && dockSt && dockSt === paxDest) {
           primaryBtn.dataset.missionAction = "pax_disembark";
           primaryBtn.dataset.destSid = "";
-          primaryBtn.textContent = `DISEMBARK (+${paxFare.toFixed(0)} Cr)`;
+          primaryBtn.textContent = `Disembark passengers (${formatCredits(paxFare)})`;
         } else if (latestCareerOpener?.ship_id === myShip && latestCareerOpener?.career_guide?.en_route
                    && latestState?.active_plan?.dest_station_id === paxDest) {
           primaryBtn.dataset.missionAction = "none";
-          primaryBtn.textContent = "EN ROUTE TO DESTINATION";
+          primaryBtn.textContent = "Underway to destination";
           primaryBtn.disabled = true;
         } else {
           primaryBtn.dataset.missionAction = "pax_plot";
           primaryBtn.dataset.destSid = paxDest;
-          primaryBtn.textContent = "PLOT COURSE TO DESTINATION";
+          primaryBtn.textContent = "Plot route to destination";
         }
       }
       return;
@@ -1815,7 +1823,7 @@ function renderActiveMissionCard() {
       return;
     }
     cardEl.dataset.missionState = "idle";
-    if (badgeEl) { badgeEl.textContent = "NO ACTIVE MISSION"; badgeEl.className = "pill muted"; }
+    if (badgeEl) { badgeEl.textContent = "No active mission"; badgeEl.className = "pill muted"; }
     if (costPill) costPill.hidden = true;
     if (payPill) payPill.hidden = true;
     if (warnEl) warnEl.hidden = true;
@@ -1824,13 +1832,13 @@ function renderActiveMissionCard() {
     if (titleEl) {
       const hasGuide = !$("puCeresCareer")?.hidden;
       titleEl.hidden = hasGuide;
-      titleEl.textContent = "Choose local work, or open Spot Market to buy and sell with your own credits.";
+      titleEl.textContent = "Choose local work (contract cargo is supplied free at the dock), or open Spot Market to trade with your own credits.";
     }
     if (primaryBtn) {
       primaryBtn.disabled = false;
       primaryBtn.dataset.missionAction = "browse_jobs";
       primaryBtn.dataset.contractId = "";
-      primaryBtn.textContent = "BROWSE LOCAL JOBS";
+      primaryBtn.textContent = "Browse local jobs";
     }
     return;
   }
@@ -1917,31 +1925,31 @@ function renderActiveMissionCard() {
     primaryBtn.dataset.contractId = activeCtr.contract_id;
     if (activeXfer) {
       primaryBtn.dataset.missionAction = "none";
-      primaryBtn.textContent = "CARGO TRANSFER IN PROGRESS";
+      primaryBtn.textContent = `Loading · ${formatMassKg(loadedKg)} of ${formatMassKg(qtyKg)}`;
       primaryBtn.disabled = true;
     } else if (!loaded && atPickup) {
       primaryBtn.dataset.missionAction = "load";
-      primaryBtn.textContent = `LOAD ${qtyKg.toFixed(0)} KG CARGO`;
+      primaryBtn.textContent = `Load cargo (${formatMassKg(qtyKg)})`;
       primaryBtn.disabled = false;
     } else if (!loaded && apActiveTo(srcSid)) {
       primaryBtn.dataset.missionAction = "none";
-      primaryBtn.textContent = "EN ROUTE TO PICKUP";
+      primaryBtn.textContent = "Underway to pickup";
       primaryBtn.disabled = true;
     } else if (!loaded) {
       primaryBtn.dataset.missionAction = "plot_pickup";
-      primaryBtn.textContent = "PLOT COURSE TO PICKUP";
+      primaryBtn.textContent = "Plot route to pickup";
       primaryBtn.disabled = false;
     } else if (atDropoff) {
       primaryBtn.dataset.missionAction = "deliver";
-      primaryBtn.textContent = `DELIVER CARGO (+${rewardCr.toFixed(0)} Cr)`;
+      primaryBtn.textContent = `Deliver cargo (${formatCredits(rewardCr)})`;
       primaryBtn.disabled = false;
     } else if (apActiveTo(dstSid)) {
       primaryBtn.dataset.missionAction = "none";
-      primaryBtn.textContent = "EN ROUTE TO DROPOFF";
+      primaryBtn.textContent = "Underway to dropoff";
       primaryBtn.disabled = true;
     } else {
       primaryBtn.dataset.missionAction = "plot_dropoff";
-      primaryBtn.textContent = "PLOT COURSE TO DROPOFF";
+      primaryBtn.textContent = "Plot route to dropoff";
       primaryBtn.disabled = false;
     }
   }
@@ -2347,12 +2355,18 @@ function renderPilotSummary() {
   bar.className = `pilot-action-strip ${lvl === "ALERT" ? "alert" : (lvl === "WARN" ? "warn" : "")}`.trim();
   const badge = $("puAttnBadge");
   if (badge) {
-    badge.textContent = lvl === "ALERT" ? "ALERT: ACTION NEEDED" : (lvl === "WARN" ? "CAUTION: CHECK MARGINS" : "STATUS: NOMINAL");
+    badge.textContent = lvl === "ALERT" ? "Critical · Action needed" : (lvl === "WARN" ? "Caution · Check margins" : "Nominal");
     badge.className = `pill ${lvl === "ALERT" ? "danger" : (lvl === "WARN" ? "warn" : "ok")}`;
   }
   if ($("puSitText")) $("puSitText").textContent = ps.situation || "Standing by";
   if ($("puAttnText")) $("puAttnText").textContent = ps.attention || "";
-  if ($("puNextActText")) $("puNextActText").textContent = ps.next_action || "";
+  if ($("puNextActText")) {
+    const rawNext = String(ps.next_action || "")
+      .replaceAll("COMPUTE TRANSFER PLANS", "Calculate route")
+      .replaceAll("APPROVE AUTONOMOUS PLAN", "Approve flight plan")
+      .replaceAll("Epstein", "Longburn");
+    $("puNextActText").textContent = rawNext;
+  }
 
   const nb = ps.next_burn || {};
   const burnEl = $("puCueBurn");
@@ -3592,6 +3606,13 @@ function updateClockUi(clk) {
   if (sClkRow) sClkRow.hidden = !Boolean(adminToken);
 }
 
+function isObserverReadOnly() {
+  const shipEntry = (availableShips || []).find((s) => s && s.ship_id === activeShipId);
+  if (shipEntry && shipEntry.controllable === false) return true;
+  const role = String(latestState?.access_role || latestState?.ship_role || "").toUpperCase();
+  return role === "OBSERVER";
+}
+
 function renderSeats(seatOwners) {
   const row = $("puSeatsRow");
   if (!row) return;
@@ -3600,15 +3621,29 @@ function renderSeats(seatOwners) {
     const owner = seatOwners?.[seat];
     return mkEl("span", {
       className: `pill mono ${owner ? "green" : "muted"}`,
-      textContent: `${seat.toUpperCase()}: ${owner ? prettyToken(String(owner).split(":")[0]) : "OPEN"}`,
+      textContent: `${prettyToken(seat)}: ${owner ? prettyToken(String(owner).split(":")[0]) : "Open"}`,
     });
   }));
   const myAcct = String(latestUniverse?.principal?.account_id || "");
   const helmOwner = String(seatOwners?.helm || "");
   const mine = Boolean(myAcct && helmOwner && (helmOwner === myAcct || helmOwner.startsWith(`${myAcct}:`)));
-  $("puClaimHelmBtn").disabled = mine;
-  $("puClaimHelmBtn").textContent = helmOwner && !mine ? "TAKEOVER HELM SEAT" : "CLAIM HELM SEAT";
-  $("puReleaseHelmBtn").disabled = !mine;
+  const obsRo = isObserverReadOnly();
+  $("puClaimHelmBtn").disabled = mine || obsRo;
+  $("puClaimHelmBtn").textContent = mine ? "Helm · Held" : "Claim Helm";
+  $("puReleaseHelmBtn").disabled = !mine || obsRo;
+  const roleReason = $("puHelmRoleReason");
+  if (roleReason) {
+    if (obsRo) {
+      roleReason.textContent = "View only. Only authorized crew can claim Helm.";
+      roleReason.hidden = false;
+    } else if (helmOwner && !mine) {
+      roleReason.textContent = `Helm currently held by ${prettyToken(helmOwner.split(":")[0])}.`;
+      roleReason.hidden = false;
+    } else {
+      roleReason.textContent = "";
+      roleReason.hidden = true;
+    }
+  }
 }
 
 function renderGrants(data) {
@@ -3678,7 +3713,11 @@ function renderState() {
   const bodyGm = bodySpec ? Number(bodySpec.gm_m3_s2 || 0) : 0;
   const mapTitle = $("puMapTitle");
   if (mapTitle && bodySpec) {
-    mapTitle.textContent = `${String(bodySpec.name || primaryBodyId).toUpperCase()} ORBITAL MAP (${catalogueVersion || "CATALOGUE"})`;
+    const isAdv = document.documentElement.dataset.puUiMode === "advanced";
+    const bName = String(bodySpec.name || prettyToken(primaryBodyId));
+    mapTitle.textContent = isAdv
+      ? `Sol navigation · ${bName} (${catalogueVersion || "Catalogue"})`
+      : `Sol navigation · ${bName}`;
   }
 
   const rMag = orb.position_m ? Math.hypot(...orb.position_m) : 0;
@@ -3708,9 +3747,9 @@ function renderState() {
     } else if (bPh === "BRAKE") {
       flipTag = " · BRAKING";
     }
-    $("puPhaseLabel").textContent = `EPSTEIN ${bG}G ${bPh} (${prettyToken(planStatus)})${flipTag}`;
+    $("puPhaseLabel").textContent = `Longburn ${bG} g · ${prettyToken(bPh)} (${prettyToken(planStatus)})${flipTag}`;
   } else {
-    $("puPhaseLabel").textContent = `PHASE: ${prettyToken(planPhase)} (${prettyToken(planStatus)})`;
+    $("puPhaseLabel").textContent = `Phase: ${prettyToken(planPhase)} (${prettyToken(planStatus)})`;
   }
   $("puPhaseProgress").value = phaseProgressPct(planPhase, planStatus, ap?.progress?.pct ?? null);
   renderBurnTimeline(ap, abs, planStatus, planPhase, bt);
@@ -3718,21 +3757,23 @@ function renderState() {
   const activeXfNow = xfersNow.filter((t) => (t.status || "ACTIVE") === "ACTIVE").length;
   PuBridgeAudio.observeState(latestState, activeXfNow, latestState?.bridge_view?.comms_deck?.active_hail?.id || "");
 
-  $("puPlanStatusPill").textContent = `${prettyToken(planStatus).toUpperCase()} · ${prettyToken(planPhase).toUpperCase()}`;
+  $("puPlanStatusPill").textContent = `${prettyToken(planStatus)} · ${prettyToken(planPhase)}`;
   $("puPlanStatusPill").className = `pill ${planStatus === "EXECUTING" ? "green" : (planStatus === "HOLDING" ? "amber" : "muted")}`;
 
+  const obsRo = isObserverReadOnly();
   const hasActive = Boolean(ap && !["IDLE", "COMPLETED", "ABORTED"].includes(planStatus));
   const isHolding = planStatus === "HOLDING" || planStatus === "PAUSED";
-  $("puHoldBtn").disabled = !hasActive || isHolding;
-  $("puResumeBtn").disabled = !hasActive || !isHolding;
-  $("puCutBtn").disabled = !hasActive;
-  $("puAbortBtn").disabled = !hasActive;
+  $("puHoldBtn").disabled = obsRo || !hasActive || isHolding;
+  $("puResumeBtn").disabled = obsRo || !hasActive || !isHolding;
+  $("puCutBtn").disabled = obsRo;
+  $("puAbortBtn").disabled = obsRo || !hasActive;
+  if ($("puBridgeCutBtn")) $("puBridgeCutBtn").disabled = obsRo;
   if ($("puSkipFlipBtn")) {
-    const canFlip = hasActive && !isHolding && (ap?.transfer_kind === "BRACHISTOCHRONE" || ap?.flip_epoch_ns != null) && !bt?.flip_passed;
+    const canFlip = !obsRo && hasActive && !isHolding && (ap?.transfer_kind === "BRACHISTOCHRONE" || ap?.flip_epoch_ns != null) && !bt?.flip_passed;
     $("puSkipFlipBtn").disabled = !canFlip;
   }
   if ($("puSkipApproachBtn")) {
-    $("puSkipApproachBtn").disabled = !hasActive || isHolding;
+    $("puSkipApproachBtn").disabled = obsRo || !hasActive || isHolding;
   }
 
   // Clear stale trajectory preview once plan finishes or aborts and user has no candidate selected
@@ -3742,14 +3783,28 @@ function renderState() {
   }
 
   const dockId = orb.docked_station_id || "";
-  $("puDockPill").textContent = dockId ? `DOCKED · ${stationLabel(dockId)}` : "IN ORBIT";
+  $("puDockPill").textContent = dockId ? `Docked at ${stationLabel(dockId)}` : "In orbit";
   $("puDockPill").className = `pill ${dockId ? "green" : "muted"}`;
-  $("puRefuelBtn").disabled = !dockId;
-  if ($("puRefuelFullBtn")) $("puRefuelFullBtn").disabled = !dockId;
-  $("puRcsBtn").disabled = !dockId;
-  $("puRepairBtn").disabled = !dockId;
+  const svcBlocked = obsRo || !dockId;
+  $("puRefuelBtn").disabled = svcBlocked;
+  if ($("puRefuelFullBtn")) $("puRefuelFullBtn").disabled = svcBlocked;
+  $("puRcsBtn").disabled = svcBlocked;
+  $("puRepairBtn").disabled = svcBlocked;
   if ($("puRefitDriveBtn")) {
-    $("puRefitDriveBtn").disabled = !dockId;
+    $("puRefitDriveBtn").disabled = svcBlocked;
+  }
+  const svcReason = $("puServiceDisabledReason");
+  if (svcReason) {
+    if (obsRo) {
+      svcReason.textContent = "View only. Only authorized crew can order port services.";
+      svcReason.hidden = false;
+    } else if (!dockId) {
+      svcReason.textContent = "Port services require docking at a station berth.";
+      svcReason.hidden = false;
+    } else {
+      svcReason.textContent = "";
+      svcReason.hidden = true;
+    }
   }
   const refitSel = $("puDriveRefitSelect");
   const curDriveId = String(orb.profile_id || latestState?.drive_profile || "");
@@ -3883,7 +3938,7 @@ function renderCommsDeck() {
   }
   const combatDeckBtn = $("puDeckCombatBtn");
   if (combatDeckBtn) {
-    combatDeckBtn.textContent = ah ? "COMBAT & OPS (HAIL)" : "COMBAT & OPS";
+    combatDeckBtn.textContent = ah ? "Ship & ops (Hail)" : "Ship & ops";
   }
   const ahSender = $("puActiveHailSender");
   const ahText = $("puActiveHailText");
@@ -4841,7 +4896,7 @@ function renderSectorCrises() {
   }
   const fleetDeckBtn = $("puDeckFleetBtn");
   if (fleetDeckBtn) {
-    fleetDeckBtn.textContent = active.length ? `CRISES & FLEET (${active.length})` : "CRISES & FLEET";
+    fleetDeckBtn.textContent = active.length ? `Company & fleet (${active.length})` : "Company & fleet";
   }
   const primary = active[0] || null;
   if (barEl) {
@@ -5044,12 +5099,41 @@ function renderSolArbitrage() {
   }
 }
 
+function updateApproveConsequenceBox() {
+  const box = $("puApproveConsequence");
+  const planBtn = $("puPlanBtn");
+  if (planBtn) {
+    planBtn.textContent = candidates.length > 0 ? "Recalculate route" : "Calculate route";
+  }
+  if (!box) return;
+  if (!selectedCandidate) {
+    box.hidden = true;
+    box.textContent = "";
+    return;
+  }
+  const dstName = stationLabel(selectedCandidate.dest_station_id || $("puDestSelect")?.value || "");
+  const prof = prettyToken(selectedCandidate.profile_name || "Balanced");
+  const estFuel = formatMassKg(Number(selectedCandidate.estimated_propellant_kg || 0), { decimals: 1 });
+  const actualFuelVal = Number(latestState?.engineering?.main_fuel_kg ?? latestState?.main_fuel_kg ?? NaN);
+  const tankNote = Number.isFinite(actualFuelVal) ? ` · Tank ${formatMassKg(actualFuelVal, { decimals: 0 })} [ACTUAL]` : "";
+  const apStatus = String(latestState?.active_plan?.status || "IDLE").toUpperCase();
+  const hasActivePlan = Boolean(latestState?.active_plan && !["IDLE", "COMPLETED", "ABORTED"].includes(apStatus));
+  const lines = [
+    `${dstName} · ${prof} · Estimated fuel use: ${estFuel} [EST.]${tankNote}`,
+    hasActivePlan ? "This replaces the active plan." : "",
+    "The ship can continue after you disconnect.",
+  ].filter(Boolean);
+  box.textContent = lines.join(" ");
+  box.hidden = false;
+}
+
 function renderCandidates() {
   const box = $("puCandList");
   const { paused: clkPaused, rateNum: clkRateNum, effRate: clkEffRate } = effectiveClockRate(latestState?.clock || latestUniverse?.clock);
   const sig = `${candidates.map((c) => c.plan_id).join(",")}|${selectedCandidate?.plan_id || ""}|${clkPaused ? "P" : clkRateNum}`;
   if (sig === lastCandSig && box.childElementCount > 0) {
-    $("puApproveBtn").disabled = !selectedCandidate;
+    $("puApproveBtn").disabled = isObserverReadOnly() || !selectedCandidate;
+    updateApproveConsequenceBox();
     return;
   }
   lastCandSig = sig;
@@ -5062,35 +5146,36 @@ function renderCandidates() {
     box.replaceChildren(
       mkEl("div", {
         className: "mono",
-        style: "font-size:12px;color:#8ca8c4;",
-        textContent: "Click COMPUTE TRANSFER PLANS to solve orbital or interplanetary Lambert routes.",
+        style: "font-size:14px;color:var(--muted);",
+        textContent: "Select a destination and select Calculate route to compute transfer options.",
       })
     );
     $("puApproveBtn").disabled = true;
+    updateApproveConsequenceBox();
     return;
   }
   box.replaceChildren(...candidates.map((c, idx) => {
     const tofTxt = (!clkPaused && clkEffRate > 1.01)
-      ? `${fmtTime(c.tof_s)} (~${fmtTime(Number(c.tof_s || 0) / clkEffRate)} @ ${clkRateNum}x)`
-      : fmtTime(c.tof_s);
+      ? `${formatDuration(c.tof_s)} (~${formatDuration(Number(c.tof_s || 0) / clkEffRate)} @ ${clkRateNum}x)`
+      : formatDuration(c.tof_s);
     const isBr = String(c.transfer_kind || "") === "BRACHISTOCHRONE";
-    const gTag = isBr ? ` [${Number(c.accel_g || 0.3).toFixed(1)}G FLIP]` : "";
+    const gTag = isBr ? ` · ${Number(c.accel_g || 0.3).toFixed(1)} g flip` : "";
     const dvVal = Number(c.total_dv_mps || 0);
-    const dvTxt = dvVal >= 2000 ? `${(dvVal / 1000).toFixed(1)} km/s` : `${dvVal.toFixed(1)} m/s`;
+    const dvTxt = dvVal >= 2000 ? formatSpeed(dvVal / 1000, "km/s", { decimals: 1 }) : formatSpeed(dvVal, "m/s", { decimals: 1 });
     const burnLine = isBr && c.burn_profile ? ` · ${c.burn_profile}` : "";
     return mkEl("div", { className: `pu-cand-card ${selectedCandidate?.plan_id === c.plan_id ? "selected" : ""}` },
       mkEl("div", {},
-        mkEl("div", { style: "font-weight:700;color:#eef4ff;", textContent: `${prettyToken(c.profile_name).toUpperCase()}${gTag} · ${prettyToken(c.transfer_kind || "TRANSFER")} (${prettyToken(c.arrival_mode || "DOCK")}) · TOF ${tofTxt}` }),
+        mkEl("div", { style: "font-weight:700;color:var(--ink);", textContent: `${prettyToken(c.profile_name)}${gTag} · ${prettyToken(c.arrival_mode || "Dock")} · Travel ${tofTxt} [EST.]` }),
         mkEl("div", {
           className: "mono",
-          style: "font-size:12px;color:#9ab6d1;",
-          textContent: `Δv ${dvTxt} · Fuel ${Number(c.estimated_propellant_kg || 0).toFixed(1)} kg${burnLine} · LT ${Number(c.light_delay_s || 0).toFixed(1)}s`,
+          style: "font-size:13px;color:var(--muted);",
+          textContent: `Fuel ${formatMassKg(Number(c.estimated_propellant_kg || 0), { decimals: 1 })} [EST.] · Reach ${dvTxt}${burnLine} · Light delay ${Number(c.light_delay_s || 0).toFixed(1)}\u00a0s`,
         })
       ),
       mkEl("button", {
         className: "btn teal",
         type: "button",
-        textContent: selectedCandidate?.plan_id === c.plan_id ? "SELECTED" : "SELECT",
+        textContent: selectedCandidate?.plan_id === c.plan_id ? "Selected" : "Select",
         onClick: async () => {
           selectedCandidate = candidates[idx];
           selectedCandidate.trajectory_samples = await fetchAllTrajectoryPages(selectedCandidate.plan_id);
@@ -5106,12 +5191,13 @@ function renderCandidates() {
     let flipNote = "";
     if (sel?.transfer_kind === "BRACHISTOCHRONE" && sel?.flip_epoch_ns != null) {
       const flDt = Math.max(0, (Number(sel.flip_epoch_ns) - Number(sel.depart_epoch_ns || 0)) / 1e9);
-      flipNote = ` · ${Number(sel.accel_g || 0.3).toFixed(2)}G · Flip T+${fmtTime(flDt)}`;
+      flipNote = ` · ${Number(sel.accel_g || 0.3).toFixed(2)} g · Flip in ${formatDuration(flDt)} [EST.]`;
     }
     metaEl.hidden = false;
     metaEl.textContent = `Frame: ${frameLabel(sel?.trajectory_frame || "", document.documentElement.dataset.puUiMode === "advanced")} · Drive: ${prettyToken(sel?.drive_profile_id || "?")}${flipNote}${alts.length ? ` · Alternates: ${alts.join(", ")}` : ""}`;
   }
-  $("puApproveBtn").disabled = !selectedCandidate;
+  $("puApproveBtn").disabled = isObserverReadOnly() || !selectedCandidate;
+  updateApproveConsequenceBox();
 }
 
 function renderBridgeControls() {
@@ -5253,7 +5339,7 @@ function renderBridgeControls() {
     const jCap = Number(cbt.juice_doses_cap ?? 3);
     const jAct = Boolean(cbt.juice_active);
     const tgtSub = cbt.target_subsystem ? String(cbt.target_subsystem).toUpperCase() : "AUTO";
-    engDcEl.textContent = `ATMO ${atmoTxt} · RAD ${radDep ? "EXT" : "RETRACTED (STEALTH)"} · IR ${Number(cbt.ir_signature_kw ?? 0).toFixed(1)} kW · JUICE ${jDoses}/${jCap}${jAct ? ` (${Number(cbt.juice_timer_s ?? 0).toFixed(0)}s)` : ""} · EW ${jamOn ? "JAM ON" : "OFF"} · SUB ${tgtSub}`;
+    engDcEl.textContent = `Atmo ${atmoTxt} · Radiators ${radDep ? "Extended" : "Retracted (stealth)"} · IR ${Number(cbt.ir_signature_kw ?? 0).toFixed(1)}\u00a0kW · Acceleration aid ${jDoses}/${jCap}${jAct ? ` (${Number(cbt.juice_timer_s ?? 0).toFixed(0)}\u00a0s)` : ""} · EW ${jamOn ? "Jamming" : "Off"} · Target ${tgtSub}`;
     const seatOwners = (latestState && latestState.seat_owners) ? latestState.seat_owners : {};
     const myAcct = String(latestUniverse?.principal?.account_id || "");
     const ownsSeat = (s) => {
@@ -5282,7 +5368,7 @@ function renderBridgeControls() {
     }
     const jBtn = $("puJuiceBtn");
     if (jBtn) {
-      jBtn.textContent = jAct ? `G-JUICE ACTIVE (${jDoses})` : `INJECT G-JUICE (${jDoses})`;
+      jBtn.textContent = jAct ? `Acceleration aid active (${jDoses})` : `Use acceleration aid (${jDoses})`;
       jBtn.className = `btn ${jAct ? "green" : "amber"}`;
       jBtn.disabled = jDoses <= 0;
     }
@@ -5807,15 +5893,67 @@ let wsRetryAttempt = 0;
 let wsRecovering = false;
 let wsIntentionalClose = false;
 
+let lastFreshSnapshotMs = 0;
+
+function updateStreamFreshnessPill(state = null) {
+  const sp = $("puStreamPill");
+  if (!sp) return;
+  if (state === "auth_required") {
+    sp.textContent = "Auth required";
+    sp.className = "pill danger mono";
+    sp.dataset.streamState = "auth_required";
+    return;
+  }
+  if (state === "reconnecting") {
+    sp.textContent = "Reconnecting";
+    sp.className = "pill amber mono";
+    sp.dataset.streamState = "reconnecting";
+    return;
+  }
+  if (state === "backoff") {
+    sp.textContent = "Backoff";
+    sp.className = "pill amber mono";
+    sp.dataset.streamState = "backoff";
+    return;
+  }
+  if (state === "offline" || !wsLive) {
+    sp.textContent = token ? "Connection lost" : "Signed out";
+    sp.className = "pill muted mono";
+    sp.dataset.streamState = "offline";
+    return;
+  }
+  const ageS = lastFreshSnapshotMs > 0 ? Math.floor((Date.now() - lastFreshSnapshotMs) / 1000) : 0;
+  if (ageS > 6) {
+    const stale = formatAuthority("stale", ageS);
+    sp.textContent = stale.text;
+    sp.className = "pill amber mono";
+    sp.dataset.streamState = "stale";
+    return;
+  }
+  sp.textContent = "Live";
+  sp.className = "pill green mono";
+  sp.dataset.streamState = "live";
+}
+
+setInterval(() => {
+  if (wsLive && lastFreshSnapshotMs > 0) {
+    updateStreamFreshnessPill();
+  }
+}, 1000);
+
 function scheduleWsReconnect(shipId, { closeCode = 0 } = {}) {
   if (wsReconnectTimer || wsIntentionalClose || !token || !shipId || authRejected) return;
   if (closeCode === 4401 || closeCode === 4403) {
     wsRecovering = false;
-    setStatusMsg("Stream authentication rejected — check your token or sign in again.", true);
-    const spAuth = $("puStreamPill");
-    if (spAuth) {
-      spAuth.textContent = "AUTH REQUIRED";
-      spAuth.className = "pill danger mono";
+    setStatusMsg("Stream authentication rejected. Check Connection settings.", true);
+    if (typeof updateStreamFreshnessPill === "function") {
+      updateStreamFreshnessPill("auth_required");
+    } else {
+      const spAuth = $("puStreamPill");
+      if (spAuth) {
+        spAuth.textContent = "Auth required";
+        spAuth.className = "pill danger mono";
+      }
     }
     syncAuthModalStatus();
     return;
@@ -5827,10 +5965,14 @@ function scheduleWsReconnect(shipId, { closeCode = 0 } = {}) {
   const delayMs = Math.round(baseMs * jitterFactor);
   wsRetryAttempt += 1;
   wsRecovering = true;
-  const sp = $("puStreamPill");
-  if (sp) {
-    sp.textContent = rateLimited ? "BACKOFF…" : "RECONNECTING…";
-    sp.className = "pill amber mono";
+  if (typeof updateStreamFreshnessPill === "function") {
+    updateStreamFreshnessPill(rateLimited ? "backoff" : "reconnecting");
+  } else {
+    const sp = $("puStreamPill");
+    if (sp) {
+      sp.textContent = rateLimited ? "Backoff" : "Reconnecting";
+      sp.className = "pill amber mono";
+    }
   }
   syncAuthModalStatus();
   wsReconnectTimer = setTimeout(() => {
@@ -5864,8 +6006,7 @@ function closeWs({ resetRetry = true } = {}) {
     wsConn = null;
   }
   wsLive = false;
-  $("puStreamPill").textContent = "REST";
-  $("puStreamPill").className = "pill muted mono";
+  updateStreamFreshnessPill("offline");
   syncAuthModalStatus();
 }
 
@@ -5895,10 +6036,10 @@ function connectWs(shipId) {
         if (msg.type === "auth_ok") {
           const recovered = wsRecovering;
           wsLive = true;
+          lastFreshSnapshotMs = Date.now();
           wsRetryAttempt = 0;
           wsRecovering = false;
-          $("puStreamPill").textContent = "WS v4 LIVE";
-          $("puStreamPill").className = "pill green mono";
+          updateStreamFreshnessPill();
           syncAuthModalStatus();
           ws.send(JSON.stringify({ type: "subscribe", ship_id: shipId }));
           wsPollTimer = setInterval(() => {
@@ -5908,12 +6049,16 @@ function connectWs(shipId) {
             refreshAll({ forceState: true });
           }
         } else if (msg.type === "keyframe" && msg.state) {
+          lastFreshSnapshotMs = Date.now();
+          updateStreamFreshnessPill();
           const msgRev = Number(msg.revision ?? msg.state.entity_revision ?? msg.state.revision ?? -1);
           if (msgRev >= 0 && msgRev < latestRev) return;
           if (msgRev >= 0) latestRev = msgRev;
           latestState = msg.state;
           renderState();
         } else if (msg.type === "delta" && msg.changes && latestState) {
+          lastFreshSnapshotMs = Date.now();
+          updateStreamFreshnessPill();
           const msgRev = Number(msg.revision ?? -1);
           if (msgRev >= 0 && msgRev < latestRev) return;
           if (msgRev >= 0) latestRev = msgRev;
@@ -5926,8 +6071,10 @@ function connectWs(shipId) {
           latestState = next;
           renderState();
         } else if (msg.type === "pong") {
-          // Heartbeat ack keeps WS v4 live without spamming redraws
+          lastFreshSnapshotMs = Date.now();
+          updateStreamFreshnessPill();
         } else if (msg.type === "command_ack") {
+          lastFreshSnapshotMs = Date.now();
           const cid = String(msg.command_id || "");
           if (cid && pendingWsCmds.has(cid)) {
             const cb = pendingWsCmds.get(cid);
@@ -5951,8 +6098,7 @@ function connectWs(shipId) {
       if (!wsIntentionalClose && token && activeShipId && !authRejected) {
         scheduleWsReconnect(activeShipId, { closeCode: Number(ev?.code || 0) });
       } else {
-        $("puStreamPill").textContent = "REST";
-        $("puStreamPill").className = "pill muted mono";
+        updateStreamFreshnessPill("offline");
         syncAuthModalStatus();
       }
     });
@@ -6053,11 +6199,11 @@ async function _runRefreshAll(forceState, seq, signal, includeSecondary = false)
   }
   if (ready.aborted || uni?.aborted || prefetchedState?.aborted || prefetchedShips?.aborted || seq !== sessionSeq) return;
   if (ready.status === 0) {
-    $("puReadyPill").textContent = "SERVER OFFLINE";
+    $("puReadyPill").textContent = "Offline";
     $("puReadyPill").className = "pill danger";
     showAuthBanner(
-      "PERSISTENT SERVER UNREACHABLE",
-      "Cannot reach the Persistent Universe server. Start it with make universe or from Godot MainMenu → PERSISTENT UNIVERSE.",
+      "Server unreachable",
+      "Cannot reach the Sol server. Check Connection settings or start the server.",
       { isError: true, visible: true }
     );
     return;
@@ -6066,17 +6212,17 @@ async function _runRefreshAll(forceState, seq, signal, includeSecondary = false)
   const lc = String(ready.data.lifecycle || "");
   latestLifecycle = lc;
   if (ready.data.ready) {
-    $("puReadyPill").textContent = `READY · ${lc}`;
+    $("puReadyPill").textContent = lc === "RUNNING" ? "Running" : prettyToken(lc || "Ready");
     $("puReadyPill").className = "pill green";
   } else if (lc === "PAUSED") {
-    $("puReadyPill").textContent = "PAUSED · 0x";
+    $("puReadyPill").textContent = "Paused · 0x";
     $("puReadyPill").className = "pill amber";
   } else {
-    $("puReadyPill").textContent = `RECOVERY · ${lc || ready.status}`;
+    $("puReadyPill").textContent = `Recovery · ${prettyToken(lc || String(ready.status))}`;
     $("puReadyPill").className = "pill danger";
     showAuthBanner(
-      `SERVER ${lc || "UNAVAILABLE"} (HTTP 503)`,
-      "Outage recovery is required before flight resumes. Use PREVIEW FREEZE or PREVIEW ADVANCE (60s), then click COMMIT RECOVERY.",
+      `Server recovery required`,
+      "Outage recovery is required before flight resumes. Preview Freeze or Advance, then commit recovery.",
       { isError: true, visible: true }
     );
   }
@@ -6131,8 +6277,10 @@ async function _runRefreshAll(forceState, seq, signal, includeSecondary = false)
     latestUniverse = uni.data;
     updateClockUi(uni.data.clock);
     const p = uni.data.principal || {};
-    $("puPrincipalPill").textContent = `${String(p.display_name || p.account_id || "USER").toUpperCase()} (${p.role || "MEMBER"})`;
-    $("puPrincipalPill").className = "pill green mono";
+    const dispName = String(p.display_name || p.account_id || "Pilot").trim();
+    const roleLbl = p.role === "ADMIN" ? "Admin" : (isObserverReadOnly() ? "Observer · View only" : "Crew");
+    $("puPrincipalPill").textContent = `${dispName} · ${roleLbl}`;
+    $("puPrincipalPill").className = `pill ${isObserverReadOnly() ? "amber" : "green"} mono`;
     $("puPrincipalPill").hidden = false;
     refreshAdminCapPill();
     await ensureCatalogueLoaded(uni.data.catalogue_hash, signal);
@@ -7433,16 +7581,20 @@ $("puPlanBtn").addEventListener("click", async () => {
     if (selectedCandidate) {
       selectedCandidate.trajectory_samples = await fetchAllTrajectoryPages(selectedCandidate.plan_id);
     }
-    setStatusMsg(`Computed ${candidates.length} ${arrMode} transfer profiles to ${dest} — pick one & click APPROVE.`);
+    setStatusMsg(`Calculated ${candidates.length} route options to ${stationLabel(dest)}. Select a route, then select Approve flight plan.`);
     renderCandidates();
     drawCeresMap();
+  } else if (res.status === 0) {
+    setStatusMsg("Route calculation status unknown. Check connection and try again.", true);
   } else {
-    setStatusMsg(`PLANNER ERROR: ${res.data.reason || res.data.error || res.status}`, true);
+    setStatusMsg(`Route calculation unavailable · ${prettyToken(res.data.reason || res.data.error || String(res.status))}`, true);
   }
 });
 
 $("puApproveBtn").addEventListener("click", () => runGuardedBtn($("puApproveBtn"), async () => {
   if (!selectedCandidate) return;
+  setStatusMsg("Approval pending…");
+  const chosenProfile = prettyToken(selectedCandidate.profile_name || "Balanced");
   const res = await api(`/api/v2/plans/${selectedCandidate.plan_id}/approve`, {
     method: "POST",
     body: {
@@ -7452,45 +7604,68 @@ $("puApproveBtn").addEventListener("click", () => runGuardedBtn($("puApproveBtn"
     },
   });
   if (res.status === 200) {
-    setStatusMsg(`APPROVED ${selectedCandidate.profile_name} — ship departing & executing offline!`);
+    setStatusMsg(`Flight plan approved (${chosenProfile}).`);
     activeTrajPlanId = selectedCandidate.plan_id;
     activeTrajSamples = selectedCandidate.trajectory_samples || [];
     candidates = [];
     selectedCandidate = null;
     renderCandidates();
+  } else if (res.status === 0) {
+    setStatusMsg("Approval status unknown. Check flight plan.", true);
   } else {
-    setStatusMsg(`APPROVE FAILED: ${res.data.reason || res.data.error || res.status}`, true);
+    setStatusMsg(`Flight plan approval unavailable · ${prettyToken(res.data.reason || res.data.error || String(res.status))}`, true);
   }
   await refreshAll({ forceState: true });
 }));
 
+// Immediate bridge Cut thrust on #puCutBtn (replaces misleading 'HARD CUT / TAKE HELM' plan-pause alias)
+$("puCutBtn").addEventListener("click", async () => {
+  if (!activeShipId) return;
+  const res = await sendShipCommand({ type: "cut" });
+  const ok = res.status === 200 && res.data?.status === "accepted";
+  if (ok) {
+    setStatusMsg("Thrust cut. Drive cut locked. Return controls to neutral. Re-arm Helm.");
+  } else if (res.status === 0) {
+    setStatusMsg("Cut thrust status unknown. Check ship thrust telemetry.", true);
+  } else {
+    setStatusMsg(`Cut thrust unavailable · ${prettyToken(res.data?.reason || res.data?.error || String(res.status))}`, true);
+  }
+  await refreshAll({ forceState: true });
+});
+
 for (const [id, action, needConfirm] of [
   ["puHoldBtn", "hold", false],
   ["puResumeBtn", "resume", false],
-  ["puCutBtn", "cut", true],
   ["puAbortBtn", "abort", true],
 ]) {
   $(id).addEventListener("click", async () => {
     const pid = latestState?.active_plan?.plan_id || selectedCandidate?.plan_id;
     if (!pid) {
-      setStatusMsg(`No active plan to ${action.toUpperCase()}.`, true);
+      setStatusMsg("No active flight plan.", true);
       return;
     }
     if (needConfirm) {
       const ok = await confirmDestructiveAction(
-        action === "cut" ? "Confirm Hard Cut / Take Helm" : "Confirm Plan Abort",
-        action === "cut"
-          ? "HARD CUT immediately kills the main drive and halts the autonomous transfer plan. You will need to re-plan or fly manually."
-          : "ABORT terminates the active orbital transfer plan permanently. Your ship will remain coasting on its current orbit."
+        "Abort flight plan?",
+        "The ship will coast on its current orbit.",
+        { safeLabel: "Keep flight plan", confirmLabel: "Abort flight plan" },
       );
       if (!ok) return;
     }
     const res = await api(`/api/v2/plans/${pid}/actions`, { method: "POST", body: { action } });
-    if (res.status === 200 && (action === "abort" || action === "cut")) {
+    if (res.status === 200 && action === "abort") {
       activeTrajPlanId = "";
       activeTrajSamples = [];
+      setStatusMsg("Flight plan aborted.");
+    } else if (res.status === 200 && action === "hold") {
+      setStatusMsg("Flight plan paused.");
+    } else if (res.status === 200 && action === "resume") {
+      setStatusMsg("Flight plan resumed.");
+    } else if (res.status === 0) {
+      setStatusMsg("Flight plan status unknown. Check flight plan.", true);
+    } else {
+      setStatusMsg(`Flight plan action unavailable · ${prettyToken(res.data.reason || res.data.error || String(res.status))}`, true);
     }
-    setStatusMsg(`PLAN ${action.toUpperCase()}: ${res.data.status || res.data.reason || res.status}`, res.status !== 200);
     await refreshAll({ forceState: true });
   });
 }
@@ -8252,11 +8427,15 @@ function renderPassengerWatch(px) {
       !isQ ? "WATCH QUIET MODE ON" : "WATCH QUIET MODE OFF",
     );
   }
+  const watchReason = $("puWatchRoleReason");
+  if (watchReason) {
+    watchReason.hidden = !(brief && brief.meal_pending && !px.can_manage_watch);
+  }
   for (const [id, show, action, label] of [
-    ["puWatchOpen", candidate, "watch_open", "WATCH BRIEF OPEN"],
-    ["puWatchServe", brief?.meal_pending, "watch_serve_meal", "MEAL SERVED"],
-    ["puWatchKeep", brief?.meal_pending, "watch_keep_stores", "STORES KEPT IN RESERVE"],
-    ["puWatchDismiss", brief, "watch_dismiss", "WATCH BRIEF DISMISSED"],
+    ["puWatchOpen", candidate, "watch_open", "Watch brief opened"],
+    ["puWatchServe", brief?.meal_pending, "watch_serve_meal", "Meal served"],
+    ["puWatchKeep", brief?.meal_pending, "watch_keep_stores", "Stores kept in reserve"],
+    ["puWatchDismiss", brief, "watch_dismiss", "Watch brief dismissed"],
   ]) {
     const button = $(id);
     button.hidden = !show || !px.can_manage_watch;
@@ -8608,10 +8787,12 @@ async function requestStationService(service, amount) {
       const sr = Array.isArray(res.data?.subsystems_repaired) ? res.data.subsystems_repaired.length : 0;
       setStatusMsg(`HULL ${(Number(res.data?.hull_integrity ?? 1) * 100).toFixed(0)}% REPAIRED${sr ? ` · ${sr} SUBSYSTEMS RESTORED` : ""}`);
     } else {
-      setStatusMsg(`SERVICE ${service.toUpperCase()} COMPLETED`);
+      setStatusMsg(`Service completed: ${prettyToken(service)}.`);
     }
+  } else if (res.status === 0) {
+    setStatusMsg("Result unknown. Check receipts.", true);
   } else {
-    setStatusMsg(`SERVICE DENIED: ${res.data.reason || res.data.error || res.status}`, true);
+    setStatusMsg(`Service unavailable · ${prettyToken(res.data.reason || res.data.error || String(res.status))}`, true);
   }
   await refreshAll({ forceState: true });
 }
@@ -8635,10 +8816,13 @@ async function submitTradeAction(action, extra = {}) {
     method: "POST",
     body: { action, command_id: cmdId, ...extra },
   });
-  setStatusMsg(
-    res.status === 200 ? `TRADE ${action.toUpperCase()} ACCEPTED` : `TRADE DENIED: ${res.data.reason || res.data.error || res.status}`,
-    res.status !== 200
-  );
+  if (res.status === 200) {
+    setStatusMsg(`Trade action accepted: ${prettyToken(action)}.`);
+  } else if (res.status === 0) {
+    setStatusMsg("Result unknown. Check receipts.", true);
+  } else {
+    setStatusMsg(`Trade unavailable · ${prettyToken(res.data.reason || res.data.error || String(res.status))}`, true);
+  }
   await refreshAll({ forceState: true });
 }
 
@@ -9818,10 +10002,9 @@ function renderShipSelect() {
         const opt = document.createElement("option");
         opt.value = r.ship_id;
         const disp = r.display_name || prettyToken(r.ship_id);
-        const hull = r.hull_id ? ` · ${prettyToken(r.hull_id)}` : "";
-        const fid = r.fidelity ? ` (${prettyToken(r.fidelity)})` : "";
-        const ro = r.controllable === false ? " [RO]" : "";
-        opt.textContent = `${disp}${hull}${fid}${ro}`;
+        const fid = r.fidelity ? ` · ${prettyToken(r.fidelity)}` : "";
+        const ro = r.controllable === false ? " · View only" : "";
+        opt.textContent = `${disp}${fid}${ro}`;
         return opt;
       })
     );

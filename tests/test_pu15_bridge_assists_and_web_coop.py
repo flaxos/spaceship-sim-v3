@@ -421,7 +421,7 @@ class TestPu15BridgeAssistsAndWebCoop(unittest.TestCase):
                             await browser.call("Emulation.setDeviceMetricsOverride", width=1440, height=960, deviceScaleFactor=1, mobile=False)
                             await browser.navigate(f"{base_url}/universe#token={cap_tok}&ship=hesper_01")
                             await browser.wait(
-                                "(document.querySelector('#puStreamPill')?.textContent || '').includes('WS v4 LIVE') "
+                                "(document.querySelector('#puStreamPill')?.dataset?.streamState === 'live') "
                                 "&& Boolean(document.querySelector('#puAssistDockBtn'))",
                                 "Chrome /universe connected WS v4 LIVE with Bridge Helm & Proximity buttons",
                                 timeout=15.0,

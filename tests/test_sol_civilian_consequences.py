@@ -159,7 +159,7 @@ class CivilianConsequencesTests(unittest.TestCase):
                 await browser.call("Emulation.setDeviceMetricsOverride", width=1440, height=960,
                                    deviceScaleFactor=1, mobile=False)
                 await browser.navigate(f"{base}/universe#token={self.token}&ship={SHIP}")
-                await browser.text("#puStreamPill", "WS v4 LIVE")
+                await browser.text("#puStreamPill", "Live")
                 await browser.evaluate("document.getElementById('puUiAdvancedBtn').click()")
 
             yield api, command, native if client == "native" else None, browser, session
@@ -189,9 +189,9 @@ class CivilianConsequencesTests(unittest.TestCase):
                 select.value = {json.dumps(destination)};
                 select.dispatchEvent(new Event('change'));
             }})()""")
-            await browser.button("COMPUTE TRANSFER PLANS", "#puPlanBtn")
-            await browser.button("APPROVE AUTONOMOUS PLAN", "#puApproveBtn")
-            await browser.text("#puAdminMsg", "APPROVED BALANCED")
+            await browser.button("Calculate route", "#puPlanBtn")
+            await browser.button("Approve flight plan", "#puApproveBtn")
+            await browser.text("#puAdminMsg", "Flight plan approved")
         elif os.environ.get("SOL_A2_CLIENT") == "native":
             await native("transfer", destination)
         else:
@@ -470,7 +470,7 @@ class CivilianConsequencesTests(unittest.TestCase):
                         await visit(LOW)
                         self.assertIsNone(node.docked_station_id)
                         if client == "chrome":
-                            await browser.text("#puStreamPill", "WS v4 LIVE")
+                            await browser.text("#puStreamPill", "Live")
                             await browser.button("DOCK LATCH [L]", "#puDockLatchBtn")
                             await browser.text("#puAdminMsg", "outside_capture_radius")
                             await browser.button("DOCK ALIGN [I]", "#puAssistDockBtn")

@@ -102,8 +102,8 @@ class TestH03RemoteSessionAndBackups(unittest.TestCase):
                             ))
                             await browser.navigate(f"{gw.url}/universe#token={tok}&ship=hesper_01")
                             await browser.wait(
-                                "(document.getElementById('puStreamPill')?.textContent || '') === 'WS v4 LIVE'",
-                                "Web /universe authenticates and connects WS v4 LIVE",
+                                "(document.getElementById('puStreamPill')?.textContent || '') === 'Live'",
+                                "Web /universe authenticates and connects Live",
                                 timeout=12.0,
                             )
 
@@ -155,8 +155,8 @@ class TestH03RemoteSessionAndBackups(unittest.TestCase):
                             await browser.navigate("about:blank")
                             await browser.navigate(f"{gw.url}/universe#token={tok}&ship=hesper_01")
                             await browser.wait(
-                                "(document.getElementById('puStreamPill')?.textContent || '') === 'WS v4 LIVE' && (window.__ssv3TestWs || []).some(w => w.readyState === 1)",
-                                "Re-authenticated WS v4 LIVE tracked cleanly",
+                                "(document.getElementById('puStreamPill')?.textContent || '') === 'Live' && (window.__ssv3TestWs || []).some(w => w.readyState === 1)",
+                                "Re-authenticated Live tracked cleanly",
                                 timeout=12.0,
                             )
                             drop_res = await _eval_async("""(async () => {
@@ -166,15 +166,15 @@ class TestH03RemoteSessionAndBackups(unittest.TestCase):
                                 await new Promise(r => setTimeout(r, 200));
                                 const mid = document.getElementById('puStreamPill')?.textContent || '';
                                 for (let i = 0; i < 35; i++) {
-                                    if ((document.getElementById('puStreamPill')?.textContent || '') === 'WS v4 LIVE') break;
+                                    if ((document.getElementById('puStreamPill')?.textContent || '') === 'Live') break;
                                     await new Promise(r => setTimeout(r, 150));
                                 }
                                 const after = document.getElementById('puStreamPill')?.textContent || '';
                                 return { before, mid, after, totalWs: window.__ssv3TestWs.length };
                             })()""")
-                            self.assertEqual(drop_res.get("before"), "WS v4 LIVE", drop_res)
-                            self.assertEqual(drop_res.get("mid"), "RECONNECTING…", drop_res)
-                            self.assertEqual(drop_res.get("after"), "WS v4 LIVE", drop_res)
+                            self.assertEqual(drop_res.get("before"), "Live", drop_res)
+                            self.assertEqual(drop_res.get("mid"), "Reconnecting", drop_res)
+                            self.assertEqual(drop_res.get("after"), "Live", drop_res)
                             self.assertGreaterEqual(drop_res.get("totalWs", 0), 2, drop_res)
 
                     asyncio.run(_run_cdp())

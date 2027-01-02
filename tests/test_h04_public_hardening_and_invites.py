@@ -529,7 +529,7 @@ class TestH04PublicHardeningAndInvites(unittest.TestCase):
                                 document.getElementById('puInviteNameInput').value = 'Ceres Guest';
                                 document.getElementById('puRedeemInviteBtn').click();
                                 for (let i = 0; i < 60; i++) {{
-                                    if ((document.getElementById('puStreamPill')?.textContent || '') === 'WS v4 LIVE' && !Boolean(document.getElementById('puAuthModal')?.open)) break;
+                                    if ((document.getElementById('puStreamPill')?.textContent || '') === 'Live' && !Boolean(document.getElementById('puAuthModal')?.open)) break;
                                     await new Promise(r => setTimeout(r, 150));
                                 }}
                                 return {{
@@ -542,7 +542,7 @@ class TestH04PublicHardeningAndInvites(unittest.TestCase):
                             }})()""")
                             self.assertTrue(step["open"], step)
                             self.assertFalse(step["modalAfter"], step)
-                            self.assertEqual(step["stream"], "WS v4 LIVE", step)
+                            self.assertEqual(step["stream"], "Live", step)
                             self.assertTrue(step["hasToken"], step)
                             self.assertIn("CERES GUEST", step["principal"].upper(), step)
 

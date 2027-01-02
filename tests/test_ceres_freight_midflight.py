@@ -122,7 +122,7 @@ class TestCeresFreightMidflight(unittest.IsolatedAsyncioTestCase):
                 async with chrome(CHROME, folder, "read_native_freight") as browser:
                     await browser.navigate(f"{url}/universe#token={captain}&ship={SHIP}")
                     await browser.text("#puShipPill", "HESPER")
-                    await browser.text("#puMissionPrimaryBtn", "PLOT COURSE TO DROPOFF")
+                    await browser.text("#puMissionPrimaryBtn", "Plot route to dropoff")
                     await browser.evaluate("document.querySelector('#puMissionPrimaryBtn').click()")
                     await browser.wait(
                         "document.querySelector('#puDestSelect').value === 'ceres_high_depot' "
@@ -283,7 +283,7 @@ class TestCeresFreightMidflight(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(arrived["cargo_summary"]["cargo_mass_kg"], 450)
                 await browser.text("#puPayoffKind", "ARRIVAL")
                 await browser.text("#puPayoffTitle", "Ceres High Depot")
-                await browser.text("#puMissionPrimaryBtn", "DELIVER CARGO")
+                await browser.text("#puMissionPrimaryBtn", "Deliver cargo")
                 await click(browser, "#puMissionPrimaryBtn")
                 # Cargo transfer is physical and runs at the current shared rate.
                 paid = await wait_for(
@@ -315,7 +315,7 @@ class TestCeresFreightMidflight(unittest.IsolatedAsyncioTestCase):
                 await browser.text("#puMissionTitle", "250 kg")
                 await tap_mission_button(browser, "#puMissionPrimaryBtn", "LOAD 250 KG CARGO")
                 await wait_for(state, lambda s: s["cargo_summary"]["cargo_mass_kg"] == 250, seconds=35)
-                await tap_mission_button(browser, "#puMissionPrimaryBtn", "PLOT COURSE TO DROPOFF")
+                await tap_mission_button(browser, "#puMissionPrimaryBtn", "Plot route to dropoff")
                 await click(browser, "#puPlanBtn")
                 await click(browser, "#puApproveBtn")
                 await set_rate(64)
@@ -324,14 +324,14 @@ class TestCeresFreightMidflight(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(returned["orbital_state"]["fidelity"], "DOCKED")
                 self.assertEqual(returned["cargo_summary"]["cargo_mass_kg"], 250)
                 await browser.text("#puPayoffTitle", "Ceres Low Depot")
-                await tap_mission_button(browser, "#puMissionPrimaryBtn", "DELIVER CARGO (+1400 Cr)")
+                await tap_mission_button(browser, "#puMissionPrimaryBtn", "Deliver cargo (1,400\u00a0Cr)")
                 settled = await wait_for(
                     state, lambda s: s["cargo_summary"]["cargo_mass_kg"] == 0, seconds=35,
                 )
                 self.assertEqual(settled["cargo_summary"]["wallet_balance_minor"], start_balance + 360_000)
                 await browser.text("#puPayoffKind", "PAYDAY")
                 await browser.text("#puPayoffMetrics", "1400.00 Cr")
-                await browser.text("#puMissionBadge", "NO ACTIVE MISSION")
+                await browser.text("#puMissionBadge", "No active mission")
                 await browser.wait(
                     f"document.querySelector('#puMissionReturnBtn').dataset.contractId !== '{RETURN_LOAD}'",
                     "the settled rations contract is no longer offered",

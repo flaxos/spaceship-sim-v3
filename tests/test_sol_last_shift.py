@@ -40,7 +40,7 @@ class LastShiftTests(unittest.TestCase):
     async def _fly_yard(self, destination, api, native, browser):
         if browser:
             await browser.evaluate("document.getElementById('puDeckAllBtn').click()")
-            await browser.button("FULL ROUTE PLANNER", "#puModePlannerBtn")
+            await browser.button("Sol navigation", "#puModePlannerBtn")
         try:
             await checks.CivilianConsequencesTests._fly_yard(self, destination, api, native, browser)
         except AssertionError as exc:
@@ -92,7 +92,7 @@ class LastShiftTests(unittest.TestCase):
             else:
                 await api(SHIP_PATH + "/trade", action=action, contract_id=contract_id)
             return
-        await browser.button("FULL MARKET & FREIGHT", "#puModeMarketBtn")
+        await browser.button("Trade & cargo", "#puModeMarketBtn")
         await browser.evaluate("document.getElementById('puDeckIndustryBtn').click()")
         await browser.wait(
             f"Array.from(document.getElementById('puContractSelect').options).some(o => o.value === {json.dumps(contract_id)})",
@@ -129,7 +129,7 @@ class LastShiftTests(unittest.TestCase):
         initial_range = math.dist(node.position_m, wreck.manifest["position_m"])
         self.assertGreater(initial_range, 17_000)
         if browser:
-            await browser.button("SPLIT BRIDGE", "#puModeSplitBtn")
+            await browser.button("Split bridge", "#puModeSplitBtn")
             await browser.button("CLAIM HELM SEAT", "#puClaimHelmBtn")
             await browser.button("CLAIM OPS", "#puClaimOpsBtn")
             await browser.button("UNDOCK", "#puUndockBtn")

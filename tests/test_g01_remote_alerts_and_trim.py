@@ -209,7 +209,7 @@ class TestG01RemoteAlertsAndTrim(unittest.TestCase):
                             await browser.call("Emulation.setDeviceMetricsOverride", width=1440, height=960, deviceScaleFactor=1, mobile=False)
                             await browser.navigate(f"{gw.url}/universe#token={tok}&ship=hesper_01")
                             await browser.wait(
-                                "document.getElementById('puWebAlertsToggleBtn') && document.getElementById('puTrimDetails') && document.body.textContent.includes('WS v4 LIVE')",
+                                "document.getElementById('puWebAlertsToggleBtn') && document.getElementById('puTrimDetails') && document.getElementById('puStreamPill')?.dataset?.streamState === 'live'",
                                 "G-01 alerts toggle & trim panel loaded over WS v4",
                                 timeout=12.0,
                             )

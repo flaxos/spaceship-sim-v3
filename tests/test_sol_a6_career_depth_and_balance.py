@@ -428,7 +428,7 @@ class A6CareerDepthAndBalanceTests(unittest.IsolatedAsyncioTestCase):
             if chrome_bin:
                 async with chrome(chrome_bin, td, "a6-profile") as browser:
                     await browser.navigate(f"{base}/universe#token={cap_tok}&admin_token={adm_tok}&ship=hesper_01")
-                    await browser.text("#puStreamPill", "WS v4 LIVE")
+                    await browser.text("#puStreamPill", "Live")
                     await browser.wait("document.getElementById('puCareerProfileSelect')?.value === 'DEMANDING'", "career profile synced")
                     await browser.wait("document.getElementById('puFreightCoaching')?.value === 'demanding'", "coaching default synced")
                     self.assertFalse(browser.errors, browser.errors)
