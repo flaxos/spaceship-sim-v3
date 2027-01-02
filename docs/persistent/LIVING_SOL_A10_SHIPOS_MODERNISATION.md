@@ -1,0 +1,75 @@
+# Living Sol A10 — ShipOS Operational Interface & Language Modernisation
+
+**Programme Status:** Active (`A10.0` baseline frozen on `main` @ `14aa6e2`)  
+**Scope:** End-to-end operational interface, industrial design system, and `ShipOS-STE-300 v1.0.0` controlled-language modernisation across Web (`web_cockpit/`), Native Godot (`cockpit/`), Android Companion (`cockpit/mobile_pu_hud.gd`), ShipOS Terminal (`flight_lab/universe/pu_shipos.py`), and Tutorials/Campaigns.  
+**Authority Contract:** The Python Persistent Universe remains the sole authority for ship kinematics, economy, crew, routes, time, permissions, and settlement receipts. Zero protocol wire keys, persistent entity IDs, SQLite schema versions (`PRAGMA user_version == 4`), Sol `catalogue_hash`, Android signing identity (`49fe466d...`), or physics rules are altered. Zero React/Tailwind/Vite/npm build chains are added to V3.
+
+---
+
+## 1. Approved Architecture & Policy Decisions
+
+Confirmed with Flax prior to A10.0 implementation:
+
+1. **Zero-Build Stack Boundary:** Extract layout geometry and crisp industrial visual discipline from the Stitch `"PU Ceres Tactical"` (`projects/16123933576832079126`) and AI Studio (`spaceship-ui.zip`) prototypes directly into V3's zero-build vanilla ESM + CSS (`web_cockpit/css/shipos_tokens.css`, `web_cockpit/js/shipos_components.js`, `safe_dom.js`) and mirrored Godot theme tokens (`cockpit/theme/shipos_tokens.json`, `expanse_tokens.gd`, `expanse_theme.gd`). Discard React/Tailwind/Vite, mock `setInterval` loops, and `localStorage` simulation caches.
+2. **Normative Language Standard (`ShipOS-STE-300 v1.0.0`):** Sentence case (`Approve flight plan`, `Calculate route`, `Cut thrust`, `Connection settings`), SI unit casing with nonbreaking spaces (`450 kg`, `132.4 km/s`, `2 h 05 min`, `2,200 Cr`), zero raw entity IDs in Simple view, strict evidence-bound status claims (approval ≠ departure, contract accept ≠ receipt, docked ≠ arriving ≠ drive cut lock).
+3. **Original Lore & Franchise Display Names (Display-Only; IDs Immutable):**
+   - Keep all persistent save/wire IDs untouched (`epstein_torch`, `tycho_union`, `rocinante`, `stim_load`).
+   - Display replacements: **`Longburn drive`** (for `Epstein Torch`), **`Acceleration aid`** (for `Juice`), **`Wick Yard` / `Belt Yard Union`** (for `Tycho Station` / `Tycho Union` display text), **`UCS Meridian`** / **`Meridian`** (no `Rocinante`), **`Coalition Navy`** / **`Belt veteran`** (no `MCRN`, `UNN`, `Belter`).
+   - Keep all 12 `STORY-proposals.json` entries excluded from operational copy (`proposal-only`) in A10.1; adopt selected flavor names in A10.5 after reviewing the generated Excel workbook.
+4. **Plan Cut vs Pause Consolidation:** Replace the misleading `#puCutBtn` (`HARD CUT / TAKE HELM`, which calls `plan_action("cut")` → `HOLDING` without claiming Helm) with explicit separate controls: **`Cut thrust`** (immediate bridge drive cut), **`Pause flight plan`**, **`Abort flight plan`** (confirmed), and **`Claim Helm`**.
+5. **Unified Industrial Palette & Offline Typography:** Hybrid Graphite-Obsidian canvas (`#0B0F14` canvas, `#131D27` recessed rail, `#172531` opaque card) paired with STE-300 Section 8 contrast-verified accents (`> 9:1` text: `#F0F5FA`, `#B7C8D8`, `#79D7FF`, `#FFB6A5`, `#FFCC66`, `#E4DB89`, `#85E0B4`, `#8AA3B8` border), `3 px` focus ring, `>= 48×48` (`48 dp` Android) touch targets, zero scanlines/text glow/animated borders, mandatory shape+label+color double-encoding, and locally bundled SIL-OFL **IBM Plex Sans** (or Inter) alongside **Noto Sans Mono** (100% offline/ZeroTier safe).
+6. **Real PU Capabilities Only:** Never fake absent prototype features (Bay B repair drone, per-compartment kPa bulkhead doors, `STOP REACTOR`, `POST /api/bridge/sync`, `RESET CONSOLE`). Wire Engineering/Damage to real subsystem/deck wear & maintenance jobs, and retain all live Living Sol systems as first-class views.
+
+---
+
+## 2. Sprint Dependency Graph & Delivery Status
+
+| Sprint | Title | Status | Gate / Evidence |
+| --- | --- | --- | --- |
+| **A10.0** | Baseline, Full Surface Inventory & Prototype Mapping | **Complete** | [surface_inventory.json](a10_inventory/surface_inventory.json), `tools/audit_a10_inventory.py --verify`, matched Chrome baselines (`172.7 KiB` in `a10_inventory/baseline/`), `tests/test_a10_inventory_audit.py`. |
+| **A10.1** | Canonical STE-300 Terminology, Lore Decisions & Excel Workbook | Pending | `data/copy/ste300_*.json`, `tools/export_ste300_xlsx.py`, `docs/LORE_AND_COPY_GUIDE.md` v2, `tests/test_a10_ste300_vocabulary.py`. |
+| **A10.2** | Unified Industrial Design System (Web + Godot + Android Tokens) | Pending | `cockpit/theme/shipos_tokens.json`, `web_cockpit/css/shipos_tokens.css`, offline industrial sans + mono fonts, `shipos_format.{js,gd}`, `shipos_components.js`, `design_system.html`, WCAG contrast gate. |
+| **A10.3a** | Web Operational Retrofit — Primary Bridge & Ceres Pilot (`/universe`) | Pending | 12-col full-width Orbital Plot + Control Rail, 2-second Situation Header, STE-300 Flight/Freight/Passenger/Service/Connection modals, live Chrome E2E. |
+| **A10.3b** | Web Operational Retrofit — Remaining Stations, Legacy Pages & ShipOS | Pending | Company/Fleet/Crew/Tactical/Comms, `index/helm/engineering/ops/command/tactical/term/creator/studio`, `pu_shipos.py` readability pass. |
+| **A10.4** | Native Godot & Android Parity + Signed `1.5.0-vc8` RC APK | Pending | Shared `shipos_messages_en.json`, `>= 48×48 dp` touch HUD, full-width Orbital parity, RTX 3060 Vulkan proof, signed APK (physical handset UAT remains OPEN). |
+| **A10.5** | Tutorials, Contextual Help, Campaign & Worldbuilding Pass | Pending | Observable STE-300 tutorial contract, narrative-vs-operational separation, `audit_scenarios --strict` 50/50. |
+| **A10.6** | Central Message Registry, Context-Aware Lint & Full A10 Release Gates | Pending | `shipos_messages_en.json`, `lint_lore_copy.py` v2 + review queue, `+40%`/`200%`/RTL/contrast gates, full shakedown + matched after screenshots (human 2-second trial & handset UAT explicitly OPEN). |
+
+---
+
+## 3. A10.0 Measured Baseline Audit (`main` @ `14aa6e2`)
+
+### 3.1 Automated Surface Inventory (`docs/persistent/a10_inventory/surface_inventory.json`)
+Extracted deterministically via `python3 -m tools.audit_a10_inventory --generate && --verify`:
+
+- **Web (`10` HTML pages):** `912` interactive controls total (`universe.html`: `263` ID controls, 100% of buttons mapped to direct JS refs, delegated `data-*` handlers, or `<form>`/`<dialog>` submit handlers).
+- **Native Godot Desktop (`17` UI scripts):** `411` extracted UI controls across `main_menu.gd`, `settings_panel.gd`, `drydock_hangar.gd`, `hotas_wizard.gd`, `creation_suite_workspace.gd`, `helm.gd`, `instruments.gd`, `orbital_transfer_panel.gd`, `engineering_panel.gd`, `ops_panel.gd`, `command_panel.gd`, `tactical_panel.gd`, `comms_panel.gd`, `shipos_panel.gd`, `cic_holotable_overlay.gd`, `uat_checklist_drawer.gd`, `uat_feedback_overlay.gd`.
+- **Android Companion (`2` scripts):** `38` extracted controls across `mobile_pu_hud.gd` and `mobile_flight_pad.gd`.
+- **ShipOS PU Terminal (`flight_lab/universe/pu_shipos.py`):** `210` command verbs/aliases across status, watchbrief, portnews, freight, passengers, company, crewops, mining, industry, fleetops, drydock, and comms.
+- **Tutorials & Authored Stories (`10` files):** `shakedown_00.json`, `tutorial_01.json`, `training_guidance.gd`, `contextual_guide.gd`, `cic_lesson_spotlight.gd`, `career_opener.py`, `last_shift.py`, `quiet_lantern.py`, `bread_and_water.py`, `civilian_encounters.json`.
+- **Ceres Pilot Handler & Evidence Map:** `16` verified core rows covering Connection, Ship Select, Simple/Advanced, Claim/Release/Arm Helm, Cut Thrust, Calculate Route, Approve Plan (`behavior_unclear`), Pause Plan, Plan Cut (`behavior_unclear`), Abort Plan, Freight Lifecycle, Passenger Watch Brief, Dock Services, and ShipOS Backup.
+
+### 3.2 Measured Chrome Visual & DOM Baseline (`seed=2026`, isolated `/dev/shm` world)
+Captured via `python3 -m tools.capture_a10_baseline --out docs/persistent/a10_inventory/baseline --label before` (`0` console errors; `172.7 KiB` total across 3 matched PNGs):
+
+| Viewport | Body Font | Visible Buttons | `< 48 px` Height | `< 44 px` Height | ALL-CAPS Buttons | Min Button Font | Overflow | Screenshot |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| Desktop `1440×900` (Bridge) | `15.2 px` (`Quicksand`) | `99` | `83` | `78` | `84` | `11 px` | `0 px` | [before_desktop_1440_bridge.png](a10_inventory/baseline/before_desktop_1440_bridge.png) |
+| Desktop `1280×720` (Route) | `15.2 px` (`Quicksand`) | `103` | `100` | `98` | `88` | `11 px` | `0 px` | [before_desktop_1280_route.png](a10_inventory/baseline/before_desktop_1280_route.png) |
+| Phone `390×844` (Portrait) | `15.2 px` (`Quicksand`) | `103` | `101` | `94` | `88` | `11 px` | `0 px` | [before_phone_390_portrait.png](a10_inventory/baseline/before_phone_390_portrait.png) |
+
+### 3.3 Timed "2-Second Glance" Baseline Friction Notes (Ceres Starter Journeys)
+Inspecting the captured baseline screenshots reveals the exact usability defects A10.2–A10.4 must eliminate:
+1. **Orbital Map Pushed Below the Fold:** At `1440×900`, the Orbital Plot and flight controls are completely off-screen below stacked header bars, a `STATUS: NOMINAL` card, two full-width story dispatch bars, and the `CAREER OPENER · 0/5` strip.
+2. **Header Clutter & Truncated Vessel Name:** Top bar shows developer jargon (`READY · RUNNING`, `WS v4 LIVE`, `CAPTAIN (HELM/NAV) (MEMBER)`) and clips `Hesper 01 · Lab Courier (` on both desktop and `390×844` phone portrait, where header buttons wrap to 4 rows.
+3. **ALL-CAPS Overload & Uppercase Units:** `84–88` visible buttons are ALL-CAPS (`ACCEPT 450 KG RAW WATER ICE · 2,200 CR GROSS`, `SPLIT BRIDGE`, `TRADE & IND`, `COMPUTE TRANSFER PLANS`), violating STE-300 sentence case and SI unit casing (`kg`, `Cr`).
+4. **Franchise Terms in Starter Opener:** Visible on first load: `"2. Epstein Flip-and-Burn"` and `"for the Tycho leg"`.
+5. **Touch Target Deficit:** `83` of `99` visible desktop buttons and `101` of `103` visible phone buttons sit below the `48 px` STE-300 minimum target height (minimum `36 px` height, `11 px` font).
+6. **Ambiguous / Premature Flight Actions:** `#puApproveBtn` (`APPROVE AUTONOMOUS PLAN`) hides offline execution & plan replacement and prints `"ship departing & executing offline!"` immediately on HTTP 200; `#puCutBtn` (`HARD CUT / TAKE HELM`) only pauses the plan into `HOLDING` without claiming Helm.
+
+---
+
+## 4. Human & Physical Handset Open Gates (Tracked Across A10)
+
+- **Human 2-Second Readability Trial (Web + Native PC):** Open until Flax completes post-A10.6 glance & comfort sign-off.
+- **Physical Android Handset UAT (`1.5.0-vc8` over `1.4.0-vc7`):** Open until Flax sideloads and flies on actual phone hardware over ZeroTier.

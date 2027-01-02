@@ -1,0 +1,119 @@
+{
+  "label": "before",
+  "seed": 2026,
+  "ship": "hesper_01",
+  "captures": {
+    "desktop_1440_bridge": {
+      "viewport": {
+        "w": 1440,
+        "h": 900
+      },
+      "body_font_px": 15.2,
+      "body_font_family": "Quicksand, system-ui, sans-serif",
+      "visible_button_count": 99,
+      "buttons_below_48px": 83,
+      "buttons_below_44px": 78,
+      "min_button_height_px": 36,
+      "min_button_font_px": 11,
+      "all_caps_button_count": 84,
+      "all_caps_sample": [
+        "SIMPLE",
+        "ADVANCED",
+        "BUG / PIN",
+        "\u2699 MENU",
+        "SPLIT BRIDGE",
+        "FULL ROUTE PLANNER",
+        "FULL MARKET & FREIGHT",
+        "ALL DECKS",
+        "FLIGHT",
+        "TRADE & IND",
+        "COMBAT & OPS",
+        "CRISES & FLEET",
+        "BROWSE LOCAL JOBS",
+        "REVIEW CERES WORK",
+        "SKIP"
+      ],
+      "raw_id_hits_in_first_2000_chars": [],
+      "horizontal_overflow_px": 0,
+      "top_bar_preview": "PU \u00b7 CERES\nREADY \u00b7 RUNNING\nT+0m 0s \u00b7 1x\nWS v4 LIVE\nHesper 01 \u00b7 Lab Courier (Docked)\nCAPTAIN (HELM/NAV) (MEMBER)\nSIMPLE\nADVANCED\nBUG / PIN\n\u2699 MENU",
+      "mission_card_preview": "",
+      "file": "before_desktop_1440_bridge.png",
+      "bytes": 68225
+    },
+    "desktop_1280_route": {
+      "viewport": {
+        "w": 1280,
+        "h": 720
+      },
+      "body_font_px": 15.2,
+      "body_font_family": "Quicksand, system-ui, sans-serif",
+      "visible_button_count": 103,
+      "buttons_below_48px": 100,
+      "buttons_below_44px": 98,
+      "min_button_height_px": 36,
+      "min_button_font_px": 11,
+      "all_caps_button_count": 88,
+      "all_caps_sample": [
+        "SIMPLE",
+        "ADVANCED",
+        "BUG / PIN",
+        "\u2699 MENU",
+        "SPLIT BRIDGE",
+        "FULL ROUTE PLANNER",
+        "FULL MARKET & FREIGHT",
+        "ALL DECKS",
+        "FLIGHT",
+        "TRADE & IND",
+        "COMBAT & OPS",
+        "CRISES & FLEET",
+        "BROWSE LOCAL JOBS",
+        "REVIEW CERES WORK",
+        "SKIP"
+      ],
+      "raw_id_hits_in_first_2000_chars": [],
+      "horizontal_overflow_px": 0,
+      "top_bar_preview": "PU \u00b7 CERES\nREADY \u00b7 RUNNING\nT+0m 0s \u00b7 1x\nWS v4 LIVE\nHesper 01 \u00b7 Lab Courier (Docked)\nCAPTAIN (HELM/NAV) (MEMBER)\nSIMPLE\nADVANCED\nBUG / PIN\n\u2699 MENU",
+      "mission_card_preview": "",
+      "file": "before_desktop_1280_route.png",
+      "bytes": 52268
+    },
+    "phone_390_portrait": {
+      "viewport": {
+        "w": 390,
+        "h": 844
+      },
+      "body_font_px": 15.2,
+      "body_font_family": "Quicksand, system-ui, sans-serif",
+      "visible_button_count": 103,
+      "buttons_below_48px": 101,
+      "buttons_below_44px": 94,
+      "min_button_height_px": 36,
+      "min_button_font_px": 11,
+      "all_caps_button_count": 88,
+      "all_caps_sample": [
+        "SIMPLE",
+        "ADVANCED",
+        "BUG / PIN",
+        "\u2699 MENU",
+        "SPLIT BRIDGE",
+        "FULL ROUTE PLANNER",
+        "FULL MARKET & FREIGHT",
+        "ALL DECKS",
+        "FLIGHT",
+        "TRADE & IND",
+        "COMBAT & OPS",
+        "CRISES & FLEET",
+        "BROWSE LOCAL JOBS",
+        "REVIEW CERES WORK",
+        "SKIP"
+      ],
+      "raw_id_hits_in_first_2000_chars": [],
+      "horizontal_overflow_px": 0,
+      "top_bar_preview": "PU \u00b7 CERES\nREADY \u00b7 RUNNING\nT+0m 0s \u00b7 1x\nWS v4 LIVE\nHesper 01 \u00b7 Lab Courier (Docked)\nCAPTAIN (HELM/NAV) (MEMBER)\nSIMPLE\nADVANCED\nBUG / PIN\n\u2699 MENU",
+      "mission_card_preview": "",
+      "file": "before_phone_390_portrait.png",
+      "bytes": 56338
+    }
+  },
+  "console_errors": []
+}
