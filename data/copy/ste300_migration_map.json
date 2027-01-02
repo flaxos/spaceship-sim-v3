@@ -1,0 +1,219 @@
+{
+  "version": "1.0.0",
+  "status": "approved-for-a10",
+  "semantic_contracts": {
+    "approval_vs_execution": {
+      "rule": "Never present route selection or plan approval as confirmed departure.",
+      "states": [
+        {"stage": "local_selection", "copy": "Route selected", "source": "local"},
+        {"stage": "in_flight_request", "copy": "Approval pending", "source": "local"},
+        {"stage": "http_200_confirmed", "copy": "Flight plan approved", "source": "server"},
+        {"stage": "telemetry_motion", "copy": "Underway", "source": "server"}
+      ]
+    },
+    "unavailable_vs_disabled": {
+      "rule": "Omit or label absent hull capabilities 'Not available on this hull'; temporarily blocked actions state requirement and permitted next step.",
+      "examples": [
+        "Cargo hold full. Review cargo.",
+        "Only the captain can answer.",
+        "View only. Only authorized crew can claim Helm."
+      ]
+    },
+    "docked_vs_arriving_vs_drive_cut_lock": {
+      "rule": "Separate corridor approach, confirmed berth hard latch, and drive cut lock; never reuse HARD_LATCH generically.",
+      "states": [
+        {"context": "approach", "copy": "Arriving"},
+        {"context": "berth", "copy": "Docked at {port}"},
+        {"context": "drive", "copy": "Drive cut locked. Return controls to neutral. Re-arm Helm."}
+      ]
+    },
+    "estimate_vs_settled_pay": {
+      "rule": "Distinguish projected fuel/escrow from confirmed settled receipts; never label gross payout minus refuel debit as net profit.",
+      "examples": [
+        {"source": "estimate", "copy": "Estimated fuel use: 36 kg [EST.]"},
+        {"source": "server", "copy": "Contract active · 2,200 Cr in escrow"},
+        {"source": "server", "copy": "Cargo delivered · 2,200 Cr received"}
+      ]
+    }
+  },
+  "franchise_display_migrations": [
+    {
+      "legacy_display": "Epstein Torch / Epstein Drive",
+      "approved_display": "Longburn drive",
+      "term_ids": ["S3-ENGINEERING-200"],
+      "immutable_wire_ids": ["epstein_torch"],
+      "scope": "All player-facing UI, shipyard, tutorials, and ShipOS",
+      "status": "approved"
+    },
+    {
+      "legacy_display": "Juice / JCE",
+      "approved_display": "Acceleration aid",
+      "term_ids": ["S3-CREW-105"],
+      "immutable_wire_ids": ["stim_load"],
+      "scope": "HUD, crew status, and documentation (display exact count & G limit)",
+      "status": "approved"
+    },
+    {
+      "legacy_display": "Tycho Station / Tycho Dock",
+      "approved_display": "Wick Yard",
+      "term_ids": ["S3-FICTION-009"],
+      "immutable_wire_ids": ["tycho_dock", "tycho_south_collar", "hygiea_shipyard"],
+      "scope": "Display-only station/yard labels (adopted with Flax A10 approval; real astronomical body Hygiea kept)",
+      "status": "approved"
+    },
+    {
+      "legacy_display": "Tycho Union",
+      "approved_display": "Belt Yard Union",
+      "term_ids": ["S3-COMPANY-054"],
+      "immutable_wire_ids": ["tycho_union"],
+      "scope": "Faction display labels, standing, and port news",
+      "status": "approved"
+    },
+    {
+      "legacy_display": "Rocinante",
+      "approved_display": "UCS Meridian",
+      "term_ids": ["S3-PROJECT-002"],
+      "immutable_wire_ids": ["rocinante"],
+      "scope": "Display labels, comments, and fallback names",
+      "status": "approved"
+    },
+    {
+      "legacy_display": "MCRN / UNN",
+      "approved_display": "Coalition Navy",
+      "term_ids": ["S3-COMPANY-055"],
+      "immutable_wire_ids": ["coalition_navy"],
+      "scope": "Creator, instruments, proving packs, and prototype contacts",
+      "status": "approved"
+    },
+    {
+      "legacy_display": "Belter",
+      "approved_display": "Belt veteran",
+      "term_ids": ["S3-CREW-107"],
+      "immutable_wire_ids": [],
+      "scope": "Difficulty profiles and player-facing descriptions",
+      "status": "approved"
+    }
+  ],
+  "ceres_pilot_migrations": [
+    {
+      "key": "nav.connection_settings",
+      "old_display": "ACCOUNT & RECONNECT… / SYNC TOKEN / CONNECT",
+      "approved_display": "Connection settings",
+      "term_ids": ["S3-CONNECTION-001", "S3-CONNECTION-019", "S3-CORE-206"],
+      "scope": "Web top bar, modal title, Godot & Android connect",
+      "notes": "Inside modal: Save access token, Redeem invite code, Reconnect, Sign out."
+    },
+    {
+      "key": "nav.sol_navigation",
+      "old_display": "SOL ASTROGATION / FULL ROUTE PLANNER",
+      "approved_display": "Sol navigation",
+      "term_ids": ["S3-NAVIGATION-002"],
+      "scope": "Primary flight and navigation tab",
+      "notes": "Replaces legacy Sol Astrogation label."
+    },
+    {
+      "key": "flight.helm.claim",
+      "old_display": "CLAIM HELM SEAT / TAKEOVER HELM SEAT",
+      "approved_display": "Claim Helm",
+      "term_ids": ["S3-FLIGHT-079", "S3-FLIGHT-002"],
+      "scope": "Web, Godot desktop, Android mobile HUD",
+      "notes": "Observer disabled reason: View only. Only authorized crew can claim Helm."
+    },
+    {
+      "key": "flight.helm.release",
+      "old_display": "RELEASE HELM",
+      "approved_display": "Release Helm",
+      "term_ids": ["S3-FLIGHT-080", "S3-FLIGHT-002"],
+      "scope": "Web, Godot desktop, Android mobile HUD",
+      "notes": "Shown only when session holds Helm."
+    },
+    {
+      "key": "flight.cut_thrust",
+      "old_display": "HARD CUT / STOP DRIVE",
+      "approved_display": "Cut thrust",
+      "term_ids": ["S3-FLIGHT-083", "S3-FLIGHT-040", "S3-FLIGHT-043", "S3-FLIGHT-044"],
+      "scope": "Bridge emergency cut, Android touch HUD, [Space] hotkey",
+      "notes": "Immediate activation without dialog; lock status: Drive cut locked. Return controls to neutral. Re-arm Helm."
+    },
+    {
+      "key": "nav.route.calculate",
+      "old_display": "COMPUTE TRANSFER PLANS / RECOMPUTE",
+      "approved_display": "Calculate route",
+      "term_ids": ["S3-FLIGHT-094", "S3-FLIGHT-095", "S3-NAVIGATION-087"],
+      "scope": "Route planner action button",
+      "notes": "Changes to 'Recalculate route' after initial candidates exist."
+    },
+    {
+      "key": "nav.plan.approve",
+      "old_display": "APPROVE AUTONOMOUS PLAN",
+      "approved_display": "Approve flight plan",
+      "term_ids": ["S3-CORE-126", "S3-NAVIGATION-086"],
+      "scope": "Web, Godot Orbital, Android Orbital",
+      "notes": "Adjacent consequence lines when applicable: 'This replaces the active plan.' and 'The ship can continue after you disconnect.' Reply: 'Flight plan approved' (never 'ship departing')."
+    },
+    {
+      "key": "nav.plan.pause",
+      "old_display": "HOLD / HARD CUT / TAKE HELM (#puCutBtn)",
+      "approved_display": "Pause flight plan",
+      "term_ids": ["S3-CORE-171", "S3-NAVIGATION-086", "S3-FLIGHT-090"],
+      "scope": "Active flight plan controls",
+      "notes": "Replaces misleading #puCutBtn ('HARD CUT / TAKE HELM') which only paused plan into HOLDING without claiming Helm."
+    },
+    {
+      "key": "nav.plan.abort",
+      "old_display": "ABORT",
+      "approved_display": "Abort flight plan",
+      "term_ids": ["S3-FLIGHT-091", "S3-NAVIGATION-086"],
+      "scope": "Active flight plan controls",
+      "notes": "Confirmation dialog: 'Abort flight plan? The ship will coast on its current orbit.' Buttons: 'Keep flight plan' (autofocus safe) / 'Abort flight plan'."
+    },
+    {
+      "key": "commerce.freight.accept",
+      "old_display": "ACCEPT 450 KG RAW WATER ICE · 2,200 CR GROSS",
+      "approved_display": "Accept contract",
+      "term_ids": ["S3-CORE-124", "S3-COMMERCE-087", "S3-COMMERCE-061"],
+      "scope": "Freight board & starter mission card",
+      "notes": "Card body carries mass & escrow cleanly: '450 kg water ice to Ceres High Depot · 2,200 Cr in escrow'."
+    },
+    {
+      "key": "commerce.freight.load_deliver",
+      "old_display": "LOAD 450 KG CARGO / DELIVER / ARRIVAL / PAYDAY",
+      "approved_display": "Load cargo / Deliver cargo",
+      "term_ids": ["S3-COMMERCE-127", "S3-COMMERCE-005", "S3-COMMERCE-130", "S3-COMMERCE-069"],
+      "scope": "Freight custody and berth settlement",
+      "notes": "Progress: 'Loading · 120 of 450 kg'. Receipt only after confirmation: 'Cargo delivered · 2,200 Cr received'."
+    },
+    {
+      "key": "passengers.service.lifecycle",
+      "old_display": "ACCEPT / BOARD / DISEMBARK (+1850 Cr)",
+      "approved_display": "Accept service / Board passengers / Disembark passengers",
+      "term_ids": ["S3-CORE-124", "S3-PORTS-046", "S3-CREW-094", "S3-CREW-095", "S3-CREW-050"],
+      "scope": "Passenger rotations across Web, Godot, Android",
+      "notes": "Receipt only after confirmation: 'Passengers disembarked · 1,850 Cr received'."
+    },
+    {
+      "key": "passengers.watch_brief",
+      "old_display": "Serve the meal / Keep stores / Quiet mode: Off / Dismiss brief",
+      "approved_display": "Serve meal / Keep stores / Quiet mode / Dismiss brief",
+      "term_ids": ["S3-CREW-096", "S3-CREW-065", "S3-CORE-177", "S3-CREW-063", "S3-CREW-076", "S3-CORE-132", "S3-CREW-022"],
+      "scope": "Watch Officer Brief",
+      "notes": "Non-captain role disabled reason: 'Only the captain can answer.'"
+    },
+    {
+      "key": "service.berth",
+      "old_display": "REFUEL MAIN (+150 kg) / FILL TANK (FULL) / REPAIR HULL & SYS",
+      "approved_display": "Refuel main / Fill main tank / Repair hull",
+      "term_ids": ["S3-ENGINEERING-179", "S3-ENGINEERING-013", "S3-ENGINEERING-150", "S3-ENGINEERING-099", "S3-CREW-062"],
+      "scope": "Docked services and berth bookings",
+      "notes": "Show exact quantity and price adjacent; disabled with concrete reason when undocked or port has shortage."
+    },
+    {
+      "key": "state.freshness_and_uncertainty",
+      "old_display": "WS v4 LIVE / FAILED / READY · RUNNING",
+      "approved_display": "Live / Stale · Age {age} s / Result unknown. Check receipts.",
+      "term_ids": ["S3-STATE-022", "S3-STATE-024", "S3-COMMERCE-069"],
+      "scope": "Top bar freshness pill and HTTP timeout handling",
+      "notes": "Never auto-retry money or cargo mutations after lost reply; direct captain to check receipts."
+    }
+  ]
+}

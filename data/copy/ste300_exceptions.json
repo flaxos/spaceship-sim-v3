@@ -1,0 +1,63 @@
+{
+  "version": "1.0.0",
+  "owner": "Flax (Spaceship Sim V3 Lead)",
+  "last_reviewed": "2027-01-02",
+  "exceptions": [
+    {
+      "id": "EXC-001",
+      "token": "BCI:<body_id>",
+      "surfaces": ["Advanced view", "ShipOS terminal", "protocol/debug"],
+      "rationale": "Explicit body-centered inertial reference frame identifier permitted only when the player opts into Advanced view or ShipOS; never shown in Simple view.",
+      "owner": "Flax",
+      "review_date": "2027-06-01"
+    },
+    {
+      "id": "EXC-002",
+      "token": "SOL_ICRF",
+      "surfaces": ["Advanced view", "ShipOS terminal", "protocol/debug"],
+      "rationale": "Heliocentric inertial reference frame token permitted only in Advanced view or ShipOS; Simple view uses 'Sol transit' / 'Deep Sol transit'.",
+      "owner": "Flax",
+      "review_date": "2027-06-01"
+    },
+    {
+      "id": "EXC-003",
+      "token": "Cr",
+      "surfaces": ["All operational UI", "receipts", "contracts", "market"],
+      "rationale": "Standard STE-300 currency symbol in Spaceship Sim V3 (preceded by nonbreaking space: '2,200 Cr'). Never written 'CR' or 'cr'.",
+      "owner": "Flax",
+      "review_date": "2027-06-01"
+    },
+    {
+      "id": "EXC-004",
+      "token": "He-3",
+      "surfaces": ["Engineering", "Dock Services", "Market"],
+      "rationale": "Standard chemical notation for helium-3 fusion fuel.",
+      "owner": "Flax",
+      "review_date": "2027-06-01"
+    },
+    {
+      "id": "EXC-005",
+      "token": "PDC / RCS / HOTAS / ShipOS / ZeroTier",
+      "surfaces": ["All operational UI where applicable"],
+      "rationale": "Established aerospace, hardware, or product abbreviations retained with exact casing; never expanded into awkward prose on tight gauges.",
+      "owner": "Flax",
+      "review_date": "2027-06-01"
+    },
+    {
+      "id": "EXC-006",
+      "token": "epstein_torch / tycho_union / tycho_dock / rocinante / stim_load",
+      "surfaces": ["SQLite saves", "REST v2", "WS v4", "scenario JSON IDs"],
+      "rationale": "Immutable persistent entity, loadout, faction, and wire keys kept intact for backward save/protocol compatibility; mapped strictly at display layer.",
+      "owner": "Flax",
+      "review_date": "2027-12-31"
+    },
+    {
+      "id": "EXC-007",
+      "token": "[ACTUAL] / [EST.]",
+      "surfaces": ["All telemetry, route planner, mission and market cards"],
+      "rationale": "Mandatory authority distinction between measured server truth ([ACTUAL]) and client/planner projection ([EST.]). Accessible spoken equivalents: 'actual' and 'estimated'.",
+      "owner": "Flax",
+      "review_date": "2027-06-01"
+    }
+  ]
+}

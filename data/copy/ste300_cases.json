@@ -1,0 +1,335 @@
+[
+  {
+    "text": "Approve flight plan",
+    "kind": "command",
+    "expect": [],
+    "intent": "approve_plan",
+    "allowed": true
+  },
+  {
+    "text": "Recalculate route",
+    "kind": "command",
+    "expect": [],
+    "intent": "replan",
+    "allowed": true
+  },
+  {
+    "text": "Cut thrust",
+    "kind": "command",
+    "expect": [],
+    "intent": "cut",
+    "allowed": true
+  },
+  {
+    "text": "Connection settings",
+    "kind": "label",
+    "expect": [],
+    "intent": "settings",
+    "allowed": true
+  },
+  {
+    "text": "Sol navigation",
+    "kind": "label",
+    "expect": [],
+    "intent": "map",
+    "allowed": true
+  },
+  {
+    "text": "Deliver cargo",
+    "kind": "command",
+    "expect": [],
+    "intent": "deliver",
+    "allowed": false,
+    "disabled_reason": "Dock at Ceres High Depot."
+  },
+  {
+    "text": "Ceres orbit (BCI:ceres)",
+    "kind": "status",
+    "expect": [],
+    "tier": "advanced"
+  },
+  {
+    "text": "[ACTUAL] Fuel 40 kg",
+    "kind": "status",
+    "expect": [],
+    "source": "server"
+  },
+  {
+    "text": "Estimated arrival {time} · Simulation time",
+    "kind": "status",
+    "expect": [],
+    "source": "estimate",
+    "slots": [
+      "time"
+    ]
+  },
+  {
+    "text": "Simulated · Fuel 40 kg",
+    "kind": "status",
+    "expect": [],
+    "source": "demo"
+  },
+  {
+    "text": "Stale · Age 15 s · Last fuel reading 40 kg",
+    "kind": "status",
+    "expect": [],
+    "source": "stale"
+  },
+  {
+    "text": "Docked at Ceres High Depot",
+    "kind": "status",
+    "expect": [],
+    "source": "server",
+    "confirmed": true
+  },
+  {
+    "text": "Drive cut locked",
+    "kind": "status",
+    "expect": [],
+    "source": "server",
+    "context": "drive"
+  },
+  {
+    "text": "Hard latch confirmed",
+    "kind": "status",
+    "expect": [],
+    "context": "berth",
+    "source": "server"
+  },
+  {
+    "text": "Warning · Connection lost. Reconnect.",
+    "kind": "alert",
+    "expect": [],
+    "severity": "warning",
+    "action": "Reconnect."
+  },
+  {
+    "text": "Load failed. Check capacity.",
+    "kind": "error",
+    "expect": [],
+    "severity": "caution",
+    "action": "Check capacity."
+  },
+  {
+    "text": "Select the destination.",
+    "kind": "tutorial",
+    "expect": []
+  },
+  {
+    "text": "Fuel unknown",
+    "kind": "status",
+    "expect": [],
+    "source": "unknown"
+  },
+  {
+    "text": "Recompute",
+    "kind": "command",
+    "expect": [
+      "intent",
+      "legacy"
+    ],
+    "intent": "replan",
+    "allowed": true
+  },
+  {
+    "text": "Approve autonomous plan",
+    "kind": "command",
+    "expect": [
+      "intent",
+      "legacy"
+    ],
+    "intent": "approve_plan",
+    "allowed": true
+  },
+  {
+    "text": "Hard cut",
+    "kind": "command",
+    "expect": [
+      "intent",
+      "legacy"
+    ],
+    "intent": "cut",
+    "allowed": true
+  },
+  {
+    "text": "Sol astrogation",
+    "kind": "label",
+    "expect": [
+      "legacy"
+    ]
+  },
+  {
+    "text": "Sync token",
+    "kind": "label",
+    "expect": [
+      "legacy"
+    ]
+  },
+  {
+    "text": "Recalculate route",
+    "kind": "command",
+    "expect": [
+      "intent"
+    ],
+    "intent": "refresh",
+    "allowed": true
+  },
+  {
+    "text": "Approve flight plan",
+    "kind": "command",
+    "expect": [
+      "permission"
+    ],
+    "intent": "approve_plan"
+  },
+  {
+    "text": "Fuel 30kg",
+    "kind": "status",
+    "expect": [
+      "unit"
+    ]
+  },
+  {
+    "text": "Temperature 30 °",
+    "kind": "status",
+    "expect": [
+      "unit"
+    ]
+  },
+  {
+    "text": "SOL_ICRF",
+    "kind": "status",
+    "expect": [
+      "raw"
+    ]
+  },
+  {
+    "text": "BCI:ceres",
+    "kind": "status",
+    "expect": [
+      "raw"
+    ]
+  },
+  {
+    "text": "Epstein Torch",
+    "kind": "status",
+    "expect": [
+      "name"
+    ]
+  },
+  {
+    "text": "Fuel 0 kg",
+    "kind": "status",
+    "expect": [
+      "missing"
+    ],
+    "source": "unknown"
+  },
+  {
+    "text": "Fare paid",
+    "kind": "status",
+    "expect": [
+      "outcome"
+    ],
+    "source": "server",
+    "confirmed": false
+  },
+  {
+    "text": "Plan approved",
+    "kind": "status",
+    "expect": [
+      "outcome"
+    ],
+    "source": "local"
+  },
+  {
+    "text": "Hard latch active",
+    "kind": "status",
+    "expect": [
+      "latch"
+    ],
+    "context": "drive"
+  },
+  {
+    "text": "Drive cut locked",
+    "kind": "status",
+    "expect": [
+      "latch"
+    ],
+    "context": "berth"
+  },
+  {
+    "text": "Fuel 40 kg",
+    "kind": "status",
+    "expect": [
+      "freshness"
+    ],
+    "source": "stale"
+  },
+  {
+    "text": "[ACTUAL] Fuel 40 kg",
+    "kind": "status",
+    "expect": [
+      "authority",
+      "demo"
+    ],
+    "source": "demo"
+  },
+  {
+    "text": "Arrival in 7 min",
+    "kind": "status",
+    "expect": [
+      "estimate"
+    ],
+    "source": "estimate"
+  },
+  {
+    "text": "Arrival {eta}",
+    "kind": "status",
+    "expect": [
+      "slots"
+    ],
+    "slots": [
+      "time"
+    ]
+  },
+  {
+    "text": "Warning · Low fuel.",
+    "kind": "alert",
+    "expect": [
+      "response"
+    ],
+    "severity": "warning"
+  },
+  {
+    "text": "Fuel low. Check route.",
+    "kind": "alert",
+    "expect": [
+      "severity"
+    ],
+    "severity": "warning",
+    "action": "Check route."
+  },
+  {
+    "text": "LOAD CARGO!",
+    "kind": "label",
+    "expect": [
+      "format",
+      "label"
+    ]
+  },
+  {
+    "text": "Link lost",
+    "kind": "error",
+    "expect": [
+      "response"
+    ]
+  },
+  {
+    "text": "Select {ship",
+    "kind": "tutorial",
+    "expect": [
+      "slots"
+    ]
+  }
+]
