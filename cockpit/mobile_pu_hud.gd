@@ -263,6 +263,8 @@ func update_snapshot(snap: Dictionary, connected: bool, status_text: String = ""
 
 func update_orbital_state(orb_snap: Dictionary) -> void:
 	_last_orbital = orb_snap
+	if _pu_client != null:
+		_update_voyage_status(_pu_client.is_online_fresh())
 	if _open_drawer == "MINING":
 		_update_mining()
 

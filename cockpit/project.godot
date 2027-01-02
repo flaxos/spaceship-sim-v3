@@ -3,7 +3,7 @@ config_version=5
 [application]
 
 config/name="Spaceship Sim V3 · Helm"
-config/version="1.3.0"
+config/version="1.4.0"
 run/main_scene="res://helm.tscn"
 config/features=PackedStringArray("4.4", "Forward Plus")
 
