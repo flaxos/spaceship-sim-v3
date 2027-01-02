@@ -101,12 +101,12 @@ func _run() -> void:
 		var inside_ok := true
 		for b in btns:
 			var r := b.get_global_rect()
-			if r.size.x < 44.0 or r.size.y < 44.0:
+			if r.size.x < 48.0 or r.size.y < 48.0:
 				size_ok = false
 			if not safe_rect.grow(1.0).encloses(r):
 				inside_ok = false
 			rects.push_back(r)
-		_check(size_ok, "%dx%d thumb buttons >= 44x44 px" % [int(sz.x), int(sz.y)])
+		_check(size_ok, "%dx%d thumb buttons >= 48x48 px" % [int(sz.x), int(sz.y)])
 		_check(inside_ok, "%dx%d thumb buttons fit inside safe notch rect" % [int(sz.x), int(sz.y)])
 		var overlap_found := false
 		for i in range(rects.size()):
@@ -117,7 +117,7 @@ func _run() -> void:
 
 		for tab: Button in hud._top_bar.get_children():
 			var rect := tab.get_global_rect()
-			_check(rect.size.x >= 44 and rect.size.y >= 44 and safe_rect.encloses(rect), "%s tab fits safe area at %s" % [tab.text, sz])
+			_check(rect.size.x >= 48 and rect.size.y >= 48 and safe_rect.encloses(rect), "%s tab fits safe area at %s" % [tab.text, sz])
 		for dk in ["ORBITAL", "VOYAGE", "TRADE", "MINING", "SERVICE", "CAREER", "CRISES"]:
 			hud._drawer_btns[dk].pressed.emit()
 			await process_frame

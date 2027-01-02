@@ -216,7 +216,7 @@ class TestCeresFreightMidflight(unittest.IsolatedAsyncioTestCase):
                 # Keep the outbound leg well clear of arrival while both clients turn over.
                 await set_rate(8)
                 departed = await wait_for(state, in_flight)
-                await browser.text("#puMissionPrimaryBtn", "EN ROUTE TO DROPOFF")
+                await browser.text("#puMissionPrimaryBtn", "Underway to dropoff")
                 await wait_for(sessions, lambda count: count > 0)
                 plan_id = departed["active_plan"]["plan_id"]
 
@@ -275,7 +275,7 @@ class TestCeresFreightMidflight(unittest.IsolatedAsyncioTestCase):
 
             async with chrome(CHROME, folder, "recovered") as browser:
                 await connect(browser)
-                await browser.text("#puMissionPrimaryBtn", "EN ROUTE TO DROPOFF")
+                await browser.text("#puMissionPrimaryBtn", "Underway to dropoff")
                 await set_rate(64)
                 # The host automatically returns to 1× near the station.
                 arrived = await arrive_at(HIGH)
@@ -311,9 +311,9 @@ class TestCeresFreightMidflight(unittest.IsolatedAsyncioTestCase):
                     })()""",
                     "return offer fits the mobile mission card with a 44 px touch target",
                 )
-                await tap_mission_button(browser, "#puMissionReturnBtn", "ACCEPT RETURN LOAD")
+                await tap_mission_button(browser, "#puMissionReturnBtn", "Accept return load")
                 await browser.text("#puMissionTitle", "250 kg")
-                await tap_mission_button(browser, "#puMissionPrimaryBtn", "LOAD 250 KG CARGO")
+                await tap_mission_button(browser, "#puMissionPrimaryBtn", "Load cargo (250\u00a0kg)")
                 await wait_for(state, lambda s: s["cargo_summary"]["cargo_mass_kg"] == 250, seconds=35)
                 await tap_mission_button(browser, "#puMissionPrimaryBtn", "Plot route to dropoff")
                 await click(browser, "#puPlanBtn")

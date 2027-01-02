@@ -6535,7 +6535,7 @@ async function _runRefreshAll(forceState, seq, signal, includeSecondary = false)
         })
       );
     }
-    if (activeShipId && (!latestAtmosphere || includeSecondary || (pollTickCount % 3) === 0)) {
+    if (activeShipId && (!latestAtmosphere || includeSecondary || (pollTickCount % 4) === 0)) {
       worldTail.push(
         api(`/api/v2/ships/${encodeURIComponent(activeShipId)}/atmosphere`, { signal }).then((atr) => {
           if (!atr.aborted && seq === sessionSeq && latestState && atr.status === 200 && atr.data?.ok) {

@@ -2319,7 +2319,7 @@ func _pu_quickstart_and_connect() -> void:
 		return
 	if _qs_btn != null:
 		_qs_btn.disabled = true
-	set_launch_status("Starting detached local Persistent Universe (%s · Epstein Torch · 3 starter ships)..." % active_pu_catalogue_id, false)
+	set_launch_status("Starting detached local Persistent Universe (%s · Longburn drive · 3 starter ships)..." % active_pu_catalogue_id, false)
 	_start_pu_worker("quickstart", PackedStringArray(["quickstart", "--catalogue", active_pu_catalogue_id, "--drive", "epstein_torch", "--player-ships", "3", "--port", "8770", "--rate", "4"]), {"url": _pu_url_edit.text.strip_edges()})
 
 

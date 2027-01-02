@@ -1,0 +1,242 @@
+{
+  "schema_version": "1.0.0",
+  "standard": "ShipOS-STE-300 v1.0.0",
+  "locale": "en",
+  "messages": {
+    "conn.settings": {
+      "text": "Connection settings",
+      "category": "action",
+      "placeholders": []
+    },
+    "conn.connect": {
+      "text": "Connect",
+      "category": "action",
+      "placeholders": []
+    },
+    "conn.reconnect": {
+      "text": "Reconnect",
+      "category": "action",
+      "placeholders": []
+    },
+    "conn.disconnect": {
+      "text": "Disconnect",
+      "category": "action",
+      "placeholders": []
+    },
+    "conn.redeem_invite": {
+      "text": "Redeem invite",
+      "category": "action",
+      "placeholders": []
+    },
+    "conn.close": {
+      "text": "Close",
+      "category": "action",
+      "placeholders": []
+    },
+    "conn.live": {
+      "text": "Live",
+      "category": "status",
+      "placeholders": []
+    },
+    "conn.reconnecting": {
+      "text": "Reconnecting",
+      "category": "status",
+      "placeholders": []
+    },
+    "conn.offline": {
+      "text": "Offline",
+      "category": "status",
+      "placeholders": []
+    },
+    "conn.sign_in": {
+      "text": "Sign in",
+      "category": "status",
+      "placeholders": []
+    },
+    "conn.stale_age": {
+      "text": "Stale · Age {age_s} s",
+      "category": "status",
+      "placeholders": ["age_s"]
+    },
+    "conn.lost": {
+      "text": "Connection lost",
+      "category": "status",
+      "placeholders": []
+    },
+    "conn.result_unknown": {
+      "text": "Result unknown. Check receipts.",
+      "category": "alert",
+      "placeholders": []
+    },
+    "helm.claim": {
+      "text": "Claim Helm",
+      "category": "action",
+      "placeholders": []
+    },
+    "helm.release": {
+      "text": "Release Helm",
+      "category": "action",
+      "placeholders": []
+    },
+    "helm.arm": {
+      "text": "Arm drive",
+      "category": "action",
+      "placeholders": []
+    },
+    "helm.armed": {
+      "text": "Drive armed",
+      "category": "status",
+      "placeholders": []
+    },
+    "helm.view_only": {
+      "text": "View only",
+      "category": "status",
+      "placeholders": []
+    },
+    "helm.cut_thrust": {
+      "text": "Cut thrust",
+      "category": "action",
+      "placeholders": []
+    },
+    "helm.drive_cut_locked": {
+      "text": "Drive cut locked",
+      "category": "status",
+      "placeholders": []
+    },
+    "nav.calculate_route": {
+      "text": "Calculate route",
+      "category": "action",
+      "placeholders": []
+    },
+    "nav.recalculate_route": {
+      "text": "Recalculate route",
+      "category": "action",
+      "placeholders": []
+    },
+    "nav.approve_plan": {
+      "text": "Approve flight plan",
+      "category": "action",
+      "placeholders": []
+    },
+    "nav.plan_approved": {
+      "text": "Flight plan approved",
+      "category": "status",
+      "placeholders": []
+    },
+    "nav.pause_plan": {
+      "text": "Pause flight plan",
+      "category": "action",
+      "placeholders": []
+    },
+    "nav.resume_plan": {
+      "text": "Resume flight plan",
+      "category": "action",
+      "placeholders": []
+    },
+    "nav.abort_plan": {
+      "text": "Abort flight plan",
+      "category": "action",
+      "placeholders": []
+    },
+    "nav.keep_plan": {
+      "text": "Keep flight plan",
+      "category": "action",
+      "placeholders": []
+    },
+    "svc.refuel_main": {
+      "text": "Refuel main (+150 kg)",
+      "category": "action",
+      "placeholders": []
+    },
+    "svc.fill_main_tank": {
+      "text": "Fill main tank",
+      "category": "action",
+      "placeholders": []
+    },
+    "svc.refuel_rcs": {
+      "text": "Refuel RCS (+30 kg)",
+      "category": "action",
+      "placeholders": []
+    },
+    "svc.repair_hull": {
+      "text": "Repair hull",
+      "category": "action",
+      "placeholders": []
+    },
+    "svc.rearm_weapons": {
+      "text": "Rearm weapons",
+      "category": "action",
+      "placeholders": []
+    },
+    "svc.refit_drive": {
+      "text": "Refit drive (250 Cr)",
+      "category": "action",
+      "placeholders": []
+    },
+    "ui.simple": {
+      "text": "Simple",
+      "category": "action",
+      "placeholders": []
+    },
+    "ui.advanced": {
+      "text": "Advanced",
+      "category": "action",
+      "placeholders": []
+    },
+    "ui.main_menu": {
+      "text": "Main menu",
+      "category": "action",
+      "placeholders": []
+    },
+    "ui.web_ui": {
+      "text": "Web UI",
+      "category": "action",
+      "placeholders": []
+    },
+    "ui.sound_on": {
+      "text": "Sound: On",
+      "category": "action",
+      "placeholders": []
+    },
+    "ui.sound_off": {
+      "text": "Sound: Off",
+      "category": "action",
+      "placeholders": []
+    },
+    "lore.longburn_drive": {
+      "text": "Longburn drive",
+      "category": "lore",
+      "placeholders": []
+    },
+    "lore.acceleration_aid": {
+      "text": "Acceleration aid",
+      "category": "lore",
+      "placeholders": []
+    },
+    "lore.wick_yard": {
+      "text": "Wick Yard",
+      "category": "lore",
+      "placeholders": []
+    },
+    "lore.belt_yard_union": {
+      "text": "Belt Yard Union",
+      "category": "lore",
+      "placeholders": []
+    },
+    "tag.actual": {
+      "text": "[ACTUAL]",
+      "category": "tag",
+      "placeholders": []
+    },
+    "tag.estimated": {
+      "text": "[EST.]",
+      "category": "tag",
+      "placeholders": []
+    },
+    "tag.simulated": {
+      "text": "SIMULATED",
+      "category": "tag",
+      "placeholders": []
+    }
+  }
+}

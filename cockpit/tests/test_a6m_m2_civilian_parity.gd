@@ -142,9 +142,9 @@ func _run() -> void:
 	hud._ship_edit.text = "hesper_01"
 	_check(hud._tok_edit.secret, "token starts masked")
 	await _tap(hud._tok_toggle_btn)
-	_check(not hud._tok_edit.secret and hud._tok_toggle_btn.text == "HIDE", "SHOW button unmasks token by touch")
+	_check(not hud._tok_edit.secret and hud._tok_toggle_btn.text == "Hide", "Show button unmasks token by touch")
 	await _tap(hud._tok_toggle_btn)
-	_check(hud._tok_edit.secret and hud._tok_toggle_btn.text == "SHOW", "HIDE button remasks token by touch")
+	_check(hud._tok_edit.secret and hud._tok_toggle_btn.text == "Show", "Hide button remasks token by touch")
 
 	var connect_scroll: ScrollContainer = hud._connect_modal.get_child(0)
 	await _tap_in_scroll(hud._root.find_child("ConnectPuButton", true, false) as Control, connect_scroll)
@@ -300,7 +300,7 @@ func _run() -> void:
 		return client.is_ws_subscribed() and client.is_online_fresh() and not bool(hud._last_orbital.get("can_command_ship", true))
 	), "Observer connected and detected read-only role"):
 		_check("Observer" in hud._voyage_lbl.text, "Cockpit displays Observer read-only status")
-		_check(hud._helm_btn.disabled and hud._helm_btn.text == "VIEW ONLY", "Observer Helm button disabled as VIEW ONLY")
+		_check(hud._helm_btn.disabled and hud._helm_btn.text == "View only", "Observer Helm button disabled as View only")
 		_check(hud._undock_btn.disabled and hud._dock_btn.disabled and hud._flight_btn.disabled, "Observer flight controls disabled")
 		_check((hud._thumb_by_id["hard_cut"] as Button).disabled and (hud._thumb_by_id["fire"] as Button).disabled, "Observer tactical/cut controls disabled")
 		await _open_page_by_touch(hud, "TRADE")

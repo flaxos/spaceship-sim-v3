@@ -1157,7 +1157,7 @@ static func build_outdated_server_warning(universe_doc: Dictionary) -> String:
 		return ""
 	var caps_v: Variant = universe_doc.get("server_capabilities")
 	if not (caps_v is Dictionary):
-		return "OLDER PU SERVER DETECTED — Restart your local universe server (Ctrl+C -> make universe-serve) to enable Epstein drive refit, 16x/64x/256x clock speeds, and multi-ship spawn."
+		return "Older PU server detected — restart your local universe server (Ctrl+C -> make universe-serve) to enable Longburn drive refit, 16x/64x/256x clock speeds, and multi-ship spawn."
 	var caps: Dictionary = caps_v
 	var rates: Array = Array(caps.get("allowed_rates", []))
 	var has_fast := false
@@ -1166,7 +1166,7 @@ static func build_outdated_server_warning(universe_doc: Dictionary) -> String:
 			has_fast = true
 			break
 	if not bool(caps.get("refit_drive", false)) or not bool(caps.get("epstein_torch", false)) or not has_fast:
-		return "OLDER PU SERVER DETECTED — Restart your local universe server (Ctrl+C -> make universe-serve) to enable Epstein drive refit, 16x/64x/256x clock speeds, and multi-ship spawn."
+		return "Older PU server detected — restart your local universe server (Ctrl+C -> make universe-serve) to enable Longburn drive refit, 16x/64x/256x clock speeds, and multi-ship spawn."
 	return ""
 
 
@@ -1185,7 +1185,7 @@ static func format_action_error(kind: String, response_code: int, data: Dictiona
 		if low == "rate_not_qualified":
 			return "Clock rate rejected (rate_not_qualified) — your running PU server predates 16x/64x/256x. Restart the PU server (Ctrl+C -> make universe-serve)."
 		if low == "unsafe_rate_manual_or_hazard_active":
-			return "Clock speed >4x blocked while manual helm is armed or a proximity hazard is active — disarm helm (SPACE / HARD CUT) first."
+			return "Clock speed >4x blocked while manual helm is armed or a proximity hazard is active — disarm helm (Space / Cut thrust) first."
 		if response_code == 403 or low == "admin_required":
 			return "Shared clock control requires an Admin token — re-sync local tokens or sign in with Admin credentials."
 		return "Clock update failed: %s" % raw_reason

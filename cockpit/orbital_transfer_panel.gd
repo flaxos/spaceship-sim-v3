@@ -6,6 +6,7 @@ extends PanelContainer
 
 const ExpanseTheme = preload("res://theme/expanse_theme.gd")
 const ExpanseTokens = preload("res://theme/expanse_tokens.gd")
+const ShiposMessages = preload("res://shipos_messages.gd")
 
 signal plan_compute_requested(dest_station_id: String)
 signal destination_selected(dest_station_id: String, dest_berth_id: String)
@@ -1544,7 +1545,7 @@ func _ready() -> void:
 	)
 	top_actions.add_child(_career_profile_opt)
 	_web_btn = Button.new()
-	_web_btn.text = "WEB UI"
+	_web_btn.text = ShiposMessages.msg("ui.web_ui", "Web UI")
 	_web_btn.focus_mode = Control.FOCUS_ALL
 	_web_btn.tooltip_text = "Open this Persistent Universe ship in your browser (/universe)"
 	_web_btn.pressed.connect(func() -> void: open_web_requested.emit())
@@ -1559,14 +1560,14 @@ func _ready() -> void:
 	top_actions.add_child(_uat_checklist_btn)
 	_feedback_btn = Button.new()
 	_feedback_btn.name = "PuFeedbackBtn"
-	_feedback_btn.text = "BUG / PIN"
+	_feedback_btn.text = "Report bug"
 	_feedback_btn.focus_mode = Control.FOCUS_ALL
 	_feedback_btn.tooltip_text = "Click any UI element to pin UAT feedback (Alt+F12 / Ctrl+Shift+F)"
 	_feedback_btn.add_theme_color_override("font_color", Color("ffd166"))
 	_feedback_btn.pressed.connect(func() -> void: uat_feedback_requested.emit())
 	top_actions.add_child(_feedback_btn)
 	_menu_btn = Button.new()
-	_menu_btn.text = "MAIN MENU"
+	_menu_btn.text = ShiposMessages.msg("ui.main_menu", "Main menu")
 	_menu_btn.focus_mode = Control.FOCUS_ALL
 	_menu_btn.tooltip_text = "Return to Main Menu (leaves persistent server running unattended)"
 	_menu_btn.add_theme_color_override("font_color", Color("ffb84d"))
@@ -1575,7 +1576,7 @@ func _ready() -> void:
 
 	_ui_simple_btn = Button.new()
 	_ui_simple_btn.name = "PuUiModeSimpleBtn"
-	_ui_simple_btn.text = "SIMPLE"
+	_ui_simple_btn.text = ShiposMessages.msg("ui.simple", "Simple")
 	_ui_simple_btn.toggle_mode = true
 	_ui_simple_btn.button_pressed = true
 	_ui_simple_btn.focus_mode = Control.FOCUS_ALL
@@ -1584,7 +1585,7 @@ func _ready() -> void:
 
 	_ui_advanced_btn = Button.new()
 	_ui_advanced_btn.name = "PuUiModeAdvancedBtn"
-	_ui_advanced_btn.text = "ADVANCED"
+	_ui_advanced_btn.text = ShiposMessages.msg("ui.advanced", "Advanced")
 	_ui_advanced_btn.toggle_mode = true
 	_ui_advanced_btn.button_pressed = false
 	_ui_advanced_btn.focus_mode = Control.FOCUS_ALL
@@ -1593,7 +1594,7 @@ func _ready() -> void:
 
 	_sound_toggle_btn = Button.new()
 	_sound_toggle_btn.name = "PuSoundToggleBtn"
-	_sound_toggle_btn.text = "SOUND: ON"
+	_sound_toggle_btn.text = ShiposMessages.msg("ui.sound_on", "Sound: On")
 	_sound_toggle_btn.toggle_mode = true
 	_sound_toggle_btn.button_pressed = true
 	_sound_toggle_btn.focus_mode = Control.FOCUS_ALL
@@ -2140,7 +2141,7 @@ func _ready() -> void:
 	right_v.add_child(_cross_body_lbl)
 
 	_plot_btn = Button.new()
-	_plot_btn.text = "COMPUTE TRANSFER PLANS"
+	_plot_btn.text = ShiposMessages.msg("nav.calculate_route", "Calculate route")
 	_plot_btn.add_theme_color_override("font_color", Color("8de4dd"))
 	_plot_btn.pressed.connect(func() -> void: plan_compute_requested.emit(_dest_station_id))
 	right_v.add_child(_plot_btn)
@@ -2157,7 +2158,7 @@ func _ready() -> void:
 	right_v.add_child(_cand_meta_lbl)
 
 	_approve_btn = Button.new()
-	_approve_btn.text = "APPROVE AUTONOMOUS PLAN"
+	_approve_btn.text = ShiposMessages.msg("nav.approve_plan", "Approve flight plan")
 	_approve_btn.add_theme_color_override("font_color", Color("62f5a8"))
 	_approve_btn.pressed.connect(func() -> void:
 		if _selected_idx >= 0 and _selected_idx < _candidates.size():
@@ -2172,24 +2173,24 @@ func _ready() -> void:
 	right_v.add_child(act_row)
 
 	_hold_btn = Button.new()
-	_hold_btn.text = "HOLD PLAN"
+	_hold_btn.text = ShiposMessages.msg("nav.pause_plan", "Pause flight plan")
 	_hold_btn.pressed.connect(func() -> void: plan_action_requested.emit("hold"))
 	act_row.add_child(_hold_btn)
 
 	_resume_btn = Button.new()
-	_resume_btn.text = "RESUME"
+	_resume_btn.text = ShiposMessages.msg("nav.resume_plan", "Resume flight plan")
 	_resume_btn.add_theme_color_override("font_color", Color("8de4dd"))
 	_resume_btn.pressed.connect(func() -> void: plan_action_requested.emit("resume"))
 	act_row.add_child(_resume_btn)
 
 	_take_helm_btn = Button.new()
-	_take_helm_btn.text = "TAKE HELM (CUT)"
+	_take_helm_btn.text = ShiposMessages.msg("helm.cut_thrust", "Cut thrust")
 	_take_helm_btn.add_theme_color_override("font_color", Color("ff8066"))
 	_take_helm_btn.pressed.connect(func() -> void: plan_action_requested.emit("cut"))
 	act_row.add_child(_take_helm_btn)
 
 	_abort_btn = Button.new()
-	_abort_btn.text = "ABORT"
+	_abort_btn.text = ShiposMessages.msg("nav.abort_plan", "Abort flight plan")
 	_abort_btn.pressed.connect(func() -> void: plan_action_requested.emit("abort"))
 	act_row.add_child(_abort_btn)
 
@@ -2246,32 +2247,32 @@ func _ready() -> void:
 	_market_group.add_child(svc_row)
 
 	_refuel_btn = Button.new()
-	_refuel_btn.text = "STATION REFUEL (+150 kg)"
+	_refuel_btn.text = ShiposMessages.msg("svc.refuel_main", "Refuel main (+150 kg)")
 	_refuel_btn.pressed.connect(func() -> void: station_service_requested.emit("refuel_main"))
 	svc_row.add_child(_refuel_btn)
 
 	_refuel_full_btn = Button.new()
 	_refuel_full_btn.name = "RefuelFullBtn"
-	_refuel_full_btn.text = "FILL TANK (FULL)"
+	_refuel_full_btn.text = ShiposMessages.msg("svc.fill_main_tank", "Fill main tank")
 	_refuel_full_btn.tooltip_text = "Top up main propellant tank to 100% capacity from docked station stock"
 	_refuel_full_btn.add_theme_color_override("font_color", Color("62f5a8"))
 	_refuel_full_btn.pressed.connect(func() -> void: station_service_requested.emit("refuel_main_full"))
 	svc_row.add_child(_refuel_full_btn)
 
 	_rcs_btn = Button.new()
-	_rcs_btn.text = "REFUEL RCS (+30 kg)"
+	_rcs_btn.text = ShiposMessages.msg("svc.refuel_rcs", "Refuel RCS (+30 kg)")
 	_rcs_btn.pressed.connect(func() -> void: station_service_requested.emit("refuel_rcs"))
 	svc_row.add_child(_rcs_btn)
 
 	_repair_btn = Button.new()
-	_repair_btn.text = "REPAIR ALL"
+	_repair_btn.text = ShiposMessages.msg("svc.repair_hull", "Repair hull")
 	_repair_btn.tooltip_text = "Repair hull integrity, damaged subsystems, and O2 leaks from docked station repair units"
 	_repair_btn.pressed.connect(func() -> void: station_service_requested.emit("repair_hull"))
 	svc_row.add_child(_repair_btn)
 
 	_rearm_btn = Button.new()
 	_rearm_btn.name = "RearmWeaponsBtn"
-	_rearm_btn.text = "REARM AMMO"
+	_rearm_btn.text = ShiposMessages.msg("svc.rearm_weapons", "Rearm weapons")
 	_rearm_btn.tooltip_text = "Replenish railgun slugs, torpedoes, countermeasure flares, and 40mm PDC rounds from station stock"
 	_rearm_btn.add_theme_color_override("font_color", Color("ffb84d"))
 	_rearm_btn.pressed.connect(func() -> void: station_service_requested.emit("rearm_weapons"))
@@ -2294,14 +2295,14 @@ func _ready() -> void:
 	_drive_refit_opt = OptionButton.new()
 	_drive_refit_opt.name = "DriveRefitSelect"
 	_drive_refit_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_drive_refit_opt.add_item("Epstein Torch (0.3-2.5G · 300k s)")
-	_drive_refit_opt.add_item("D-He3 Torch (22k s)")
+	_drive_refit_opt.add_item("%s (0.3–2.5 g · 300 ks)" % ShiposMessages.msg("lore.longburn_drive", "Longburn drive"))
+	_drive_refit_opt.add_item("D-He3 Torch (22 ks)")
 	_drive_refit_opt.add_item("Dawn NTR (900 s)")
 	refit_row.add_child(_drive_refit_opt)
 
 	_refit_drive_btn = Button.new()
 	_refit_drive_btn.name = "DriveRefitBtn"
-	_refit_drive_btn.text = "REFIT DRIVE (250 Cr)"
+	_refit_drive_btn.text = ShiposMessages.msg("svc.refit_drive", "Refit drive (250 Cr)")
 	_refit_drive_btn.tooltip_text = "Swap main propulsion drive while docked at a station (250 Cr bay refit fee)"
 	_refit_drive_btn.add_theme_color_override("font_color", Color("ffb84d"))
 	_refit_drive_btn.disabled = true
@@ -4114,13 +4115,13 @@ func _update_mobile_map_info() -> void:
 		_mobile_station_select.clear()
 		for sid in _mobile_station_ids:
 			_mobile_station_select.add_item(_pretty_station(sid))
-	_mobile_station_select.disabled = _mobile_station_ids.is_empty() or _mobile_link_status != "LIVE"
+	_mobile_station_select.disabled = _mobile_station_ids.is_empty() or _mobile_link_status.to_upper() != "LIVE"
 	var index := _mobile_station_ids.find(_dest_station_id)
 	if _mobile_station_select.selected != index:
 		_mobile_station_select.select(index)
 	var catalogue: Dictionary = _state.get("catalogue", {}) if _state.get("catalogue") is Dictionary else {}
 	if catalogue.is_empty():
-		var waiting := "Sign in again on Connect" if _mobile_link_status == "SIGN IN" else "Waiting for orbital data · " + _mobile_link_status
+		var waiting := "Sign in again on Connection settings" if _mobile_link_status.to_upper() == "SIGN IN" else "Waiting for orbital data · " + _mobile_link_status
 		_mobile_map_info.text = waiting
 		return
 	var plan: Dictionary = _state.get("active_plan", {}) if _state.get("active_plan") is Dictionary else {}
@@ -4549,7 +4550,7 @@ func set_pu_audio_enabled(enabled: bool) -> void:
 	_pu_audio_enabled = enabled
 	if _sound_toggle_btn != null:
 		_sound_toggle_btn.button_pressed = enabled
-		_sound_toggle_btn.text = "SOUND: ON" if enabled else "SOUND: OFF"
+		_sound_toggle_btn.text = ShiposMessages.msg("ui.sound_on", "Sound: On") if enabled else ShiposMessages.msg("ui.sound_off", "Sound: Off")
 		_sound_toggle_btn.add_theme_color_override("font_color", Color("8de4dd") if enabled else Color("9ab6d1"))
 	pu_audio_toggled.emit(enabled)
 
